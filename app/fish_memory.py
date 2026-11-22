@@ -28,6 +28,13 @@ HOLDS = [0.3, 0.6, 0.9, 1.2, 1.6]                     # cast hold times to try (
 AIMS = ["middle", "left", "right", "far"]           # where on the water to aim
 
 
+def _plain(o):
+    """numpy numbers / yes-no from screen readings -> plain JSON values."""
+    if hasattr(o, "item"):
+        return o.item()
+    return str(o)
+
+
 class FishMemory:
     def __init__(self, path):
         self.lock = threading.Lock()
@@ -473,7 +480,7 @@ class FishMemory:
     def snapshot(self):
         """Everything learned, for syncing through your website (encrypted before it leaves this Mac)."""
         with self.lock:
-            return {"v": 1, "updated": self.data.get("_updated", 0), "fishing": json.loads(json.dumps(self.data))}
+            return {"v": 1, "updated": self.data.get("_updated", 0), "fishing": json.loads(json.dumps(self.data, default=_plain))}
 
     def adopt(self, snap, force=False):
         """Use memory pulled from the database if it's newer than what's on this Mac (or always, with force).
@@ -516,7 +523,7 @@ class FishMemory:
         with self.lock:
             if touch:
                 self.data["_updated"] = round(time.time(), 3)
-            text = json.dumps(self.data)
+            text = json.dumps(self.data, default=_plain)
             try:
                 self.db.execute("INSERT OR REPLACE INTO memory (name, data, updated) VALUES ('fishing', ?, ?)",
                                 (text, time.time()))

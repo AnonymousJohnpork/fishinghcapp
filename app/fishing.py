@@ -225,15 +225,16 @@ class Reeler:
 
     def stats(self):
         """What happened in this fight (for learning)."""
-        return {"peak": round(self.peak, 3), "low": None if self.low is None else round(self.low, 3),
-                "hit_red": self.hit_red, "slack": self.slack, "backs": self.backs,
-                "push": None if self.push is None else round(self.push, 3), "strong": self.strength >= 0.5}
+        return {"peak": round(float(self.peak), 3), "low": None if self.low is None else round(float(self.low), 3),
+                "hit_red": int(self.hit_red), "slack": int(self.slack), "backs": int(self.backs),
+                "push": None if self.push is None else round(float(self.push), 3),
+                "strong": bool(float(self.strength) >= 0.5)}
 
     def step(self, st, now=None):
         import time as _t
         now = _t.time() if now is None else now
-        t, mood = st["tension"], st["mood"]
-        hue = st.get("hue")
+        t, mood = float(st["tension"]), st["mood"]          # plain numbers (screen readings come as numpy)
+        hue = None if st.get("hue") is None else float(st["hue"])
         red = 0.0
         if hue is not None and mood == "reel":
             self.hues = (getattr(self, "hues", []) + [hue])[-120:]
@@ -611,19 +612,26 @@ class Fisher(threading.Thread):
                 if getattr(self, "_run_t", None):          # time spent fishing (lifetime)
                     self.memory.add_time(now - self._run_t)
                     self._run_t = now
-                for ov in self.reel.overshoots:
-                    self.memory.learn_overshoot(self.rod, ov)
-                self.lesson = self.memory.fight_done(self.rod, landed, now - getattr(self, "fight_t", now),
-                                                     self.reel.peak, self.reel.stats())
-                self.io.log_fight(landed, self.reel.stats(), self.lesson) if hasattr(self.io, "log_fight") else None
+                try:                                   # learning must never stop the fishing
+                    for ov in self.reel.overshoots:
+                        self.memory.learn_overshoot(self.rod, float(ov))
+                    self.lesson = self.memory.fight_done(self.rod, landed, now - getattr(self, "fight_t", now),
+                                                         float(self.reel.peak), self.reel.stats())
+                    if hasattr(self.io, "log_fight"):
+                        self.io.log_fight(landed, self.reel.stats(), self.lesson)
+                except Exception as e:  # noqa: BLE001
+                    self.lesson = f"(couldn't learn from this fight: {e})"
             if landed:
                 self.caught += 1
                 self.reel.landed()
                 self.last_fish = name                # "Large Uncommon Weakfish (3.3lb)" or None (couldn't read)
                 self.confirmed = getattr(self, "confirmed", 0) + (1 if name else 0)
                 if self.memory:
-                    self.memory.caught(name)
-                    self.memory.note_pull(name, self.reel.stats().get("push"))
+                    try:
+                        self.memory.caught(name)
+                        self.memory.note_pull(name, self.reel.stats().get("push"))
+                    except Exception:  # noqa: BLE001
+                        pass
                 self.state, self.status = "CAUGHT", "Caught " + (name or "a fish") + "!"
                 self.io.catch_popup(name)
                 try:

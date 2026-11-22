@@ -65,7 +65,7 @@ def load_modules():
     import route_memory as _route_memory
     learn, route_memory = _learn, _route_memory
 
-APP_VERSION = "vA1.6.06"
+APP_VERSION = "vA1.6.07"
 RELEASE_STAGE = "Alpha"          # shown next to the version; APP_VERSION itself stays plain for update checks
 APP_LABEL = f"{APP_VERSION} {RELEASE_STAGE}"
 UPDATE_EVERY_S = 180             # check the website for a new version every 3 minutes (downloads.json is ~300 bytes)
@@ -438,8 +438,9 @@ class FishIO:
                 os.replace(path, path + ".old")
             with open(path, "a") as fh:
                 fh.write(time.strftime("%Y-%m-%d %H:%M:%S ") + ("CAUGHT " if landed else "ESCAPED ")
-                         + json.dumps(stats) + (f" -> {lesson}" if lesson else "") + "\n")
-        except OSError:
+                         + json.dumps(stats, default=lambda o: o.item() if hasattr(o, "item") else str(o))
+                         + (f" -> {lesson}" if lesson else "") + "\n")
+        except Exception:  # noqa: BLE001 - a log line must never stop fishing
             pass
 
     def read_rod_state(self):

@@ -258,6 +258,20 @@ for _p, _lag in ((2.5, 3), (2.5, 6), (3.5, 6)):
 checks.append(("strong fish recognised (big pull -> strong mode)", simulate_power(3.5, 3, secs=10)[4].strength >= 0.5
                and simulate_power(1.0, 3, secs=10)[4].strength < 0.3))
 
+# screen readings arrive as numpy numbers: the fight record must still save (2026-11-22: "Object of type bool is
+# not JSON serializable" stopped fishing after every catch)
+import json as _json  # noqa: E402
+_n = fishing.Reeler()
+_n.reset()
+for _k in range(40):
+    _n.step({"tension": np.float64(0.2 + _k * 0.012), "mood": "reel", "hue": np.float32(0.53)}, _k / 30)
+    _n.press(_k / 30)
+_ok = True
+try:
+    _json.dumps(_n.stats())
+except TypeError:
+    _ok = False
+checks.append(("fight record saves with numpy screen readings (no 'bool is not JSON serializable')", _ok))
 # learning from every fight
 import fish_memory as _fm  # noqa: E402
 import tempfile as _tf  # noqa: E402

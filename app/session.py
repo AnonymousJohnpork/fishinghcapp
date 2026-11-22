@@ -73,6 +73,11 @@ SECURITY_HEADERS = {
 
 
 # ------------------------------------------------------------------ codes & crypto
+def _plain(o):
+    """numpy numbers / yes-no from screen readings -> plain JSON values."""
+    return o.item() if hasattr(o, "item") else str(o)
+
+
 def new_code():
     raw = "".join(secrets.choice(ALPHABET) for _ in range(CODE_LEN))
     return f"{raw[:5]}-{raw[5:]}"
@@ -100,7 +105,7 @@ def derive_key(code):
 
 def encrypt(key, obj):
     nonce = secrets.token_bytes(12)
-    ct = AESGCM(key).encrypt(nonce, json.dumps(obj, separators=(",", ":")).encode(), b"hc1")
+    ct = AESGCM(key).encrypt(nonce, json.dumps(obj, separators=(",", ":"), default=_plain).encode(), b"hc1")
     return "hc1." + base64.b64encode(nonce + ct).decode()
 
 
@@ -443,7 +448,7 @@ class Session:
                     given = norm(q.get("code", [""])[0])
                     if not sess.code or not hmac.compare_digest(given, norm(sess.code)):
                         return self._deny(404)
-                    body, ctype = json.dumps(sess.state()).encode(), "application/json"
+                    body, ctype = json.dumps(sess.state(), default=_plain).encode(), "application/json"
                 elif url.path in WEB_FILES:
                     name, ctype = WEB_FILES[url.path]
                     try:

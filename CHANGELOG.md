@@ -4,6 +4,10 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.6.07 (2026-11-22): Fix: fishing stopped after each catch
+- Fixed: fishing stopped after every catch with 'Object of type bool is not JSON serializable' (a fight-record value couldn't be saved)
+- Learning and logging after a catch can no longer stop fishing - if one ever fails, it's noted and fishing carries on
+
 ### vA1.6.06 (2026-11-22): Stats page fix
 - Stats page: the table and the species list show in full
 
