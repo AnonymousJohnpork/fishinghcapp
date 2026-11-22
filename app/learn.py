@@ -194,10 +194,16 @@ class Learner:
 
     def learn_shift(self, vehicle, gear, mph, rate=None):
         rate = self.FAST + 0.1 if rate is None else rate
+        if mph < 6:
+            return
         with self.lock:
             t = self.data.setdefault("_shift", {}).setdefault(vehicle, {})
             old = t.get(str(gear))
-            t[str(gear)] = round(mph if old is None else old + (mph - old) * rate, 1)
+            new = mph if old is None else old + (mph - old) * rate
+            lower = t.get(str(gear - 1))
+            if lower and new < lower + 3:          # each gear must reach further than the one below it
+                return
+            t[str(gear)] = round(new, 1)
             self._dirty_t = self._dirty_t or time.time()
 
     # ---------------------------------------------------------------- saving

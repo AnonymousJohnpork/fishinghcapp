@@ -4,6 +4,13 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.3.02 (2026-11-21): Speed limit and gear fixes
+- Remembers the last speed-limit sign until it reads a new one (it used to forget after 5 minutes)
+- Speed limit setting on the Drive page: Read signs, Manual (your own number) or Off (uses the profile's top speed)
+- Fixed: going over the limit could slow the truck all the way to a stop. It now slows to just under the limit and keeps driving
+- Fixed: no more shifting down while accelerating, which made the truck hit that gear's top speed and slow down. It only shifts down when coasting, braking or stopping
+- Learned shift points are checked so each gear always reaches further than the one below it
+
 ### vA1.3.01 (2026-11-21): Clearer minimap preview
 - Preview shows the road in dark grey and sidewalks in light grey, like the game (sidewalks are never treated as road)
 - Darker scrollbars that match the rest of the window

@@ -65,7 +65,7 @@ def load_modules():
     import route_memory as _route_memory
     learn, route_memory = _learn, _route_memory
 
-APP_VERSION = "vA1.3.01"
+APP_VERSION = "vA1.3.02"
 RELEASE_STAGE = "Alpha"          # shown next to the version; APP_VERSION itself stays plain for update checks
 APP_LABEL = f"{APP_VERSION} {RELEASE_STAGE}"
 
@@ -118,6 +118,8 @@ DEFAULT_CONFIG = {
     "avoid_trees": True,              # nudge away from trees next to the path
     "prefer_roads": True,
     "watch_road": True,
+    "limit_mode": "Read signs",       # Read signs (remembered until the next sign) / Manual / Off (top speed)
+    "manual_limit": 35,
     "gearbox": "Manual",              # Manual: the app shifts with R (up) / F (down). Automatic: game shifts
     "police_check": True,             # glance back every few seconds for police lights; pull over + phone alert
     "look_back_px": 700,              # how far to drag the camera (right mouse) to look behind
@@ -149,7 +151,7 @@ PROFILE_FIELDS = {
     "brake_angle":  ("Brake if turn sharper than (deg)", 30, 120, 5),
     "lost_time":    ("Stop if line lost for (s)", 0.5, 10, 0.5),
     "lane":         ("Lane: 0 = road centre, 0.5 = keep right", -0.8, 0.8, 0.05),
-    "speed_limit":  ("Speed limit (MPH)", 10, 80, 5),
+    "speed_limit":  ("Top speed (MPH, when no limit is known)", 10, 120, 5),
     "curve_mph":    ("Speed in sharp curves (MPH)", 10, 50, 5),
     "dirt_mph":     ("Speed on dirt paths (MPH)", 5, 40, 5),
 }
@@ -888,16 +890,20 @@ class Driver(threading.Thread):
         up = self.learner.shift_speed(vk, g)
         prev_up = self.learner.shift_speed(vk, g - 1) if g > 1 else 0
         a = self.accel()
-        pulling = gas_on and self._gas_since and now - self._gas_since > 1.0
+        # "pulling" = W held continuously for over a second because we're well below the target speed
+        pulling = (gas_on and self._gas_since and now - self._gas_since > 1.2 and target - speed > 4)
         if not sn.gear_top and gas_on and (speed >= up or (pulling and speed > 8 and a is not None and a < 0.8)):
-            if speed < up:
+            if speed < up and speed >= prev_up + 3:
                 self.learner.learn_shift(vk, g, speed, rate=0.5)   # engine ran out of pull: shift point found
             self.shift_t = now
             self.tap(K_SHIFT_UP)
-        elif g > 1 and (speed < prev_up * 0.55 or (target <= 0 and speed < 5 and g > 1)
-                        or (speed < 3 and g > 1)):
-            self.shift_t = now
-            self.tap(K_SHIFT_DOWN)
+            return
+        # Shift DOWN only when not accelerating (coasting / braking / stopping): never while W is held, so
+        # it doesn't drop into a gear whose top speed is below where we are
+        if g > 1 and not gas_on and (a is None or a <= 0.5):
+            if (target <= 0 and speed < 5) or speed < 3 or speed < prev_up * 0.55:
+                self.shift_t = now
+                self.tap(K_SHIFT_DOWN)
 
     def maybe_look_back(self, sct, angle, now):
         """Every few seconds on a straight bit: glance behind for police lights (red + blue flashing)."""
@@ -1039,14 +1045,23 @@ class Driver(threading.Thread):
         note = ""
 
         sn = self.sensors
-        # Target speed: posted limit if we've read one, else the profile's limit
+        # Target speed. Speed limit mode: read signs (kept until a new sign is read), manual, or off (top speed)
         target = p["speed_limit"]
-        if cfg["follow_posted_limits"]:
-            if sn.posted_limit and now - sn.posted_t < 300:
+        mode = cfg.get("limit_mode", "Read signs")
+        if mode == "Manual":
+            target = float(cfg.get("manual_limit", 35))
+        elif mode == "Read signs":
+            if sn.posted_limit:                            # remembered until a new limit sign is read
                 target = sn.posted_limit - 2
-            if sn.over_limit and speed:                    # speedometer turned red
-                self.learned_limit, self.learned_t = max(10, speed - 6), now
-            if self.learned_limit and now - self.learned_t < 30:
+            red = bool(sn.over_limit and speed)
+            if red and not getattr(self, "_was_red", False):
+                # speedometer just turned red: we're over a limit we haven't read. Note it ONCE (not every
+                # tick, which used to keep lowering it until the truck stopped)
+                self.learned_limit, self.learned_t = max(15, speed - 5), now
+            self._was_red = red
+            if self.learned_limit and (sn.posted_t > self.learned_t or now - self.learned_t > 60):
+                self.learned_limit = None                  # a new sign was read, or it's been a minute
+            if self.learned_limit:
                 target = min(target, self.learned_limit)
         if curve > 5:                                     # slight bends slow a little, sharp ones a lot
             k = (min((curve - 5) / 55, 1.0) ** 1.3) * (p["turn_slow"] / 100 + 0.5)
@@ -2048,7 +2063,7 @@ class App:
         seen = [n for n, v in (("stop sign", sg.get("stop", 0) > 0.012), ("warning sign", sg.get("warning", 0) > 0.012),
                                ("red light", lt.get("red", 0) > 0), ("green light", lt.get("green", 0) > 0),
                                ("railroad", time.time() - sn.rail_seen_t < 20)) if v]
-        limit = f"limit {sn.posted_limit}" if sn.posted_limit and time.time() - sn.posted_t < 300 else ""
+        limit = f"limit {sn.posted_limit}" if sn.posted_limit else ""
         prob = getattr(d, "map_problem", None)
         msgs = {"no-permission": "Can't see the screen: allow Screen Recording for CH Trucking in System Settings → "
                                  "Privacy & Security, then quit and reopen the app.",
@@ -2062,7 +2077,7 @@ class App:
             self._perm_asked = True
             if hud.screen_capture_allowed() is False:
                 hud.request_screen_capture()
-        posted = sn.posted_limit if sn.posted_limit and time.time() - sn.posted_t < 300 else None
+        posted = sn.posted_limit if sn.posted_limit else None
         lim = posted or (round(d.cur_target) if d.running and d.cur_target else None)
         speed_txt = f"{'–' if spd is None else spd} / {lim if lim is not None else '–'} mph"
         self.speed_big.config(text=speed_txt, foreground="#c33" if sn.over_limit else "")

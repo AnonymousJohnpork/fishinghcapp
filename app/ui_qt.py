@@ -46,7 +46,7 @@ QPushButton:hover {{ border-color: {C['dim']}; }}
 QPushButton:disabled {{ color: {C['dim']}; }}
 QPushButton#primary {{ background: {C['gps']}; color: #1b1408; border: none; font-weight: 700; }}
 QPushButton#danger {{ background: {C['red']}; color: white; border: none; font-weight: 700; }}
-QComboBox {{ background: {C['well']}; border: 1px solid {C['line']}; border-radius: 8px; padding: 5px 10px; }}
+QComboBox, QSpinBox {{ background: {C['well']}; border: 1px solid {C['line']}; border-radius: 8px; padding: 5px 10px; }}
 QComboBox QAbstractItemView {{ background: {C['panel']}; selection-background-color: {C['line']}; }}
 QCheckBox {{ spacing: 8px; padding: 3px 0; }}
 QProgressBar {{ background: {C['well']}; border: none; border-radius: 5px; height: 10px; text-align: right; }}
@@ -327,6 +327,24 @@ class Window(QMainWindow):
         rl.addWidget(label("Traffic lights", "dim"))
         rl.addWidget(self.combo(["Obey", "Run red lights"], self.cfg["traffic_lights"],
                                 lambda v: self.set_cfg("traffic_lights", v)))
+        rl.addWidget(label("Speed limit", "dim"))
+        lr = QHBoxLayout()
+        self.limit_mode = self.combo(["Read signs", "Manual", "Off"], self.cfg.get("limit_mode", "Read signs"),
+                                     self.on_limit_mode)
+        self.limit_mode.setToolTip("Read signs: follows speed-limit signs and remembers each one until the next.\n"
+                                   "Manual: always uses the number you set.\nOff: ignores limits and uses the "
+                                   "profile's top speed.")
+        lr.addWidget(self.limit_mode, 1)
+        from PySide6.QtWidgets import QSpinBox
+        self.manual_limit = QSpinBox()
+        self.manual_limit.setRange(5, 120)
+        self.manual_limit.setSingleStep(5)
+        self.manual_limit.setSuffix(" mph")
+        self.manual_limit.setValue(int(self.cfg.get("manual_limit", 35)))
+        self.manual_limit.valueChanged.connect(lambda v: self.set_cfg("manual_limit", int(v)))
+        self.manual_limit.setEnabled(self.cfg.get("limit_mode", "Read signs") == "Manual")
+        lr.addWidget(self.manual_limit)
+        rl.addLayout(lr)
         road = self.flag("Stick to road", "stick_to_road")
         road.setToolTip("GPS picks the way, the road picks the line")
         rl.addWidget(road)
@@ -338,8 +356,8 @@ class Window(QMainWindow):
         op, ol = card("Driving options")
         grid = QGridLayout()
         opts = (("Stop signs", "obey_stop_signs"), ("Railroad crossings", "obey_railroad"),
-                ("Warning signs", "slow_for_warnings"), ("Posted speed limits", "follow_posted_limits"),
-                ("Watch the road (lanes, rails)", "watch_road"), ("Wide truck turns", "wide_turns"),
+                ("Warning signs", "slow_for_warnings"), ("Watch the road (lanes, rails)", "watch_road"),
+                ("Wide truck turns", "wide_turns"),
                 ("Prefer grey roads", "prefer_roads"), ("Avoid trees", "avoid_trees"),
                 ("Police check (look back)", "police_check"), ("Learn from driving", "learn"),
                 ("Turn around / reverse", "auto_turnaround"), ("Unstick (back up)", "auto_unstick"))
@@ -631,6 +649,12 @@ class Window(QMainWindow):
         self.cfg[key] = value
         self.save_config()
 
+    def on_limit_mode(self, mode):
+        self.cfg["limit_mode"] = mode
+        self.cfg["follow_posted_limits"] = mode == "Read signs"      # only read signs when they're used
+        self.save_config()
+        self.manual_limit.setEnabled(mode == "Manual")
+
     def set_on_top(self, on):
         self.set_cfg("always_on_top", bool(on))
         self.setWindowFlag(Qt.WindowStaysOnTopHint, bool(on))
@@ -844,12 +868,16 @@ class Window(QMainWindow):
                                else ("Driving" if d.running else "Manual mode"))
         sn = d.sensors
         spd = sn.fresh_speed()
-        posted = sn.posted_limit if sn.posted_limit and now - sn.posted_t < 300 else None
+        mode = self.cfg.get("limit_mode", "Read signs")
+        posted = sn.posted_limit if sn.posted_limit and mode == "Read signs" else None
+        if mode == "Manual":
+            posted = int(self.cfg.get("manual_limit", 35))
         lim = posted or (round(d.cur_target) if d.running and d.cur_target else None)
         self.speed_big.setText(f"{'–' if spd is None else spd} / {lim if lim is not None else '–'} mph")
         self.speed_big.setStyleSheet(f"color:{C['red']};" if sn.over_limit else "")
         g = sn.fresh_gear()
-        self.speed_sub.setText(f"{'posted limit' if posted else 'target'}{' · SPEEDING' if sn.over_limit else ''}"
+        kind = {"Manual": "your limit", "Off": "limit off"}.get(mode, "posted limit" if posted else "target")
+        self.speed_sub.setText(f"{kind}{' · SPEEDING' if sn.over_limit else ''}"
                                f"   gear {g or '–'}{' (top)' if sn.gear_top else ''}")
         for bar, txt, v in ((self.load_bar, self.load_txt, d.level), (self.fuel_bar, self.fuel_txt, d.fuel)):
             bar.setValue(0 if v is None else int(v * 100))
