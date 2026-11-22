@@ -139,6 +139,16 @@ class Window(QMainWindow):
         self.upd_busy = False
         self.upd_pct = 0
 
+        fail = os.path.join(core.DATA_DIR, "update-failed")
+        if os.path.exists(fail):
+            os.remove(fail)
+            QTimer.singleShot(1500, lambda: QMessageBox.warning(
+                self, "Update didn't install",
+                "The last update couldn't replace the app, so you're still on " + core.APP_VERSION + ".\n\n"
+                "Usually this means CH Trucking was opened straight from Downloads. Drag CH Trucking into your "
+                "Applications folder, open it from there, and press Update now again.\n\n"
+                "Details: ~/Library/Application Support/CH Trucking/update.log"))
+
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
         self.timer.start(250)
@@ -173,7 +183,7 @@ class Window(QMainWindow):
         bl.setContentsMargins(14, 8, 14, 8)
         self.banner_lbl = QLabel("")
         bl.addWidget(self.banner_lbl, 1)
-        self.upd_btn = QPushButton("Install update")
+        self.upd_btn = QPushButton("Update now")
         self.upd_btn.clicked.connect(self.install_update)
         bl.addWidget(self.upd_btn)
         self.later_btn = QPushButton("Later")
@@ -291,6 +301,11 @@ class Window(QMainWindow):
         trip.setToolTip("Waits for the trailer to load, drives, and logs the delivery and pay")
         btns.addWidget(trip)
         tl.addLayout(btns)
+        self.upd_now1 = QPushButton("Update available - Update now")
+        self.upd_now1.setObjectName("primary")
+        self.upd_now1.clicked.connect(lambda: self.install_update(confirm=False))
+        self.upd_now1.hide()
+        tl.addWidget(self.upd_now1)
         hrow = QHBoxLayout()
         self.health = label("", "warn", wrap=True)
         hrow.addWidget(self.health, 1)
@@ -417,6 +432,11 @@ class Window(QMainWindow):
         cu = QPushButton("Check for updates")
         cu.clicked.connect(lambda: self.check_updates(manual=True))
         r.addWidget(cu)
+        self.upd_now2 = QPushButton("Update now")
+        self.upd_now2.setObjectName("primary")
+        self.upd_now2.clicked.connect(lambda: self.install_update(confirm=False))
+        self.upd_now2.hide()
+        r.addWidget(self.upd_now2)
         vl.addLayout(r)
         self.upd_status = label("", "dim", wrap=True)
         vl.addWidget(self.upd_status)
@@ -892,12 +912,19 @@ class Window(QMainWindow):
             return
         if self.upd_busy:
             self.banner_lbl.setText(f"Downloading update… {self.upd_pct}%")
+            self.banner.show()
+            for b in (self.upd_now1, self.upd_now2):
+                b.hide()
         elif self.upd_info and self.upd_msg and self.upd_msg.startswith("Update failed"):
             self.banner_lbl.setText(self.upd_msg[:90])
             self.upd_btn.setEnabled(True)
             self.later_btn.setEnabled(True)
         elif self.upd_info:
             self.upd_btn.show()
+            for b in (self.upd_now1, self.upd_now2):
+                b.setText(f"Update now to {self.upd_info['version']}" if b is self.upd_now2
+                          else f"{self.upd_info['version']} is available - Update now")
+                b.setVisible(not self.upd_busy)
             self.banner_lbl.setText(f"Update {self.upd_info['version']} is available")
             if getattr(self, "_upd_shown", None) != self.upd_info["version"]:   # each new version shows once
                 self._upd_shown = self.upd_info["version"]

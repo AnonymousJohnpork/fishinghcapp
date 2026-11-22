@@ -4,6 +4,13 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.3.05 (2026-11-21): Updates that always install
+- Fixed: pressing Update could restart into the same old version when the app was opened from Downloads. Updates now install into Applications in that case
+- If the app's folder needs permission, macOS asks for your password instead of silently failing
+- After updating, the app checks the new version really installed, and tells you if it didn't (with what to do)
+- Update now button appears on the Drive page and Session page as soon as a new version is found
+- Offers to move into Applications every time it's opened from Downloads (updates can't install otherwise)
+
 ### vA1.3.04 (2026-11-21): Update announcements + fullscreen Roblox
 - New version announcement: a window with what's new and an Install now button, plus a macOS notification (waits until you're not driving)
 - Checks for updates every 3 minutes (was every 6 hours) - each check is only a few hundred bytes

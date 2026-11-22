@@ -29,7 +29,9 @@ BUNDLE="$(cd "$RES/../.." && pwd)"
 case "$BUNDLE" in
   /Applications/*|"$HOME/Applications/"*) ;;
   *)
-    if [ ! -f "$SUPPORT/.install-declined" ]; then
+    # Opened straight from Downloads, macOS runs a hidden read-only copy ("AppTranslocation") that can never be
+    # updated, so always offer to install in that case.
+    if [ ! -f "$SUPPORT/.install-declined" ] || [[ "$BUNDLE" == *"/AppTranslocation/"* ]]; then
       ANSWER="$(/usr/bin/osascript -e 'button returned of (display dialog "Install CH Trucking in your Applications folder?\n\nIt will start from Launchpad and Spotlight, and in-app updates will keep it current." with title "CH Trucking" buttons {"Not now", "Install"} default button "Install" with icon note)' 2>/dev/null)"
       if [ "$ANSWER" = "Install" ]; then
         DEST="/Applications"

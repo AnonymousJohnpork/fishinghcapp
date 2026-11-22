@@ -1,6 +1,18 @@
 {
   "app": [
     {
+      "version": "vA1.3.05",
+      "date": "2026-11-21",
+      "title": "Updates that always install",
+      "changes": [
+        "Fixed: pressing Update could restart into the same old version when the app was opened from Downloads. Updates now install into Applications in that case",
+        "If the app's folder needs permission, macOS asks for your password instead of silently failing",
+        "After updating, the app checks the new version really installed, and tells you if it didn't (with what to do)",
+        "Update now button appears on the Drive page and Session page as soon as a new version is found",
+        "Offers to move into Applications every time it's opened from Downloads (updates can't install otherwise)"
+      ]
+    },
+    {
       "version": "vA1.3.04",
       "date": "2026-11-21",
       "title": "Update announcements + fullscreen Roblox",

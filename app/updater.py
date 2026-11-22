@@ -115,7 +115,10 @@ class Updater:
         except (OSError, ValueError):
             return ""
 
+    current_offer_version = None
+
     def download_and_prepare(self, info, progress=lambda pct: None):
+        self.current_offer_version = info.get("version")
         """Download + verify + extract. Returns path of the new .app (in a temp folder)."""
         bundle = self.bundle_path()
         if not bundle:
@@ -183,27 +186,60 @@ class Updater:
         except Exception:
             raise UpdateError("update signature is missing or invalid - not installed")
 
-    def install_and_relaunch(self, new_app):
-        """Starts a helper that waits for this app to quit, swaps the bundle and reopens it."""
+    def install_target(self):
+        """
+        Where the update goes. Normally it replaces this app in place. But an app opened straight from
+        Downloads runs from a hidden read-only copy (macOS "App Translocation"), and a folder we can't write to
+        can't be updated - in those cases the update is installed into Applications instead.
+        """
         bundle = self.bundle_path()
-        target = os.path.join(os.path.dirname(bundle), "CH Trucking.app")   # renamed apps move to the new name
+        here = os.path.dirname(bundle)
+        if "/AppTranslocation/" in bundle or not os.access(here, os.W_OK) or not os.access(bundle, os.W_OK):
+            for d in ("/Applications", os.path.expanduser("~/Applications")):
+                if d != "/Applications":
+                    os.makedirs(d, exist_ok=True)
+                if os.path.isdir(d) and os.access(d, os.W_OK):
+                    return d, bundle
+            return here, bundle
+        return here, bundle
+
+    def install_and_relaunch(self, new_app):
+        """Starts a helper that waits for this app to quit, swaps the bundle, checks it, and reopens it."""
+        folder, bundle = self.install_target()
+        target = os.path.join(folder, "CH Trucking.app")
+        old = target if os.path.isdir(target) else bundle      # what gets replaced
+        log = os.path.join(os.environ.get("HC_DATA_DIR", tempfile.gettempdir()), "update.log")
+        want = self.current_offer_version or ""
         script = os.path.join(os.path.dirname(new_app), "swap.sh")
         with open(script, "w") as f:
             f.write('''#!/bin/bash
-PID="$1"; OLD="$2"; NEW="$3"; TARGET="$4"; BACKUP="$OLD.previous"
+PID="$1"; OLD="$2"; NEW="$3"; TARGET="$4"; LOG="$5"; WANT="$6"; BACKUP="$TARGET.previous"
+exec >>"$LOG" 2>&1
+echo "=== $(date) update to $WANT: $OLD -> $TARGET"
 for i in $(seq 1 100); do kill -0 "$PID" 2>/dev/null || break; sleep 0.2; done
-rm -rf "$BACKUP"
-if mv "$OLD" "$BACKUP" && mv "$NEW" "$TARGET"; then
-  /usr/bin/xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null
+/usr/bin/xattr -dr com.apple.quarantine "$NEW" 2>/dev/null
+swap() {
   rm -rf "$BACKUP"
-else
-  [ -d "$BACKUP" ] && [ ! -d "$OLD" ] && mv "$BACKUP" "$OLD"
-  TARGET="$OLD"
+  if [ -d "$TARGET" ]; then mv "$TARGET" "$BACKUP" || return 1; fi
+  mv "$NEW" "$TARGET" || { [ -d "$BACKUP" ] && mv "$BACKUP" "$TARGET"; return 1; }
+  rm -rf "$BACKUP"
+}
+if ! swap; then
+  echo "normal swap failed - asking for permission"
+  /usr/bin/osascript -e "do shell script \"rm -rf '$BACKUP'; [ -d '$TARGET' ] && mv '$TARGET' '$BACKUP'; mv '$NEW' '$TARGET' && rm -rf '$BACKUP'; chown -R $(id -u) '$TARGET'\" with administrator privileges" || echo "permission refused"
 fi
+GOT="$(grep -m1 -o 'APP_VERSION = "[^"]*"' "$TARGET/Contents/Resources/hc_driver.py" 2>/dev/null | cut -d'"' -f2)"
+echo "installed version: $GOT"
+if [ -n "$WANT" ] && [ "$GOT" != "$WANT" ]; then
+  echo "FAILED"; touch "$(dirname "$LOG")/update-failed"
+else
+  rm -f "$(dirname "$LOG")/update-failed"
+fi
+/usr/bin/xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null
 /usr/bin/open "$TARGET"
 ''')
         os.chmod(script, 0o700)
-        subprocess.Popen(["/bin/bash", script, str(os.getpid()), bundle, new_app, target],
+        subprocess.Popen(["/bin/bash", script, str(os.getpid()), old, new_app, target, log, want],
                          start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
