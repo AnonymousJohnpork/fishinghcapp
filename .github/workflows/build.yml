@@ -27,9 +27,9 @@ jobs:
     runs-on: macos-latest      # newest macOS image GitHub offers
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -56,7 +56,7 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: |
           mkdir -p "$HC_DATA_DIR"
-          cd app && timeout 90 python hc_driver.py
+          cd app && perl -e 'alarm 120; exec @ARGV' python hc_driver.py   # macOS has no `timeout`
           ls -la "${{ runner.temp }}"/ui-preview-*.png
 
       - name: Build app, zip, dmg and installer
