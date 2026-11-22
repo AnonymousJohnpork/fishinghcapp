@@ -5,7 +5,7 @@
       "date": "2026-11-22",
       "title": "Memory controls + drop fix",
       "changes": [
-        "Fixed: fish that aren't on your keep list weren't dropped - caught fish land in the hotbar, which the app wasn't looking at. It now checks the hotbar and the inventory, reads the name more reliably, and checks each drop worked",
+        "Fixed: fish that aren't on your keep list weren't dropped - caught fish land in the hotbar, which the app wasn't looking at, and Mac text recognition reads '3.3lb' as '3.31b'. It now checks the hotbar and the inventory, understands those misreads, reads the name more reliably, and checks each drop worked",
         "Every drop step is written to inventory.log, and you get an alert if a fish couldn't be dropped",
         "Learn page: Send to database now, Retrieve from database now (warns you if this Mac has changes that haven't been sent), Clear Mac memory files, and Show files",
         "Shows what's on this Mac, when it was last sent and retrieved, and whether the database is up to date",

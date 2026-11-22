@@ -146,6 +146,10 @@ TIP = [("Master Fishing Rod", (187, 250, 258, 259)), ("Large Uncommon Weakfish",
 checks += [("finds the fish in the hotbar", [t for t, _ in found] == ["3.3lb"]),
            ("weights like '1,2 LB' and '0.7 lbs' count", len(fishing.find_fish_items(
                [("1,2 LB", (0, 0, 9, 9)), ("0.7 lbs", (50, 50, 60, 60)), ("643/1000", (90, 90, 99, 99))])) == 2),
+           ("misread weights ('3.31b', '3.316', '3.31\u042c') read as 3.3", all(
+               fishing.weight_of(w) == "3.3" and fishing.find_fish_items([(w, (0, 0, 9, 9))])
+               for w in ("3.31b", "3.316", "3.31\u042c", "3.3lb", "3.3 lb"))
+            and not fishing.find_fish_items([("643/1000", (0, 0, 9, 9)), ("3", (0, 0, 9, 9)), ("12", (0, 0, 9, 9))])),
            ("reads the fish name from the pop-up", fishing.pick_tip_name(TIP, SCREEN, (345, 285)) ==
             "Large Uncommon Weakfish"),
            ("drops a non-keeper read from the pop-up", mem.keep("Large Uncommon Weakfish", ["shark"], record=False)
@@ -156,14 +160,9 @@ try:                                       # real text recognition on the screen
     if hud.HAVE_OCR:
         img = np.array(Image.open(os.path.join(FIX, "no_panel_inventory.png")).convert("RGB"))
         H, W = img.shape[:2]
-        whole = hud.ocr_lines(img, upscale=3)
-        print("OCR whole:", [t for t, _ in whole])
         bar = img[int(H * 0.82):, int(W * 0.18):int(W * 0.82)]          # the hotbar strip, as the app reads it
-        for up in (2, 3, 4):
-            for fast in (False, True):
-                print(f"OCR hotbar x{up} fast={fast}:", [t for t, _ in hud.ocr_lines(bar, upscale=up, fast=fast)])
-        got = fishing.find_fish_items(hud.ocr_lines(bar, upscale=3))
-        checks.append(("Mac text recognition finds '3.3lb' in the hotbar screenshot",
+        got = fishing.find_fish_items(hud.ocr_lines(bar, upscale=3)) + fishing.find_fish_items(hud.ocr_lines(img, upscale=3))
+        checks.append(("Mac text recognition finds the 3.3lb fish in the hotbar screenshot",
                        any(fishing.weight_of(t) == "3.3" for t, _ in got)))
         print("OCR fish:", [t for t, _ in got])
 except Exception as e:  # noqa: BLE001

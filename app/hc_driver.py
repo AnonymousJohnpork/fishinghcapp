@@ -422,10 +422,10 @@ class FishIO:
         except OSError:
             pass
 
-    def _inv_scan(self, fast=True):
+    def _inv_scan(self):
         """Text in the inventory window + the hotbar strip at the bottom (caught fish often land in the hotbar)."""
-        grid = self._ocr_region(self.INV_AREA, 1.5, fast=fast)
-        bar = self._ocr_region(self.HOTBAR_AREA, 2.0)
+        grid = self._ocr_region(self.INV_AREA, 2.0)          # the fast model can't read the small labels
+        bar = self._ocr_region(self.HOTBAR_AREA, 3.0)
         return grid + [ln for ln in bar if not any(ln[0] == g[0] and abs(ln[1][1] - g[1][1]) < 6 for g in grid)]
 
     INV_AREA = (0.15, 0.12, 0.95, 0.86)
@@ -456,7 +456,7 @@ class FishIO:
             first_wait = mem.timing("inv_open") if mem else 0.5
             time.sleep(max(0.05, first_wait * 0.8))
             while time.time() - t0 < 2.5:                                          # poll until it's open
-                lines = self._ocr_region(self.INV_AREA, 1.5, fast=True)
+                lines = self._ocr_region(self.INV_AREA, 2.0)
                 if any(re.search(r"units?\s*used", t, re.I) for t, _ in lines):
                     break
                 time.sleep(0.1)
@@ -476,7 +476,7 @@ class FishIO:
                 out["note"] = "The inventory didn't open (no 'units used' seen) - nothing dropped"
                 self._inv_log("drop: inventory not seen; text:", [t for t, _ in lines][:20])
                 return out
-            lines = lines + [ln for ln in self._ocr_region(self.HOTBAR_AREA, 2.0)]
+            lines = lines + [ln for ln in self._ocr_region(self.HOTBAR_AREA, 3.0)]
             static = list(lines)                                                   # labels before any hovering
             wanted = fishing.weight_of(weight) if weight else None
             self._inv_log("drop pass: wanted", wanted or "all", "| text:", [t for t, _ in lines][:40])

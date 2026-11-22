@@ -276,7 +276,9 @@ def water_point(img):
     return (x0 + cx) / W, (y0 + cy) / H
 
 
-_WEIGHT = re.compile(r"^\s*(\d+(?:[.,]\d+)?)\s*[lI1|]\s*[b8]s?\.?\s*$", re.I)
+# '3.3lb' as Mac text recognition reads it: '3.3lb', '3.31b', '3.316', '3.31Ь', '0.7 lbs', '1,2 LB' ...
+# (lazy digits so the misread 'l' isn't swallowed into the number: '3.31b' -> 3.3)
+_WEIGHT = re.compile(r"^\s*(\d+?(?:[.,]\d+?)?)\s*[lI1|!\u0456\u0406]\s*[bB8\u042c\u044c6\u0432]s?\.?\s*$", re.I)
 _SKIP = re.compile(r"\brod\b|units?\b|selected|additionals?|inventory|hotbar|backpack|^\W*\d+\W*$", re.I)
 
 
@@ -288,14 +290,20 @@ def find_fish_items(lines):
     """
     out = []
     for t, b in lines:
-        if _WEIGHT.match(t or ""):
+        m = _WEIGHT.match(t or "")
+        if m and t.strip()[-1:] in "6" and not re.search(r"[.,]", m.group(1)):
+            continue                                    # '116' is more likely a stack count than '1 lb'
+        if m:
             if not any(abs(b[0] - c[0]) < 8 and abs(b[1] - c[1]) < 8 for _, c in out):
                 out.append((t.strip(), b))
     return sorted(out, key=lambda q: (round(q[1][1] / 20), q[1][0]))
 
 
 def weight_of(text):
-    m = re.search(r"(\d+(?:[.,]\d+)?)", text or "")
+    """'3.31b' (a read '3.3lb') -> '3.3'; '(3.3lb)' -> '3.3'."""
+    m = _WEIGHT.match(text or "")
+    if not m:
+        m = re.search(r"(\d+(?:[.,]\d+)?)", text or "")
     return m.group(1).replace(",", ".") if m else None
 
 
@@ -310,7 +318,7 @@ def pick_tip_name(tip_lines, static_lines, cursor):
     cand = []
     for t, b in tip_lines:
         t2 = (t or "").strip()
-        if len(re.findall(r"[A-Za-z]", t2)) < 3 or _WEIGHT.match(t2) or re.search(r"\d+\s*[lI1][b8]", t2):
+        if len(re.findall(r"[A-Za-z]", t2)) < 3 or _WEIGHT.match(t2) or re.search(r"\d\s*[lI1][bB8]\b", t2):
             continue
         if _SKIP.search(t2) or (t2.isupper() and len(t2) > 3) or static(t2, b):
             continue
