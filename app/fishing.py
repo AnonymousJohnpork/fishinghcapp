@@ -229,6 +229,7 @@ class Reeler:
         self.engaged, self.low, self.hit_red, self.slack, self.backs = False, None, 0, 0, 0
         self.push, self.push_n, self.strength, self._down = None, 0, 0.0, False
         self.presses, self.fall = [], 0.22        # own recent clicks (time, down); how fast it drops when let go
+        self.red_hold, self.red_t, self.reds = False, None, 0
 
     RELEASE_MAX = 0.74                             # never keep reeling past this (the red end of the bar)
     RESUME_MAX = 0.55
@@ -238,7 +239,7 @@ class Reeler:
         return {"peak": round(float(self.peak), 3), "low": None if self.low is None else round(float(self.low), 3),
                 "hit_red": int(self.hit_red), "slack": int(self.slack), "backs": int(self.backs),
                 "push": None if self.push is None else round(float(self.push), 3),
-                "strong": bool(float(self.strength) >= 0.5)}
+                "strong": bool(float(self.strength) >= 0.5), "reds": int(getattr(self, "reds", 0))}
 
     def step(self, st, now=None):
         import time as _t
@@ -309,16 +310,30 @@ class Reeler:
         self.release_at, self.resume_at = release, resume
         was = self.holding
         backing = self.backing
-        if not backing:
-            if ahead >= release or mood == "run":
+        # RED ("Ease off, it's running!" - the fish pulls hard): let go completely and stay off - however low the
+        # tension gets (15% is fine) - until the bar is back to normal green AND down to 40% or lower.
+        # Reeling while it runs is what drags the bar into the red line (2026-11-22: ran at 26%, got away).
+        if mood == "run" and not self.red_hold:
+            self.red_hold, self.red_t = True, now
+            self.reds += 1
+        if self.red_hold:
+            green = mood == "reel" and float(st.get("orange") or 0.0) < 0.35
+            if green and t <= min(0.40, max(resume, 0.15)):
+                self.red_hold = False              # normal again: reel, lightly at first
+                self.after_red = now
+            else:
+                backing = True
+        if self.red_hold:
+            pass
+        elif not backing:
+            if ahead >= release:
                 backing = True
                 self.backs += 1
         else:
-            calm = mood != "run"
             # reel again once it's back down - before it sinks away (don't wait for it to stop falling)
-            if calm and (t <= resume or (t <= resume + 0.05 and self.speed < -0.3)):
+            if t <= resume or (t <= resume + 0.05 and self.speed < -0.3):
                 backing = False
-            elif t <= floor:                       # even while it runs: never let the line go slack
+            elif t <= floor:                       # never let the line go slack (not while it's red)
                 backing = False
         self.backing = backing
         self.holding = not backing
@@ -336,6 +351,8 @@ class Reeler:
         # how much of the time the button is down (fast clicks)
         if backing:
             self.duty = 0.0
+        elif now - getattr(self, "after_red", -9) < 1.5 and pred >= floor:
+            self.duty = min(getattr(self, "duty", 0.2), 0.25)          # just back from red: gently
         elif pred < floor and self.engaged:
             self.duty = 0.9 - 0.5 * S              # sinking mid-fight: reel harder (not flat out on a big fish)
         else:
@@ -348,14 +365,14 @@ class Reeler:
                 lo_d, hi_d = 0.0, 0.45 - 0.30 * k
             if self.t_start is None:
                 self.t_start = now
-            if was is False and self.holding and self.backs:          # just reeling again after letting go:
+            if was is False and self.holding and (self.backs or self.reds):   # just reeling again after letting go:
                 self.duty = 0.12 + 0.25 * (1 - S)                     # start light (lighter on a big fish)
             if now - self.t_start < 1.2:                     # first moments: feel out the fish
                 hi_d = min(hi_d, 0.6)
             self.duty = getattr(self, "duty", 0.7) + 0.6 * (v_goal - self.speed)
             self.duty = max(lo_d, min(hi_d, self.duty))
             if careful > 0:                                  # orange: slow, careful clicks
-                self.duty = min(self.duty, 0.45 - 0.25 * careful)
+                self.duty = min(self.duty, 0.45 - 0.25 * careful if pred >= floor else 0.6)
         return self.holding
 
     def press(self, now, period=0.30):
@@ -601,8 +618,10 @@ class Fisher(threading.Thread):
                 self.status = "The bars aren't moving - is Roblox focused? Try another 'Reel with' button."
                 return
             self.status = (f"Reeling - progress {st['progress'] * 100:.0f}%, tension {st['tension'] * 100:.0f}%"
-                           + ({"warn": " (orange - about to run: reeling slowly)", "run": " (it's running: letting go)"}.get(
-                               st["mood"]) or (f" (letting go until {self.reel.resume_at * 100:.0f}%)"
+                           + ({"warn": " (orange - about to run: reeling slowly)",
+                               "run": " (RED - it's running: letting go until it's green and under 40%)"}.get(
+                               st["mood"]) or (" (waiting for green, under 40%)" if self.reel.red_hold else None)
+                           or (f" (letting go until {self.reel.resume_at * 100:.0f}%)"
                                                if getattr(self.reel, "backing", False) else
                                                " (easing off)" if st["tension"] >= self.reel.ease else "")))
             self._gone_t = None

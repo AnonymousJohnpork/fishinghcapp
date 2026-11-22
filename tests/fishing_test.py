@@ -131,6 +131,12 @@ checks = [("night, empty bars: seen, tension 0, reel", (lambda r: r["visible"] a
           ("orange warning at 43% tension read as 'about to run' (2026-11-22 screenshot)",
            (lambda r: r["visible"] and r["mood"] == "warn" and 0.38 < r["tension"] < 0.48 and r["orange"] > 0.6)(
                shot("panel_orange_warn_43.png"))),
+          ("red 'Ease off, it's running!' at 26% tension read as running (2026-11-22 screenshot)",
+           (lambda r: r["visible"] and r["mood"] == "run" and 0.2 < r["tension"] < 0.32)(shot("panel_red_running_26.png"))),
+          ("normal 'Reel it in!' bars (green-led, 39% and 73%) read as normal, not orange",
+           all((lambda r: r["visible"] and r["mood"] == "reel" and r["orange"] < 0.2)(shot(f))
+               for f in ("panel_normal_day_39.png", "panel_normal_day_73.png"))
+           and abs(shot("panel_normal_day_73.png")["tension"] - 0.73) < 0.03),
           ("calm green-yellow bar at 57% stays 'reel'",
            (lambda r: r["mood"] == "reel" and r["orange"] < 0.3)(shot("panel_clip_calm_57.png"))),
           ("clip: 86% fill right by the red line still read", (lambda r: r["visible"] and 0.8 < r["tension"] < 0.92)(
@@ -322,6 +328,63 @@ checks += [("orange spells: landed, never near the red line, never slack", not _
             and _o[3] > 0.1),
            ("orange spells: reels slowly while orange (button down < 30% of the time)", _o[4] < 0.30)]
 
+# RED: running at 26%, then sinking to 12% while still red -> no clicks at all; green at 30% -> reels again
+_rr = fishing.Reeler()
+_rr.reset()
+_clicks = 0
+for _k, (_t, _m, _o) in enumerate([(0.30, "reel", 0.0), (0.26, "run", 1.0), (0.24, "run", 1.0), (0.20, "run", 1.0),
+                                   (0.16, "run", 1.0), (0.12, "run", 1.0), (0.10, "run", 1.0), (0.13, "warn", 0.9),
+                                   (0.45, "reel", 0.0)]):
+    for _j in range(6):
+        _rr.step({"tension": _t, "mood": _m, "hue": 0.6, "orange": _o}, _k + _j / 30)
+        _clicks += bool(_rr.press(_k + _j / 30)) and _k >= 1
+checks.append(("red: no clicks at all while it runs, even at 10-15% tension", _clicks == 0 and _rr.red_hold))
+for _j in range(12):
+    _rr.step({"tension": 0.32, "mood": "reel", "hue": 0.5, "orange": 0.0}, 10 + _j / 30)
+checks.append(("red: reels again once it's green and under 40%", not _rr.red_hold and not _rr.backing))
+
+
+# run spells: the fish runs (red) for 3 s every 10 s. Clicking while it runs drags the tension up fast; letting
+# go lets it sink slowly (even below 15%). Then it's orange for a moment before green again.
+def simulate_runs(lag=3, secs=160.0, dt=1 / 30):
+    rl = fishing.Reeler()
+    rl.reset()
+    t, prog, hist, peak, now = 0.05, 0.0, [], 0.0, 0.0
+    run_frames = clicks_run = 0
+    while now < secs and prog < 1.0:
+        ph = now % 10.0
+        state = "run" if 6.0 <= ph < 9.0 else "warn" if 9.0 <= ph < 9.6 else "reel"
+        hist.append((t, state))
+        seen, ms = hist[-lag] if len(hist) >= lag else hist[-1]
+        rl.step({"tension": seen, "mood": ms, "hue": 0.6, "orange": {"run": 1.0, "warn": 0.9}.get(ms, 0.0)}, now)
+        down = rl.press(now)
+        if state == "run":
+            run_frames += 1
+            clicks_run += down
+            t += dt * (1.2 if down else -0.10)
+        elif down:
+            t += dt * (0.30 + 0.45 * t) * (1.6 if state == "warn" else 1.0)
+            prog += dt * 0.06
+        else:
+            t -= dt * 0.22
+        t = max(0.0, t)
+        peak = max(peak, t)
+        if t >= 0.965:
+            return True, prog, peak, clicks_run / max(1, run_frames)
+        now += dt
+    return False, prog, peak, clicks_run / max(1, run_frames)
+
+
+_ru = simulate_runs()
+_ru6 = simulate_runs(lag=6)
+print("run spells sim: escaped=%s progress=%.2f peak=%.2f clicks while red=%.1f%% | lag 6: escaped=%s peak=%.2f" % (
+    _ru[0], _ru[1], _ru[2], _ru[3] * 100, _ru6[0], _ru6[2]))
+checks += [("run spells: landed, never near the red line (normal and slow Mac)", not _ru[0] and _ru[1] >= 1.0
+            and _ru[2] < 0.8 and not _ru6[0] and _ru6[2] < 0.85),
+           ("run spells: (almost) no clicks while red", _ru[3] < 0.03)]
+
+checks.append(("normal fish: reels it in and keeps the peak between 55% and 75% (never past 70-85%)",
+               not sim[0] and sim[1] >= 1.0 and 0.5 <= sim[2] <= 0.75))
 # learning from every fight
 import fish_memory as _fm  # noqa: E402
 import tempfile as _tf  # noqa: E402

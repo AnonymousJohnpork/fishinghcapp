@@ -65,7 +65,7 @@ def load_modules():
     import route_memory as _route_memory
     learn, route_memory = _learn, _route_memory
 
-APP_VERSION = "vA1.6.07"
+APP_VERSION = "vA1.6.08"
 RELEASE_STAGE = "Alpha"          # shown next to the version; APP_VERSION itself stays plain for update checks
 APP_LABEL = f"{APP_VERSION} {RELEASE_STAGE}"
 UPDATE_EVERY_S = 180             # check the website for a new version every 3 minutes (downloads.json is ~300 bytes)
@@ -2374,7 +2374,7 @@ GUIDE = [
     ("i", ("Start", "Stand on your boat or the shore with the fishing rod out, facing the sea. Press Start (or F10 in the game). F12 stops.")),
     ("i", ("Corner window", "While Roblox is in front the app shrinks to a small window with no title bar, pinned to the very top-right of the screen. Hide tucks it away completely - fishing and your session keep going. F9 (or the fish icon in the menu bar) brings it back.")),
     ("i", ("Casting", "It aims the mouse at open water and casts. No bite after a while (Fishing settings): it casts again.")),
-    ("i", ("Reeling", "It keeps the tension in a safe middle band until the progress bar is full: reels steadily on green/yellow, eases off (lighter clicks) past about 50-60%, lets go completely before the red end (or when the game says the fish is about to run / running), and reels again around 45% - so the tension never sinks to 0 or reaches the red line. When it's high or red it reads the bar as fast as your Mac allows and looks further ahead.")),
+    ("i", ("Reeling", "It reads the tension bar's colours. Normal ('Reel it in!', green-led): fast clicks, easing off past about 50-60% and letting go before ~70% - never past 74%. Orange ('It's about to run. Get ready!'): reels slowly and carefully. Red ('Ease off, it's running!'): no clicks at all, however low the tension gets, until the bar is green again and at 40% or lower - then it reels gently. It never lets the tension sink to 0 or reach the red line.")),
     ("i", ("Big fish", "Sharks, orcas and other big fish pull much harder: the tension shoots up faster. The app notices this from the first clicks and fights them more carefully - quicker, shorter clicks, easing off and letting go earlier, looking further ahead. It also predicts the tension from its own clicks, because the screen always shows it a split second late. Big-fish escapes make it extra careful with big fish next time.")),
     ("i", ("Learning", "Every fight teaches it, per rod: hitting or nearing the red line makes it let go earlier and look further ahead; a slack line makes it reel again sooner; clean catches make it a little bolder; close calls a little safer. When you fish by hand with the app open, it records your fight and moves towards how you fish when you land it. fights.log in the app's folder lists every fight and what it learned.")),
     ("i", ("Caught", "Progress bar full = fish caught: a pop-up shows in the app, your phone gets an alert with the fish's name, then it casts a new line towards the sea.")),

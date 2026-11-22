@@ -1,6 +1,18 @@
 {
   "app": [
     {
+      "version": "vA1.6.08",
+      "date": "2026-11-22",
+      "title": "Tension colours: normal, orange, red",
+      "changes": [
+        "Reads the tension bar's colours: normal green-led bars are reeled with fast clicks (easing off past ~50-60%, never past 74%); orange 'It's about to run. Get ready!' (can come at only ~40% tension) is reeled slowly and carefully",
+        "Red 'Ease off, it's running!': lets go completely - no clicks at all, even at low tension - until the bar is green again and at 40% or lower, then reels gently",
+        "Fixed: while a fish was running, the 'never let the tension sink' rule made it reel hard again, which dragged the bar into the red line and lost the fish",
+        "The corner window's numbers keep up while reeling",
+        "Each fight's record also counts how many times the fish ran"
+      ]
+    },
+    {
       "version": "vA1.6.07",
       "date": "2026-11-22",
       "title": "Fix: fishing stopped after each catch",

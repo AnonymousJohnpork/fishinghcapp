@@ -4,6 +4,13 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.6.08 (2026-11-22): Tension colours: normal, orange, red
+- Reads the tension bar's colours: normal green-led bars are reeled with fast clicks (easing off past ~50-60%, never past 74%); orange 'It's about to run. Get ready!' (can come at only ~40% tension) is reeled slowly and carefully
+- Red 'Ease off, it's running!': lets go completely - no clicks at all, even at low tension - until the bar is green again and at 40% or lower, then reels gently
+- Fixed: while a fish was running, the 'never let the tension sink' rule made it reel hard again, which dragged the bar into the red line and lost the fish
+- The corner window's numbers keep up while reeling
+- Each fight's record also counts how many times the fish ran
+
 ### vA1.6.07 (2026-11-22): Fix: fishing stopped after each catch
 - Fixed: fishing stopped after every catch with 'Object of type bool is not JSON serializable' (a fight-record value couldn't be saved)
 - Learning and logging after a catch can no longer stop fishing - if one ever fails, it's noted and fishing carries on
