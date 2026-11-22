@@ -128,6 +128,7 @@ const F = {
   changelog: path.join(DATA, "changelog.json"),
   downloads: path.join(DATA, "downloads.json"),
   codes: path.join(DATA, "codes.json"),
+  sessionCodes: path.join(DATA, "session_codes.json"),
   secrets: path.join(DATA, "secrets.json"),
 };
 // server secrets (cookie signing; app update key if .env doesn't set one), created once
@@ -192,6 +193,24 @@ function updateKeyOk(req) {
   return k.length === UPDATE_KEY.length && crypto.timingSafeEqual(Buffer.from(k), Buffer.from(UPDATE_KEY));
 }
 const dlFails = new Map();                                   // ip -> {n, until} (memory only)
+// session code registry (fingerprints only)
+const SESSION_CODE_TTL = 30 * 24 * 3600 * 1000;
+let sessionCodes = readJSON(F.sessionCodes, {}) || {};
+let sessionCodesDirty = false;
+const claimHits = new Map();                                 // in memory only, cleared every few minutes
+function claimThrottled(ip) {
+  const h = claimHits.get(ip) || {n: 0, t: now()};
+  if (now() - h.t > 10 * 60 * 1000) { h.n = 0; h.t = now(); }
+  h.n += 1; claimHits.set(ip, h);
+  return h.n > 60;
+}
+function claimFailed(ip) { const h = claimHits.get(ip); if (h) h.n += 2; }
+setInterval(async () => {
+  for (const [k, h] of claimHits) if (now() - h.t > 10 * 60 * 1000) claimHits.delete(k);
+  for (const [fp, e] of Object.entries(sessionCodes)) if (now() - e.seen > SESSION_CODE_TTL) { delete sessionCodes[fp]; sessionCodesDirty = true; }
+  if (sessionCodesDirty) { sessionCodesDirty = false; await writeJSON(F.sessionCodes, sessionCodes).catch(() => {}); }
+}, 60 * 1000).unref();
+
 function dlThrottled(ip) { const f = dlFails.get(ip); return f && f.until > now(); }
 function dlFailed(ip) {
   const f = dlFails.get(ip) || {n: 0, until: 0}; f.n += 1;
@@ -660,6 +679,27 @@ const server = http.createServer(async (req, res) => {
       const dl = effective("downloads").obj;
       if (!dl) return sendErr(res, 404, "no release published yet");
       return send(res, 200, {version: dl.version, date: dl.date, file: dl.file, size: dl.size, sha256: dl.sha256});
+    }
+    // Session code registry: every app's session code is registered (as a fingerprint - the code itself never
+    // reaches this server, it's the key to the encrypted dashboard). A code someone else is using can't be
+    // registered again until they release it or it goes unused for 30 days.
+    if ((route === "/api/session/claim" || route === "/api/session/release") && req.method === "POST") {
+      const ip = clientIp(req);
+      if (claimThrottled(ip)) return sendErr(res, 429, "too many requests, wait a few minutes");
+      const b = await readJsonBody(req).catch(() => ({}));
+      const fp = String(b.fp || ""), owner = String(b.owner || "");
+      if (!/^[a-f0-9]{64}$/.test(fp) || !/^[a-f0-9]{64}$/.test(owner)) return sendErr(res, 400, "bad request");
+      const o = sha256("owner|" + owner);                    // stored hashed again
+      const e = sessionCodes[fp];
+      const fresh = e && now() - e.seen < SESSION_CODE_TTL;
+      if (route === "/api/session/release") {
+        if (e && e.owner === o) { delete sessionCodes[fp]; sessionCodesDirty = true; }
+        return send(res, 200, {ok: true});
+      }
+      if (fresh && e.owner !== o) { claimFailed(ip); return sendErr(res, 409, "taken"); }
+      if (!e && Object.keys(sessionCodes).length >= 200000) return sendErr(res, 503, "registry full");
+      sessionCodes[fp] = {owner: o, seen: now()}; sessionCodesDirty = true;
+      return send(res, 200, {ok: true});
     }
     if (route === "/api/ping" && req.method === "POST") {
       const b = await readJsonBody(req).catch(() => ({}));

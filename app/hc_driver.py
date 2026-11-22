@@ -65,7 +65,7 @@ def load_modules():
     import route_memory as _route_memory
     learn, route_memory = _learn, _route_memory
 
-APP_VERSION = "vA1.4.05"
+APP_VERSION = "vA1.4.06"
 RELEASE_STAGE = "Alpha"          # shown next to the version; APP_VERSION itself stays plain for update checks
 APP_LABEL = f"{APP_VERSION} {RELEASE_STAGE}"
 UPDATE_EVERY_S = 180             # check the website for a new version every 3 minutes (downloads.json is ~300 bytes)
@@ -130,6 +130,10 @@ DEFAULT_CONFIG = {
     "inv_warn_pct": 85,               # phone alert when inventory is this full
     "drop_enabled": True,             # drop fish that aren't on the keep list (inventory: click fish, E)
     "keep_fish": ["shark", "orca", "jellyfish", "anglerfish"],   # keep a fish if its name contains one of these
+    "mod_watch": True,                # alert at once when a moderation message / activity check appears
+    "mod_pause": True,                # and pause fishing/driving so you can answer it yourself
+    "mod_keywords": ["moderat", "admin", "staff", "activity check", "afk check", "are you there", "are you afk",
+                     "macro", "kicked", "banned", "you have been warned", "respond"],
     "over_fullscreen": True,          # show the window on top of fullscreen Roblox (all Spaces)
     "limit_mode": "Read signs",       # Read signs (remembered until the next sign) / Manual / Off (top speed)
     "manual_limit": 35,
@@ -475,6 +479,74 @@ class FishIO:
         finally:
             time.sleep(0.1)
             self.keys.set(5, True); time.sleep(0.05); self.keys.set(5, False)      # G = close it
+
+
+class ModWatch(threading.Thread):
+    """
+    While the app is fishing or driving, reads the game's notifications, pop-ups and chat every few seconds for
+    moderation messages (activity checks, staff/admin messages, warnings). When one shows up it alerts you at once
+    (phone + Mac) and pauses the automation so YOU can answer it. It never answers for you.
+    """
+    REGIONS = ((0.0, 0.40, 0.22, 0.97),        # notification stack (bottom left)
+               (0.22, 0.15, 0.78, 0.80),       # pop-ups in the middle
+               (0.0, 0.04, 0.36, 0.42))        # chat (top left)
+
+    def __init__(self, app):
+        super().__init__(daemon=True)
+        self.app = app
+        self.seen = {}
+        self.alert = None                      # (time, text) of the last moderation message
+
+    def busy(self):
+        d, f = getattr(self.app, "driver", None), getattr(self.app, "fisher", None)
+        return bool((d and (d.running or d.maneuver)) or (f and f.running))
+
+    def run(self):
+        import re
+        with mss.mss() as sct:
+            while True:
+                time.sleep(2.5)
+                cfg = self.app.cfg
+                if not cfg.get("mod_watch", True) or not hud.HAVE_OCR or not self.busy() or not hud.roblox_found():
+                    continue
+                try:
+                    win = hud.window_bounds()
+                    words = [w.lower() for w in cfg.get("mod_keywords", []) if w.strip()]
+                    for frac in self.REGIONS:
+                        img = hud.grab_pts(sct, hud.frame_region(win, frac), 1.0)
+                        text = " ".join(t for t, _ in hud.ocr_lines(img, upscale=1, fast=True))
+                        low = text.lower()
+                        hit = next((w for w in words if w in low), None)
+                        if hit:
+                            key = re.sub(r"\W+", "", low)[:200]
+                            if time.time() - self.seen.get(key, 0) > 120:
+                                self.seen[key] = time.time()
+                                self.raise_alert(hit, text)
+                            break
+                except Exception:
+                    pass
+
+    def raise_alert(self, word, text):
+        snippet = text.strip()[:160]
+        self.alert = (time.time(), snippet)
+        cfg = self.app.cfg
+        if cfg.get("mod_pause", True):
+            f, d = getattr(self.app, "fisher", None), getattr(self.app, "driver", None)
+            if f and f.running:
+                f.stop_fishing("Paused: moderation message on screen - answer it in Roblox")
+            if d and d.running:
+                d.stop("Paused: moderation message on screen - answer it in Roblox")
+        try:
+            if not self.app.session.active:
+                self.app.session.start()
+            self.app.session.event("Moderation check!", f"A moderation message is on your screen: \"{snippet}\" "
+                                   "- answer it in Roblox now.", tags=["rotating_light"], priority=5)
+        except Exception:
+            pass
+        notify("CH Trucking: moderation message", snippet)
+        for _ in range(3):
+            beep("Sosumi")
+            time.sleep(0.4)
 
 
 def notify(title, text):

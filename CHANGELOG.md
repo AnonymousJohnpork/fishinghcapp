@@ -4,6 +4,12 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.4.06 (2026-11-21): Permanent session code + moderation alerts
+- Your session code stays the same until you press New code (Session page)
+- Codes are checked with your website so nobody else can get the same code; a code someone is using is never handed out again
+- Moderation watch: while fishing or driving it reads game notifications, pop-ups and chat for activity checks and staff/moderation messages, alerts your phone and Mac at once, and pauses so you can answer it yourself
+- Double-checks every catch with the game's 'Caught Fish' notification
+
 ### vA1.4.05 (2026-11-21): Keep / drop fish
 - Keep / drop: only keep the fish you want (shark, orca, jellyfish, anglerfish by default). After each catch it opens the inventory (G), points at each fish to read its name, and drops the rest (click, E)
 - Edit the keep list on the Fishing page (add, edit, remove). A name only needs to contain the word, so 'shark' keeps every shark
@@ -159,6 +165,9 @@ The website shows this from `changelog.json`, which is the source of truth.
 - Finds the HUD in fullscreen or windowed mode; route profiles with per-route tuning
 
 ## Website
+
+### Web.1.1.06 (2026-11-21): Session code registry
+- Session codes are registered (as fingerprints only - the code itself never reaches the server), so two people can never get the same code; a code in use can't be given out again until it's released or unused for 30 days
 
 ### Web.1.1.05 (2026-11-21): Automatic publishing
 - New: GitHub builds can publish new app versions to the site by themselves (set DEPLOY_KEY in .env and in the app repo's secrets; off until you do)

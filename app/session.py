@@ -186,8 +186,10 @@ class Publisher(threading.Thread):
 
 # ------------------------------------------------------------------ session
 class Session:
-    def __init__(self, data_dir, web_dir, relay=DEFAULT_RELAY, push=True, app_version=""):
+    def __init__(self, data_dir, web_dir, relay=DEFAULT_RELAY, push=True, app_version="", claim=None):
         self.app_version = app_version
+        self.data_dir_ = data_dir
+        self.claim = claim                    # registry check: claim(fingerprint, owner_hash, release=False)
         self.stats_path = os.path.join(data_dir, "stats.json")
         self.csv_path = os.path.join(data_dir, "trips.csv")
         self.web_dir = web_dir
@@ -226,8 +228,53 @@ class Session:
     def active(self):
         return self.code is not None
 
-    def start(self):
-        self.code = new_code()
+    # ---------------------------------------------------------- permanent code (until you refresh it)
+    @property
+    def code_path(self):
+        return os.path.join(self.data_dir_, "session_code.json")
+
+    def _saved_code(self):
+        try:
+            with open(self.code_path) as f:
+                d = json.load(f)
+            c = norm(d.get("code", ""))
+            owner = d.get("owner") or secrets.token_hex(32)
+            return (f"{c[:5]}-{c[5:]}" if len(c) == CODE_LEN else None), owner
+        except (OSError, ValueError, AttributeError):
+            return None, secrets.token_hex(32)
+
+    def _save_code(self, code, owner):
+        try:
+            with open(self.code_path, "w") as f:
+                json.dump({"code": code, "owner": owner}, f)
+            os.chmod(self.code_path, 0o600)
+        except OSError:
+            pass
+
+    @staticmethod
+    def fingerprint(code):
+        return hashlib.sha256(("chcode|" + norm(code)).encode()).hexdigest()
+
+    def _claimed(self, code, owner):
+        """Pick a code nobody else is using (registry on your website). Offline: keep it, check next time."""
+        if not self.claim:
+            return code
+        for _ in range(8):
+            r = self.claim(self.fingerprint(code), hashlib.sha256(owner.encode()).hexdigest())
+            if r is not False:                    # ours (True) or couldn't check (None)
+                return code
+            code = new_code()                     # someone else has this one: try another
+        return code
+
+    def start(self, refresh=False):
+        code, owner = self._saved_code()
+        if refresh and code and self.claim:
+            self.claim(self.fingerprint(code), hashlib.sha256(owner.encode()).hexdigest(), True)   # release old
+        if refresh or not code:
+            code = new_code()
+        code = self._claimed(code, owner)
+        self._save_code(code, owner)
+        self.code = code
         self.key = derive_key(self.code) if AESGCM else None
         self.started = time.time()
         self.trips, self.events = [], []

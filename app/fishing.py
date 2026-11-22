@@ -375,7 +375,12 @@ class Fisher(threading.Thread):
                 return
             self.io.reel(False)
             print(time.strftime("%H:%M:%S"), f"fishing: panel gone, best progress {self.max_progress:.2f}", flush=True)
-            landed = self.max_progress >= 0.9
+            # double-check with the game's own "Caught Fish - You landed a ..." notification
+            name = self.io.read_catch()
+            if name is None and self.max_progress >= 0.75:
+                time.sleep(0.8)                     # the notification can take a moment
+                name = self.io.read_catch()
+            landed = self.max_progress >= 0.9 or name is not None
             if self.memory:
                 for ov in self.reel.overshoots:
                     self.memory.learn_overshoot(self.rod, ov)
@@ -383,8 +388,8 @@ class Fisher(threading.Thread):
             if landed:
                 self.caught += 1
                 self.reel.landed()
-                name = self.io.read_catch()          # "Large Uncommon Weakfish (3.3lb)" or None
-                self.last_fish = name
+                self.last_fish = name                # "Large Uncommon Weakfish (3.3lb)" or None (couldn't read)
+                self.confirmed = getattr(self, "confirmed", 0) + (1 if name else 0)
                 if self.memory:
                     self.memory.caught(name)
                 self.state, self.status = "CAUGHT", "Caught " + (name or "a fish") + "!"

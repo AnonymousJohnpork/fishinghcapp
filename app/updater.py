@@ -20,6 +20,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -267,6 +268,25 @@ class SiteLink:
         else:
             a = None
         return {"announcement": a, "maintenance": bool(st.get("maintenance"))}
+
+    def claim_code(self, fp, owner, release=False):
+        """
+        Register (or release) a session code's fingerprint with the website's registry.
+        True = it's ours to use, False = someone else is using it, None = couldn't ask (offline / no site).
+        """
+        if not self.base:
+            return None
+        body = json.dumps({"fp": fp, "owner": owner}).encode()
+        req = urllib.request.Request(self.base + ("api/session/release" if release else "api/session/claim"),
+                                     data=body, method="POST",
+                                     headers={"Content-Type": "application/json", "User-Agent": "hc-driver"})
+        try:
+            net.urlopen(req, timeout=8).read(256)
+            return True
+        except urllib.error.HTTPError as e:
+            return False if e.code == 409 else None
+        except Exception:
+            return None
 
     def ping(self, payload):
         if not self.base:

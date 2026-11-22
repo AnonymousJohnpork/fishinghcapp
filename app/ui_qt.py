@@ -105,8 +105,11 @@ class Window(QMainWindow):
         self.routes = core.load_json(core.ROUTES_PATH, core.DEFAULT_ROUTES)
         if self.cfg["last_profile"] not in self.routes:
             self.cfg["last_profile"] = next(iter(self.routes))
+        self.update_url = self.cfg.get("update_url") or core.DEFAULT_UPDATE_URL
+        self.site = core.updater.SiteLink(self.update_url)
         self.session = core.Session(core.DATA_DIR, core.WEB_DIR, relay=self.cfg["relay"],
-                                    push=self.cfg["push_alerts"], app_version=core.APP_VERSION)
+                                    push=self.cfg["push_alerts"], app_version=core.APP_VERSION,
+                                    claim=self.site.claim_code)
         self.web_url = self.session.serve()
         self._shown_code = "unset"
         self.preview_visible = True
@@ -130,15 +133,16 @@ class Window(QMainWindow):
         self.fish_mem = fish_memory.FishMemory(os.path.join(core.DATA_DIR, "fish_memory.json"))
         self.fisher = fishing.Fisher(self, core.FishIO(self), self.fish_mem)
         self.fisher.start()
+        self.modwatch = core.ModWatch(self)
+        self.modwatch.start()
+        self._mod_shown = None
         import teach
         self.teach_lib = teach.Library(os.path.join(core.DATA_DIR, "references.db"))
         self.teacher = teach.Teacher(core, self)
         self.setAcceptDrops(True)
         self._ref_sig = None
 
-        self.update_url = self.cfg.get("update_url") or core.DEFAULT_UPDATE_URL
         self.upd = core.updater.Updater(core.APP_VERSION, self.update_url)
-        self.site = core.updater.SiteLink(self.update_url)
         self.site_status = None
         self.ping_sid = None
         self.upd_info = self.upd_msg = self.upd_ready = None
@@ -374,6 +378,8 @@ class Window(QMainWindow):
                     lambda v: self.set_cfg("fish_pause", round(v, 1)))
         self.slider(g, 3, "Cast again if no bite after (s)", 10, 180, 5, lambda: self.cfg.get("fish_recast_s", 45),
                     lambda v: self.set_cfg("fish_recast_s", int(v)))
+        mw = self.flag("Watch for moderation messages / activity checks: alert my phone and pause", "mod_watch")
+        g.addWidget(mw, 7, 0, 1, 3)
         lc = self.flag("Learn the best cast (tries strengths and aims, keeps what gets bites fastest)", "learn_cast")
         g.addWidget(lc, 6, 0, 1, 3)
         inv = self.flag("Check inventory space after each catch (presses G twice)", "inv_check")
@@ -639,6 +645,10 @@ class Window(QMainWindow):
         cp = QPushButton("Copy code")
         cp.clicked.connect(self.copy_code)
         b.addWidget(cp)
+        nc = QPushButton("New code")
+        nc.setToolTip("Your code stays the same until you press this")
+        nc.clicked.connect(self.refresh_code)
+        b.addWidget(nc)
         ta = QPushButton("Test alert")
         ta.clicked.connect(lambda: self.session.event("Test", "Notifications are working.", tags=["bell"]))
         b.addWidget(ta)
@@ -1091,10 +1101,20 @@ class Window(QMainWindow):
 
     def toggle_session(self):
         if self.session.active:
-            if self.ask("End session", "End this session? The code will stop working."):
+            if self.ask("End session", "Pause this session? Your code stays the same: starting again uses it."):
                 self.session.stop()
         else:
-            self.session.start()
+            threading.Thread(target=self.session.start, daemon=True).start()
+
+    def refresh_code(self):
+        if not self.ask("New session code", "Make a new session code? The old one stops working and anyone "
+                        "using it on the website will need the new one."):
+            return
+
+        def work():
+            self.session.stop()
+            self.session.start(refresh=True)
+        threading.Thread(target=work, daemon=True).start()
 
     def copy_code(self):
         if self.session.code:
@@ -1254,6 +1274,13 @@ class Window(QMainWindow):
 
         page = self.pages.currentIndex()
         self.refresh_fishing(now)
+        al = self.modwatch.alert
+        if al and al != self._mod_shown:
+            self._mod_shown = al
+            self.show_toast("⚠️  Moderation message!", "Answer it in Roblox: " + al[1][:90])
+            self.banner_lbl.setText("⚠️ Moderation message on screen - automation paused. Answer it in Roblox.")
+            self.upd_btn.hide()
+            self.banner.show()
         self.preview_visible = page == 1 and not self.isMinimized()
         with d.lock:
             im = d.preview
@@ -1299,7 +1326,8 @@ class Window(QMainWindow):
             return
         self.code_lbl.setText(code)
         self.sess_btn.setText("End session")
-        self.code_hint.setText("Enter this code in the dashboard on your phone. It works until you end the session.")
+        self.code_hint.setText("Enter this code in the dashboard on your phone. It stays the same every time - "
+                               "until you press New code. Nobody else can get the same code.")
         from session import push_topic
         url = f"{self.web_url}?code={code}" if self.web_url else None
         self.url_lbl.setText((f"On the same Wi-Fi, scan or open:\n{self.web_url}\n\n" if url else "")
