@@ -4,6 +4,11 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.6.14 (2026-11-22): Phone alerts fixed, smooth bars
+- Phone alerts (ntfy) no longer stop after a couple of hours: background backup copies only go to ntfy when your website can't be reached, so they don't use up ntfy's free daily limit
+- Side panel shows whether phone alerts are working, and 'Send a test alert' tells you if it got through
+- Smooth progress and tension bars: 60 frames a second, glide between readings, game-like colours and the red line
+
 ### vA1.6.13 (2026-11-22): Chance of each fish
 - Stats page: new 'Chance of each fish' table - the chance your next catch is each fish, about 1 in N, all-time share and biggest; keep-list fish in green
 - The chances are sent to your website

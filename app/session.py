@@ -29,6 +29,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+import urllib.error
 
 import net
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -155,35 +156,91 @@ def clean_trip(t):
 
 # ------------------------------------------------------------------ relay publisher
 class Publisher(threading.Thread):
-    """Sends messages to the relay in the background so driving never waits on the network."""
+    """
+    Sends messages to the relay (ntfy) in the background so the app never waits on the network.
+    Phone alerts always go first. ntfy.sh's free tier allows about 250 messages a day per network, so background
+    data is only sent when it's really needed, and when ntfy says "too many" (HTTP 429) the app waits as long as
+    ntfy asks instead of hammering it - and tells you.
+    """
+    ALERT, DATA = 0, 1
 
     def __init__(self, relay):
         super().__init__(daemon=True)
         self.relay = relay.rstrip("/")
-        self.q = queue.Queue(maxsize=200)
+        self.q = queue.PriorityQueue(maxsize=200)
         self.last_error = None
+        self.blocked_until = 0.0            # ntfy said "too many messages": wait until then
+        self.sent = 0                       # messages sent today (this network)
+        self.day = time.strftime("%Y-%m-%d")
+        self.last_ok = None                 # time of the last alert that reached ntfy
+        self._seq = 0
 
-    def send(self, topic, body, headers=None):
+    def send(self, topic, body, headers=None, kind=None):
+        kind = self.ALERT if kind is None else kind
+        if kind == self.DATA and time.time() < self.blocked_until:
+            return                           # don't queue background data while ntfy is limiting us
+        self._seq += 1
         try:
-            self.q.put_nowait((topic, body, headers or {}))
+            self.q.put_nowait((kind, self._seq, topic, body, headers or {}))
         except queue.Full:
             pass
 
+    def status(self):
+        """(state, text) for the app: 'ok', 'limited', 'error' or 'idle'."""
+        now = time.time()
+        if now < self.blocked_until:
+            mins = (self.blocked_until - now) / 60
+            wait = f"{mins:.0f} min" if mins < 90 else f"{mins / 60:.1f} h"
+            return "limited", f"ntfy's free daily limit was reached - phone alerts resume in about {wait}"
+        if self.last_error:
+            return "error", f"Can't reach ntfy: {self.last_error}"
+        if self.last_ok:
+            return "ok", f"Working - {self.sent} sent today"
+        return "idle", "Ready"
+
+    @staticmethod
+    def _retry_after(err):
+        try:
+            ra = err.headers.get("Retry-After") if getattr(err, "headers", None) else None
+            if ra:
+                return max(30.0, min(86400.0, float(ra)))
+        except (TypeError, ValueError):
+            pass
+        return 3600.0                        # no hint: try again in an hour
+
     def run(self):
         while True:
-            topic, body, headers = self.q.get()
+            kind, _, topic, body, headers = self.q.get()
             if not self.relay.startswith("https://"):
                 self.last_error = "relay must use https://"
                 continue
+            if time.time() < self.blocked_until and kind == self.DATA:
+                continue                     # alerts are still tried: the limit may have been lifted early
             url = f"{self.relay}/{urllib.parse.quote(topic)}"
             for attempt in range(3):
                 try:
                     h = {"Content-Type": "text/plain; charset=utf-8", "User-Agent": "hc-driver"}
-                    h.update(headers)
+                    # header values must be plain ASCII or the request fails before it's sent
+                    h.update({k: str(v).encode("ascii", "replace").decode() for k, v in headers.items()})
                     req = urllib.request.Request(url, data=body.encode(), headers=h, method="POST")
                     net.urlopen(req, timeout=8).read(256)
                     self.last_error = None
+                    today = time.strftime("%Y-%m-%d")
+                    if today != self.day:
+                        self.day, self.sent = today, 0
+                    self.sent += 1
+                    if kind == self.ALERT:
+                        self.last_ok = time.time()
                     break
+                except urllib.error.HTTPError as e:
+                    if e.code == 429:            # rate limited: wait as long as ntfy asks, don't retry now
+                        self.blocked_until = time.time() + self._retry_after(e)
+                        self.last_error = "daily limit reached (HTTP 429)"
+                        break
+                    self.last_error = f"HTTP {e.code}"
+                    if 400 <= e.code < 500:
+                        break
+                    time.sleep(2 * (attempt + 1))
                 except Exception as e:
                     self.last_error = type(e).__name__
                     time.sleep(2 * (attempt + 1))
@@ -364,7 +421,7 @@ class Session:
             now = time.time()
             if now - getattr(self, "_last_live", 0) > 2.5:     # your website: every few seconds
                 self._last_live = now
-                self.snapshot(relay=now - self._last_snapshot > 30)   # ntfy relay: every 30 s (its daily limit)
+                self.snapshot(relay=self.relay_due(now))
 
     def event(self, title, message, tags=None, priority=3, ended=False, push=True):
         e = {"t": round(time.time()), "title": _txt(title, 40), "message": _txt(message, 140)}
@@ -375,7 +432,17 @@ class Session:
                           {"Title": f"CH Fishing: {e['title']}", "Tags": ",".join(tags or []),
                            "Priority": str(priority)})
         if self.code:
-            self.snapshot(ended=ended)
+            self.snapshot(ended=ended, relay=self.relay_due(time.time()) or ended)
+
+    def relay_due(self, now):
+        """
+        The encrypted backup copy on ntfy is only for when your website can't be reached: ntfy.sh's free tier allows
+        about 250 messages a day, and every backup copy used to eat into the allowance your phone alerts need.
+        """
+        ls = getattr(self, "live_status", {}) or {}
+        if self.live_put and ls.get("ok") is not False:
+            return False                     # your website is getting the live session (or still connecting)
+        return now - self._last_snapshot > 300
 
     def state(self, ended=False):
         with self.lock:
@@ -397,7 +464,7 @@ class Session:
                 self._live_ev.set()
             if relay:
                 self._last_snapshot = time.time()
-                self.pub.send(data_topic(self.code), blob)
+                self.pub.send(data_topic(self.code), blob, kind=Publisher.DATA)
 
     def _live_loop(self):
         """Sends the newest snapshot to your website (at most one at a time, never blocks the app)."""

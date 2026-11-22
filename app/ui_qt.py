@@ -13,8 +13,9 @@ import sys
 import threading
 import time
 
-from PySide6.QtCore import Qt, QTimer, QSize
-from PySide6.QtGui import QIcon, QImage, QPixmap, QGuiApplication, QFont, QAction, QColor
+from PySide6.QtCore import Qt, QTimer, QSize, QRectF, QElapsedTimer
+from PySide6.QtGui import (QIcon, QImage, QPixmap, QGuiApplication, QFont, QAction, QColor, QPainter,
+                           QLinearGradient, QBrush, QPen)
 from PySide6.QtWidgets import (
     QApplication, QWidget, QMainWindow, QLabel, QPushButton, QVBoxLayout, QHBoxLayout, QGridLayout, QFrame,
     QListWidget, QListWidgetItem, QStackedWidget, QComboBox, QCheckBox, QSlider, QProgressBar, QScrollArea,
@@ -125,6 +126,132 @@ class KeyButton(QPushButton):
         if name and self.on_pick(name) is not False:
             self.name = name
         self.setText(self.name)
+
+
+class SmoothBar(QWidget):
+    """
+    A progress / tension bar that moves smoothly: it redraws at about 60 frames a second, reads the newest value
+    straight from the fisher every frame (not just when the window refreshes), glides towards it and fades between
+    colours instead of jumping. Goes back to a slow idle rate when nothing is moving.
+    kind: "tension" (green / orange / red like the game, with the red line at the end), "progress" (blue),
+    "fuel" (amber).
+    """
+    COLORS = {"reel": "#4cc38a", "warn": "#f0913a", "run": "#e5534b"}
+
+    def __init__(self, kind="tension", height=12, parent=None):
+        super().__init__(parent)
+        self.kind = kind
+        self.source = None                       # callable -> (value 0..1, mood or None)
+        self.target = self.shown = 0.0
+        self.vel = 0.0
+        self.mood = "reel"
+        base = {"tension": self.COLORS["reel"], "progress": C["blue"], "fuel": C["gps"]}[kind]
+        self.col = QColor(base)
+        self.col_target = QColor(base)
+        self._mood_since = 0.0
+        self.setFixedHeight(height)
+        self.setMinimumWidth(40)
+        self.setAttribute(Qt.WA_OpaquePaintEvent, False)
+        self.clock = QElapsedTimer()
+        self.clock.start()
+        self._last = 0
+        self.timer = QTimer(self)
+        self.timer.setTimerType(Qt.PreciseTimer)
+        self.timer.timeout.connect(self._frame)
+        self.timer.start(16)
+
+    def setSource(self, fn):
+        self.source = fn
+
+    def setValue(self, v, mood=None):
+        """Set the value directly (0-100 like QProgressBar, or 0..1)."""
+        v = float(v)
+        self.target = max(0.0, min(1.0, v / 100.0 if v > 1.0 else v))
+        if mood:
+            self._set_mood(mood)
+
+    def value(self):
+        return int(round(self.target * 100))
+
+    def _set_mood(self, mood):
+        mood = mood if mood in self.COLORS else "reel"
+        if self.kind != "tension" or mood == self.mood:
+            return
+        now = self.clock.elapsed() / 1000.0
+        # a calmer colour must hold for a moment before showing, so one odd frame doesn't make it flicker;
+        # danger (orange / red) shows at once
+        rank = {"reel": 0, "warn": 1, "run": 2}
+        if rank[mood] < rank[self.mood] and now - self._mood_since < 0.25:
+            return
+        self.mood, self._mood_since = mood, now
+        self.col_target = QColor(self.COLORS[mood])
+
+    def _frame(self):
+        t = self.clock.elapsed()
+        dt = min(0.1, max(0.001, (t - self._last) / 1000.0)) if self._last else 0.016
+        self._last = t
+        if self.source is not None:
+            try:
+                v, mood = self.source()
+                self.target = max(0.0, min(1.0, float(v or 0.0)))
+                if mood is not None or self.kind == "tension":
+                    self._set_mood(mood or "reel")
+            except Exception:
+                pass
+        # critically damped spring towards the target: quick, no overshoot, no stepping
+        self.shown, self.vel = self.spring(self.shown, self.vel, self.target, dt,
+                                           30.0 if self.kind == "tension" else 16.0)
+        if abs(self.shown - self.target) < 0.0005 and abs(self.vel) < 0.001:
+            self.shown, self.vel = self.target, 0.0
+        self.shown = max(0.0, min(1.0, self.shown))
+        k = 1 - pow(0.001, dt / 0.18)            # colour fade: ~0.18 s
+        c, g = self.col, self.col_target
+        self.col = QColor(int(c.red() + (g.red() - c.red()) * k), int(c.green() + (g.green() - c.green()) * k),
+                          int(c.blue() + (g.blue() - c.blue()) * k))
+        moving = self.vel != 0.0 or self.col != self.col_target
+        if self.isVisible():
+            self.update()
+        want = 16 if (moving or self.target > 0) and self.isVisible() else 120
+        if self.timer.interval() != want:
+            self.timer.setInterval(want)
+
+    @staticmethod
+    def spring(x, v, target, dt, w):
+        """Critically damped spring (small steps so it stays stable even if a frame comes late)."""
+        steps = max(1, int(dt / 0.004) + 1)
+        h = dt / steps
+        for _ in range(steps):
+            a = -w * w * (x - target) - 2 * w * v
+            v += a * h
+            x += v * h
+        return x, v
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect())
+        rad = r.height() / 2
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(C["well"]))
+        p.drawRoundedRect(r, rad, rad)
+        w = r.width() * self.shown
+        if w > 0.5:
+            fill = QRectF(r.left(), r.top(), max(w, r.height()), r.height())
+            if self.kind == "tension":
+                grad = QLinearGradient(fill.topLeft(), fill.topRight())
+                grad.setColorAt(0.0, QColor(self.COLORS["reel"]))
+                grad.setColorAt(1.0, self.col)
+                p.setBrush(QBrush(grad))
+            else:
+                p.setBrush(QColor(C["gps"]) if self.kind == "fuel" else self.col)
+            p.setClipRect(QRectF(r.left(), r.top(), w, r.height()))
+            p.drawRoundedRect(fill, rad, rad)
+            p.setClipping(False)
+        if self.kind == "tension":                # the game's red line (where the fish escapes)
+            p.setPen(QPen(QColor(C["red"]), 2))
+            x = r.right() - 3
+            p.drawLine(int(x), int(r.top() + 1), int(x), int(r.bottom() - 1))
+        p.end()
 
 
 class Combo(QComboBox):
@@ -421,11 +548,8 @@ class Window(QMainWindow):
         lay.addLayout(top)
         self.mini_status = label("", "dim", wrap=True)
         lay.addWidget(self.mini_status)
-        self.mini_bar = QProgressBar()
-        self.mini_bar.setObjectName("fuel")
-        self.mini_bar.setRange(0, 100)
-        self.mini_bar.setTextVisible(False)
-        self.mini_bar.setMaximumHeight(8)
+        self.mini_bar = SmoothBar("tension", 8)
+        self.mini_bar.setSource(self.mini_reading)
         lay.addWidget(self.mini_bar)
         row = QHBoxLayout()
         row.setSpacing(6)
@@ -642,18 +766,27 @@ class Window(QMainWindow):
             self.mini_code.setText(self.code_text())
             self.mini_big.setText(f"{f.caught} caught")
             self.mini_status.setText(f.status)
-            self.mini_bar.setValue(int(min(1.0, f.panel.get("tension", 0) if f.state in ("REELING", "MANUAL_REEL") else 0) * 100))
-            want = {"warn": "t_warn", "run": "t_run"}.get((f.panel or {}).get("mood"), "t_reel")
-            if self.mini_bar.objectName() != want:
-                self.mini_bar.setObjectName(want)
-                self.mini_bar.style().unpolish(self.mini_bar)
-                self.mini_bar.style().polish(self.mini_bar)
         else:
             d = self.driver
             self.mini_title.setText("Driving" if d.running else "Manual mode")
             self.mini_big.setText(self.speed_big.text())
             self.mini_status.setText(d.status)
-            self.mini_bar.setValue(0 if d.fuel is None else int(d.fuel * 100))
+
+    def bar_reading(self, which):
+        """Newest tension / progress straight from the fisher (read every frame by the smooth bars)."""
+        f = getattr(self, "fisher", None)
+        if not f or f.state not in ("REELING", "MANUAL_REEL"):
+            return 0.0, None
+        pn = f.panel or {}
+        return min(1.0, float(pn.get(which, 0.0) or 0.0)), pn.get("mood")
+
+    def mini_reading(self):
+        if self.cfg.get("mode") == "Fishing":
+            self.mini_bar.kind = "tension"
+            return self.bar_reading("tension")
+        self.mini_bar.kind = "fuel"
+        d = getattr(self, "driver", None)
+        return (0.0 if not d or d.fuel is None else float(d.fuel)), None
 
     def flag(self, text, key):
         cb = QCheckBox(text)
@@ -709,20 +842,14 @@ class Window(QMainWindow):
         tl.addLayout(row)
         bars = QGridLayout()
         bars.addWidget(label("Progress", "dim"), 0, 0)
-        self.fish_prog = QProgressBar()
-        self.fish_prog.setObjectName("load")
-        self.fish_prog.setRange(0, 100)
-        self.fish_prog.setTextVisible(False)
-        self.fish_prog.setFixedHeight(12)
+        self.fish_prog = SmoothBar("progress", 12)
+        self.fish_prog.setSource(lambda: self.bar_reading("progress"))
         bars.addWidget(self.fish_prog, 0, 1)
         bars.addWidget(label("Tension", "dim"), 1, 0)
-        self.fish_tens = QProgressBar()
-        self.fish_tens.setObjectName("t_reel")
-        self.fish_tens.setRange(0, 100)
-        self.fish_tens.setTextVisible(False)
+        self.fish_tens = SmoothBar("tension", 12)
+        self.fish_tens.setSource(lambda: self.bar_reading("tension"))
         self.fish_tens.setToolTip("100% = the red line: the fish escapes there. The app lets go well before it. "
                                   "Green = normal, orange = about to run, red = running.")
-        self.fish_tens.setFixedHeight(12)
         bars.addWidget(self.fish_tens, 1, 1)
         self.fish_reel = label("", "dim")
         bars.addWidget(self.fish_reel, 0, 2, 2, 1)
@@ -888,7 +1015,7 @@ class Window(QMainWindow):
         for key, title in (("panel", "Fishing panel"), ("catch", "“Caught Fish” pop-up"),
                            ("inventory", "Inventory space"), ("drop", "Fish to drop"), ("boat", "Boat storage"),
                            ("rod", "Rod durability"), ("mod", "Moderation messages"), ("water", "Overboard watch"), ("players", "Nearby players"),
-                           ("web", "Phone dashboard"),
+                           ("web", "Phone dashboard"), ("ntfy", "Phone alerts (ntfy)"),
                            ("keys", "Your keys")):
             lb = QLabel("")
             lb.setWordWrap(True)
@@ -981,6 +1108,12 @@ class Window(QMainWindow):
             row("players", "on", "Nobody nearby" + (" - pauses fishing if someone comes" if cfg.get("player_pause") else ""))
         else:
             row("players", "idle", "Watches while fishing: alerts you when someone comes near")
+        pst, ptext = self.session.pub.status()
+        if not cfg.get("push_alerts", True):
+            row("ntfy", "idle", "Off (Settings > Phone notifications)")
+        else:
+            row("ntfy", {"ok": "on", "limited": "bad", "error": "bad"}.get(pst, "idle" if not self.session.active else "on"),
+                ptext if pst != "idle" else ("Ready" if self.session.active else "Starts with fishing"))
         ls = self.session.live_status
         if not self.session.active:
             row("web", "idle", "Starts with fishing (or Session page > Start)")
@@ -1428,10 +1561,34 @@ class Window(QMainWindow):
         row.addWidget(pa)
         row.addStretch(1)
         ta = QPushButton("Send a test alert")
-        ta.clicked.connect(lambda: self.session.event("Test", "Notifications are working.", tags=["bell"]))
+        ta.clicked.connect(self.test_alert)
         row.addWidget(ta)
         nl.addLayout(row)
+        self.push_msg = label("", "dim", wrap=True)
+        nl.addWidget(self.push_msg)
         lay.addWidget(n)
+
+    def test_alert(self):
+        sess = self.session
+        if not sess.code:
+            self.push_msg.setText("Start fishing (or Session page > Start) first - phone alerts go to your session "
+                                  "code's ntfy topic.")
+            return
+        if not sess.push_enabled:
+            self.push_msg.setText("Phone alerts are turned off - tick 'Send phone alerts at all'.")
+            return
+        sess.event("Test", "Notifications are working.", tags=["bell"])
+        self.push_msg.setText("Sending...")
+
+        def report():
+            st, text = sess.pub.status()
+            if st == "ok":
+                self.push_msg.setText("Sent - check your phone.")
+            elif st == "idle":
+                self.push_msg.setText("Still sending... (no answer from ntfy yet)")
+            else:
+                self.push_msg.setText(text)
+        QTimer.singleShot(5000, report)
 
     def set_key(self, action, name):
         keys = dict(self.cfg.get("keys") or {})
@@ -1553,8 +1710,6 @@ class Window(QMainWindow):
         self.fish_status.setText(f.status)
         self.fish_count.setText(str(f.caught))
         st = f.panel if f.state in ("REELING", "MANUAL_REEL") else {"tension": 0, "progress": 0, "mood": None}
-        self.fish_prog.setValue(int(min(1.0, st["progress"]) * 100))
-        self.fish_tens.setValue(int(min(1.0, st["tension"]) * 100))
         self.fish_reel.setText(("reeling" if f.io.held else "letting go") if f.state == "REELING" else "")
         pn = f.panel
         self.fish_seen.setText("Fishing panel: " + (f"seen - tension {pn['tension'] * 100:.0f}%, progress "
@@ -1563,12 +1718,6 @@ class Window(QMainWindow):
         for k, n in self.tile_nums.items():
             v = sm.get(k, 0) or 0
             n.setText(f"{v:.0f}" if k == "per_hour" else str(v))
-        mood = st.get("mood") or "reel"
-        want = {"warn": "t_warn", "run": "t_run"}.get(mood, "t_reel")
-        if self.fish_tens.objectName() != want:              # tension bar colour = the game's colour
-            self.fish_tens.setObjectName(want)
-            self.fish_tens.style().unpolish(self.fish_tens)
-            self.fish_tens.style().polish(self.fish_tens)
         self.set_pills(f)
         inv = sm.get("inventory")
         self.fish_learn.setText("Learned: " + self.fish_mem.summary(f.rod))
@@ -2759,8 +2908,9 @@ class Window(QMainWindow):
         o = d.offer
         self.offer_lbl.setText(f"Contract on screen: ${o['price']:,.0f} for {o['distance']} {o['unit']}" if o else "")
         self.refresh_updates()
-        if sess.pub.last_error and sess.active:
-            self.code_hint.setText(f"Can't reach the notification service: {sess.pub.last_error[:60]}")
+        pst, ptext = sess.pub.status()
+        if pst in ("limited", "error") and sess.active:
+            self.code_hint.setText(ptext)
         visible = self.isVisible() and not self.isMinimized()
         self.timer.setInterval((350 if (d.running or self.fisher.running) else 800) if visible else 2000)
 
@@ -3009,6 +3159,16 @@ def main(core_module):
             assert win.cfg["player_ignore"] == ["Friend_1", "Other2"], "friends list saved"
             win.refresh_stats_page(time.time())
             assert win.chance_table.columnCount() == 6, "fish chance table"
+            win.test_alert()
+            assert win.push_msg.text(), "test alert reports what happened"
+            sb = SmoothBar("tension", 12)
+            sb.setValue(80, "run")
+            for _ in range(40):
+                sb._last = sb.clock.elapsed() - 16
+                sb._frame()
+            assert abs(sb.shown - 0.8) < 0.02 and sb.mood == "run", "smooth tension bar glides to the reading"
+            x, _v = SmoothBar.spring(0.0, 0.0, 0.8, 0.5, 30.0)
+            assert 0.0 <= x <= 0.8001, "no overshoot even after a long frame"
             win.set_notify("caught", False)
             assert not core.notify_allowed(win.cfg, "Fish caught")
             win.set_notify("caught", True)

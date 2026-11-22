@@ -876,6 +876,51 @@ if _cm:
                ("chances: next-catch chances add up to 100%", abs(sum(f["now"] for f in _ch["fish"]) - 1) < 0.01),
                ("chances: sent to the website", len(_cm.export(["shark"])["chances"]) == 3)]
 
+# ---- ntfy: phone alerts must not be crowded out by background data, and 429 is respected
+import session as SS  # noqa: E402
+import time  # noqa: E402
+import urllib.error as _ue  # noqa: E402
+import email.message as _em  # noqa: E402
+_sent, _mode = [], {"limit": False}
+class _Resp:
+    def read(self, n=-1):
+        return b"{}"
+def _fake_open(req, timeout=8):
+    if _mode["limit"]:
+        h = _em.Message(); h["Retry-After"] = "1800"
+        raise _ue.HTTPError(req.full_url, 429, "Too Many Requests", h, None)
+    _sent.append((req.full_url.rsplit("/", 1)[1][:4], dict(req.header_items())))
+    return _Resp()
+SS.net.urlopen = _fake_open
+_pub = SS.Publisher("https://ntfy.sh")
+_pub.start()
+_pub.send("hcp-x", "Fish caught", {"Title": "CH Fishing: Keeper caught \u00b7 shark"})
+time.sleep(0.3)
+_title_ok = bool(_sent) and all(ord(c) < 128 for c in _sent[0][1].get("Title", ""))
+_mode["limit"] = True
+_pub.send("hcp-x", "alert during limit")
+time.sleep(0.3)
+_lim = _pub.status()
+_before = len(_sent)
+_mode["limit"] = False
+_pub.send("hcd-x", "blob", kind=SS.Publisher.DATA)
+time.sleep(0.3)
+print("ntfy:", _lim, "| sent", len(_sent))
+checks += [("ntfy: alert titles with symbols are made safe (not silently dropped)", _title_ok),
+           ("ntfy: 'too many messages' (429) pauses and is shown to you", _lim[0] == "limited" and "resume in about 30 min" in _lim[1]),
+           ("ntfy: no background data is sent while limited", len(_sent) == _before)]
+_s = SS.Session.__new__(SS.Session)
+_s._last_snapshot = 0
+_s.live_put = lambda *a: (True, None)
+_s.live_status = {"ok": True}
+_web_ok = _s.relay_due(10_000)
+_s.live_status = {"ok": False}
+_web_bad = _s.relay_due(10_000)
+_s._last_snapshot = 10_000 - 60
+_web_bad_recent = _s.relay_due(10_000)
+checks += [("ntfy: no backup copies while your website gets the session", _web_ok is False),
+           ("ntfy: backup only when the website fails, at most every 5 min", _web_bad is True and _web_bad_recent is False)]
+
 # ---- nearby players (text as read from the real screenshots)
 import players as PL  # noqa: E402
 _me = PL.own_name("Nov 22, 2026 4:16 PM UTC - real_Saqua23 (148908527)")
