@@ -175,16 +175,28 @@ class Publisher(threading.Thread):
         self.day = time.strftime("%Y-%m-%d")
         self.last_ok = None                 # time of the last alert that reached ntfy
         self._seq = 0
+        self._done = {}
 
-    def send(self, topic, body, headers=None, kind=None):
+    def send(self, topic, body, headers=None, kind=None, done=None):
+        """done(ok, reason) is called when this one message got through or failed (for the test alert)."""
         kind = self.ALERT if kind is None else kind
         if kind == self.DATA and time.time() < self.blocked_until:
             return                           # don't queue background data while ntfy is limiting us
         self._seq += 1
+        if done:
+            self._done[self._seq] = done
         try:
             self.q.put_nowait((kind, self._seq, topic, body, headers or {}))
         except queue.Full:
-            pass
+            self._finish(self._seq, False, "too many alerts waiting")
+
+    def _finish(self, seq, ok, reason=None):
+        cb = self._done.pop(seq, None)
+        if cb:
+            try:
+                cb(ok, reason)
+            except Exception:  # noqa: BLE001
+                pass
 
     def status(self):
         """(state, text) for the app: 'ok', 'limited', 'error' or 'idle'."""
@@ -211,13 +223,15 @@ class Publisher(threading.Thread):
 
     def run(self):
         while True:
-            kind, _, topic, body, headers = self.q.get()
+            kind, seq, topic, body, headers = self.q.get()
             if not self.relay.startswith("https://"):
                 self.last_error = "relay must use https://"
+                self._finish(seq, False, self.last_error)
                 continue
             if time.time() < self.blocked_until and kind == self.DATA:
                 continue                     # alerts are still tried: the limit may have been lifted early
             url = f"{self.relay}/{urllib.parse.quote(topic)}"
+            ok = False
             for attempt in range(3):
                 try:
                     h = {"Content-Type": "text/plain; charset=utf-8", "User-Agent": "hc-driver"}
@@ -232,6 +246,7 @@ class Publisher(threading.Thread):
                     self.sent += 1
                     if kind == self.ALERT:
                         self.last_ok = time.time()
+                    ok = True
                     break
                 except urllib.error.HTTPError as e:
                     if e.code == 429:            # rate limited: wait as long as ntfy asks, don't retry now
@@ -243,8 +258,31 @@ class Publisher(threading.Thread):
                         break
                     time.sleep(2 * (attempt + 1))
                 except Exception as e:
-                    self.last_error = type(e).__name__
+                    self.last_error = net.describe(e)
                     time.sleep(2 * (attempt + 1))
+            self._finish(seq, ok, None if ok else self.last_error)
+            if kind == self.ALERT:
+                push_log("ntfy", ok, None if ok else self.last_error)
+
+
+def push_log(service, ok, reason=None):
+    """One line per phone alert in push.log (in the app's data folder): time, service, result. Never the message,
+    topic or bot token - just enough to see why alerts aren't arriving."""
+    try:
+        folder = os.environ.get("HC_DATA_DIR") or _LOG_DIR[0]
+        if not folder:
+            return
+        path = os.path.join(folder, "push.log")
+        line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {service}: {'sent' if ok else 'FAILED - ' + str(reason)[:120]}\n"
+        if os.path.exists(path) and os.path.getsize(path) > 200_000:
+            os.replace(path, path + ".old")
+        with open(path, "a") as f:
+            f.write(line)
+    except OSError:
+        pass
+
+
+_LOG_DIR = [None]
 
 
 class Telegram(threading.Thread):
@@ -304,7 +342,10 @@ class Telegram(threading.Thread):
     def find_chat(self):
         """After you press Start in your bot's chat: (chat id, your name) of the newest private chat, or (None, None)."""
         try:
-            j = self._call("getUpdates", {"limit": 50, "allowed_updates": ["message"]})
+            j = self._call("getUpdates", {"limit": 100})
+            if not j.get("ok") and j.get("error_code") == 409:      # the bot has a webhook: messages can't be read
+                self._call("deleteWebhook")
+                j = self._call("getUpdates", {"limit": 100})
         except Exception:  # noqa: BLE001
             return None, None
         for u in reversed(j.get("result", []) if j.get("ok") else []):
@@ -315,13 +356,16 @@ class Telegram(threading.Thread):
                 return str(c["id"]), str(name)[:40]
         return None, None
 
-    def send(self, title, message, priority=3):
+    def send(self, title, message, priority=3, done=None):
         if not self.ready():
+            if done:
+                done(False, "not connected")
             return
         try:
-            self.q.put_nowait((title, message, priority))
+            self.q.put_nowait((title, message, priority, done))
         except queue.Full:
-            pass
+            if done:
+                done(False, "too many alerts waiting")
 
     def status(self):
         now = time.time()
@@ -337,11 +381,14 @@ class Telegram(threading.Thread):
 
     def run(self):
         while True:
-            title, message, priority = self.q.get()
+            title, message, priority, done = self.q.get()
             if not self.ready():
+                if done:
+                    done(False, "not connected")
                 continue
             text = f"CH Fishing: {title}\n{message}"[:3500]
-            for attempt in range(3):
+            ok, reason = False, None
+            for attempt in range(4):
                 wait = self.blocked_until - time.time()
                 if wait > 0:
                     time.sleep(min(wait, 60))
@@ -349,7 +396,7 @@ class Telegram(threading.Thread):
                     j = self._call("sendMessage", {"chat_id": self.chat, "text": text,
                                                    "disable_notification": int(priority) <= 2})
                 except Exception as e:  # noqa: BLE001
-                    self.last_error = type(e).__name__
+                    reason = self.last_error = net.describe(e)
                     time.sleep(2 * (attempt + 1))
                     continue
                 if j.get("ok"):
@@ -359,16 +406,26 @@ class Telegram(threading.Thread):
                     if today != self.day:
                         self.day, self.sent = today, 0
                     self.sent += 1
+                    ok, reason = True, None
                     break
                 code = j.get("error_code")
                 if code == 429:
                     ra = (j.get("parameters") or {}).get("retry_after", 5)
                     self.blocked_until = time.time() + max(1.0, min(600.0, float(ra)))
                     self.last_error = None
+                    reason = "Telegram asked to slow down"
                     continue
-                self.last_error = {401: "the bot token was revoked", 403: "you blocked the bot - unblock it",
-                                   400: "chat not found - press Connect again"}.get(code, f"error {code}")
+                desc = str(j.get("description", ""))[:100]
+                reason = self.last_error = {401: "the bot token was revoked - make a new one with @BotFather",
+                                            403: "you blocked the bot - unblock it in Telegram",
+                                            400: "chat not found - press Connect again"}.get(code, f"error {code} {desc}".strip())
                 break
+            if done:
+                try:
+                    done(ok, reason)
+                except Exception:  # noqa: BLE001
+                    pass
+            push_log("telegram", ok, reason)
             time.sleep(1.05)                 # Telegram: about one message a second per chat
 
 
@@ -377,6 +434,7 @@ class Session:
     def __init__(self, data_dir, web_dir, relay=DEFAULT_RELAY, push=True, app_version="", claim=None, live=None):
         self.app_version = app_version
         self.data_dir_ = data_dir
+        _LOG_DIR[0] = data_dir
         self.claim = claim                    # registry check: claim(fingerprint, owner_hash, release=False)
         self.stats_path = os.path.join(data_dir, "stats.json")
         self.csv_path = os.path.join(data_dir, "trips.csv")
@@ -565,6 +623,37 @@ class Session:
                 self.tg.send(e["title"], e["message"], priority)
         if self.code:
             self.snapshot(ended=ended, relay=self.relay_due(time.time()) or ended)
+
+    def test_push(self, report):
+        """
+        Sends a test alert to the service(s) you picked and calls report(results) once every one has answered:
+        results = {"ntfy": (ok, reason), "Telegram": (ok, reason)}. Works without starting fishing: ntfy uses your
+        session code (or the one saved from last time).
+        """
+        want = {"ntfy": ["ntfy"], "Telegram": ["Telegram"], "Both": ["ntfy", "Telegram"]}.get(self.push_service, ["ntfy"])
+        results, lock = {}, threading.Lock()
+
+        def done(name):
+            def cb(ok, reason):
+                with lock:
+                    results[name] = (bool(ok), reason)
+                    if len(results) == len(want):
+                        report(dict(results))
+            return cb
+        for name in want:
+            if name == "Telegram":
+                if not self.tg.ready():
+                    done(name)(False, "not connected - press Connect above")
+                else:
+                    self.tg.send("Test", "Notifications are working.", 4, done=done(name))
+            else:
+                code = self.code or self.saved_code()
+                if not code:
+                    done(name)(False, "no session code yet - start fishing once")
+                else:
+                    self.pub.send(push_topic(code), "Notifications are working.",
+                                  {"Title": "CH Fishing: Test", "Tags": "bell", "Priority": "4"}, done=done(name))
+        return want
 
     def push_status(self):
         """(state, text) of the phone alerts, for the service you picked."""

@@ -1,6 +1,17 @@
 {
   "app": [
     {
+      "version": "vA1.6.16",
+      "date": "2026-11-22",
+      "title": "Telegram and test alert fixes",
+      "changes": [
+        "Send a test alert reports the real result of that test for each service (delivered, or why it failed)",
+        "Test alert works without starting fishing",
+        "Telegram Connect confirms its message arrived, fixes bots with a webhook, clearer errors",
+        "push.log records each alert as sent or failed (never the message or token)"
+      ]
+    },
+    {
       "version": "vA1.6.15",
       "date": "2026-11-22",
       "title": "Telegram alerts",

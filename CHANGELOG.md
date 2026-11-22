@@ -4,6 +4,12 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.6.16 (2026-11-22): Telegram and test alert fixes
+- Send a test alert reports the real result of that test for each service (delivered, or why it failed)
+- Test alert works without starting fishing
+- Telegram Connect confirms its message arrived, fixes bots with a webhook, clearer errors
+- push.log records each alert as sent or failed (never the message or token)
+
 ### vA1.6.15 (2026-11-22): Telegram alerts
 - Phone alerts through your own Telegram bot: free, no daily limit (Settings > Phone notifications: ntfy, Telegram or both)
 - The bot token stays on this Mac; alerts go straight to Telegram

@@ -1660,8 +1660,22 @@ class Window(QMainWindow):
             tg.configure(token, res["chat"])
             if self.cfg.get("push_service", "ntfy") == "ntfy":
                 self.set_push_service("Telegram")
-            tg.send("Connected", f"Hi {res.get('name') or 'there'} - CH Fishing alerts will arrive here.", 3)
-            self.tg_msg.setText(f"Connected to @{bot} - a test message is on its way to your Telegram.")
+            sent = {}
+            tg.send("Connected", f"Hi {res.get('name') or 'there'} - CH Fishing alerts will arrive here.", 4,
+                    done=lambda ok, why: sent.update(ok=ok, why=why))
+            self.tg_msg.setText(f"Connected to @{bot} - sending you a message in Telegram...")
+            t0 = time.time()
+
+            def confirm():
+                if "ok" not in sent and time.time() - t0 < 20:
+                    QTimer.singleShot(250, confirm)
+                    return
+                if sent.get("ok"):
+                    self.tg_msg.setText(f"Connected to @{bot} - check Telegram for the message. Alerts go there now.")
+                else:
+                    self.tg_msg.setText(f"Connected to @{bot}, but the message didn't go through: "
+                                        f"{sent.get('why') or 'no answer from Telegram'}.")
+            QTimer.singleShot(250, confirm)
         QTimer.singleShot(300, done)
 
     def disconnect_telegram(self):
@@ -1675,28 +1689,27 @@ class Window(QMainWindow):
 
     def test_alert(self):
         sess = self.session
-        if sess.push_service == "Telegram" and not sess.tg.ready():
-            self.push_msg.setText("Connect your Telegram bot first (above).")
-            return
-        if not sess.code and sess.push_service != "Telegram":
-            self.push_msg.setText("Start fishing (or Session page > Start) first - phone alerts go to your session "
-                                  "code's ntfy topic.")
-            return
         if not sess.push_enabled:
             self.push_msg.setText("Phone alerts are turned off - tick 'Send phone alerts at all'.")
             return
-        sess.event("Test", "Notifications are working.", tags=["bell"])
-        self.push_msg.setText("Sending...")
+        res = {}
+        want = sess.test_push(lambda r: res.update(r))
+        self.push_msg.setText("Sending a test to " + " and ".join(want) + "...")
+        started = time.time()
 
-        def report():
-            st, text = sess.push_status()
-            if st == "ok":
-                self.push_msg.setText("Sent - check your phone.")
-            elif st == "idle":
-                self.push_msg.setText("Still sending... (no answer from ntfy yet)")
-            else:
-                self.push_msg.setText(text)
-        QTimer.singleShot(5000, report)
+        def check():
+            if len(res) < len(want) and time.time() - started < 25:
+                QTimer.singleShot(250, check)
+                return
+            parts = []
+            for name in want:
+                if name not in res:
+                    parts.append(f"{name}: no answer yet (slow connection?)")
+                else:
+                    ok, why = res[name]
+                    parts.append(f"{name}: delivered - check your phone" if ok else f"{name}: failed - {why}")
+            self.push_msg.setText("\n".join(parts))
+        QTimer.singleShot(250, check)
 
     def set_key(self, action, name):
         keys = dict(self.cfg.get("keys") or {})

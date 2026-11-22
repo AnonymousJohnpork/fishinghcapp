@@ -977,6 +977,41 @@ _ss = SS.Session.__new__(SS.Session)
 _ss.push_service, _ss.tg, _ss.pub = "Telegram", _tg, _pub
 checks.append(("telegram: status shows the service you picked", "blocked" in _ss.push_status()[1]))
 
+# ---- test alert reports the real result of THIS message, per service
+_tgs["blocked"] = False
+_tr = {}
+_ss2 = SS.Session.__new__(SS.Session)
+_ss2.tg, _ss2.pub, _ss2.code = _tg, SS.Publisher("https://ntfy.sh"), None
+_ss2.saved_code = lambda: "ABCD-EFGH"
+_ss2.pub.start()
+_ss2.push_service = "Both"
+def _both_open(req, timeout=10):
+    if "api.telegram.org" in req.full_url:
+        return _tg_open(req, timeout)
+    class R:
+        def read(self, n=-1):
+            return b"{}"
+    return R()
+SS.net.urlopen = _both_open
+_tg.last_error = None
+_want = _ss2.test_push(lambda r: _tr.update(r))
+_wait(lambda: len(_tr) == 2, 15.0)
+_tr_fail = {}
+_tgs["blocked"] = True
+_ss2.push_service = "Telegram"
+_ss2.test_push(lambda r: _tr_fail.update(r))
+_wait(lambda: len(_tr_fail) == 1, 15.0)
+_tr_nocode = {}
+_ss2.saved_code = lambda: None
+_ss2.push_service = "ntfy"
+_ss2.test_push(lambda r: _tr_nocode.update(r))
+print("test alert:", _want, _tr, _tr_fail, _tr_nocode)
+checks += [("test alert: both services report delivered (ntfy works without starting fishing)",
+            _tr.get("ntfy", (0,))[0] is True and _tr.get("Telegram", (0,))[0] is True),
+           ("test alert: a failed Telegram send says why (not 'Sent' from an older alert)",
+            _tr_fail.get("Telegram", (1,))[0] is False and "blocked" in str(_tr_fail["Telegram"][1])),
+           ("test alert: no session code explained", _tr_nocode.get("ntfy", (1,))[0] is False)]
+
 # ---- nearby players (text as read from the real screenshots)
 import players as PL  # noqa: E402
 _me = PL.own_name("Nov 22, 2026 4:16 PM UTC - real_Saqua23 (148908527)")
