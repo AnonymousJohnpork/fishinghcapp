@@ -155,7 +155,14 @@ try:                                       # real text recognition on the screen
     import hud  # noqa: E402
     if hud.HAVE_OCR:
         img = np.array(Image.open(os.path.join(FIX, "no_panel_inventory.png")).convert("RGB"))
-        got = fishing.find_fish_items(hud.ocr_lines(img, upscale=3))
+        H, W = img.shape[:2]
+        whole = hud.ocr_lines(img, upscale=3)
+        print("OCR whole:", [t for t, _ in whole])
+        bar = img[int(H * 0.82):, int(W * 0.18):int(W * 0.82)]          # the hotbar strip, as the app reads it
+        for up in (2, 3, 4):
+            for fast in (False, True):
+                print(f"OCR hotbar x{up} fast={fast}:", [t for t, _ in hud.ocr_lines(bar, upscale=up, fast=fast)])
+        got = fishing.find_fish_items(hud.ocr_lines(bar, upscale=3))
         checks.append(("Mac text recognition finds '3.3lb' in the hotbar screenshot",
                        any(fishing.weight_of(t) == "3.3" for t, _ in got)))
         print("OCR fish:", [t for t, _ in got])
