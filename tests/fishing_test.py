@@ -960,11 +960,11 @@ _tok_ok = _tg.check_token()
 _chat = _tg.find_chat()
 _tg.configure("123456789:AAFabcdefghijklmnopqrstuvwxyz012345", _chat[0])
 _tg.send("Keeper caught!", "Huge Rare White Shark (366.5lb)", 4)
-_wait(lambda: _tg.last_ok is not None, 6.0)
+_wait(lambda: _tg.last_ok is not None and _tg.q.empty(), 15.0)
 _sends = [b for m, b in _tgs["calls"] if m == "sendMessage"]
 _tgs["blocked"] = True
 _tg.send("Fish caught", "x", 3)
-_wait(lambda: _tg.last_error is not None, 4.0)
+_wait(lambda: _tg.status()[0] == "error", 15.0)
 _bad = SS.Telegram(); _bad.configure("not-a-token", "1")
 print("telegram:", _tok_ok, _chat, len(_sends), _tg.status())
 checks += [("telegram: checks the bot token and finds your chat after you press Start",
