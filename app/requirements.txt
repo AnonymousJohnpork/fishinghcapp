@@ -6,3 +6,5 @@ pyobjc-framework-Vision
 qrcode
 cryptography
 certifi
+pyobjc-framework-AVFoundation
+pyobjc-framework-CoreMedia

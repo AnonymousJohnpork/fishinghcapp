@@ -1,7 +1,11 @@
 # Automatic builds of the CH Trucking Mac app on GitHub's Macs.
 #   every push / pull request  -> builds the app, checks it opens, uploads the zip/dmg/pkg + screenshots
 #   a tag like vA1.2.00        -> also creates a GitHub Release with the files attached
-# Secret needed (Settings -> Secrets and variables -> Actions): UPDATE_KEY = the key in your server's .env
+#   a tag like vA1.2.00        -> also publishes it to your website, so installed apps update by themselves
+# Secrets (Settings -> Secrets and variables -> Actions):
+#   UPDATE_KEY  = UPDATE_KEY in your server's .env (lets the built app download updates)
+#   DEPLOY_KEY  = DEPLOY_KEY in your server's .env (lets this workflow publish releases to the site; optional)
+# Variable (optional): SITE_URL, default https://trucking.certifiedhomies.org
 name: Build Mac app
 
 on:
@@ -86,3 +90,26 @@ jobs:
             dist/CH_Trucking.dmg
             dist/CH_Trucking_Installer.pkg
           body_path: dist/RELEASE_NOTES.md
+
+      - name: Publish to the website (tags only)
+        if: startsWith(github.ref, 'refs/tags/vA')
+        env:
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+          SITE_URL: ${{ vars.SITE_URL || 'https://trucking.certifiedhomies.org' }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [ -z "$DEPLOY_KEY" ]; then echo "::warning::DEPLOY_KEY secret not set: upload dist/CH_Trucking_mac.zip in the admin page instead"; exit 0; fi
+          VER="$(python -c 'import re;print(re.search(r"APP_VERSION = \"([^\"]+)", open("app/hc_driver.py").read()).group(1))')"
+          if [ "$VER" != "$TAG" ]; then echo "::error::tag $TAG doesn't match APP_VERSION $VER"; exit 1; fi
+          TITLE="$(python -c 'import json,base64;print(base64.b64encode(json.load(open("web/changelog.json"))["app"][0]["title"].encode()).decode())')"
+          NOTES="$(python -c 'import json,base64;print(base64.b64encode(json.dumps(json.load(open("web/changelog.json"))["app"][0]["changes"]).encode()).decode())')"
+          up() {
+            curl --fail-with-body -sS -X POST "$SITE_URL/api/deploy/release" -A "ch-trucking-deploy" \
+              -H "X-CH-Deploy-Key: $DEPLOY_KEY" -H "X-HC-Version: $VER" -H "X-HC-Kind: $1" \
+              -H "X-HC-Title: $TITLE" -H "X-HC-Notes: $NOTES" -H "Content-Type: application/octet-stream" \
+              --data-binary @"$2"
+            echo
+          }
+          up zip dist/CH_Trucking_mac.zip
+          if [ -f dist/CH_Trucking.dmg ]; then up dmg dist/CH_Trucking.dmg; fi
+          echo "Published $VER to $SITE_URL: installed apps will offer the update."

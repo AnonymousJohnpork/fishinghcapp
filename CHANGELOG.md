@@ -4,6 +4,12 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.3.00 (2026-11-21): Route memory + teach with clips
+- Route memory: every contract is remembered; from the second run it slows down before known bends, stops, railroad crossings and tricky spots
+- Learn page: add gameplay clips, screenshots and links (or drag them onto the window); the app learns bend speeds, braking, road colours and lane width from them
+- Route memory and references are stored in small databases on your Mac (about 5-10 KB per km of road); nothing is uploaded
+- Shows which route it's remembering and your best/last time for each contract
+
 ### vA1.2.00 (2026-11-21): New interface
 - New modern window (Qt): sidebar with Drive, Session, Tuning and Guide pages, styled like the website
 - Drive page shows your speed / limit in big numbers with trailer load and fuel bars
@@ -87,6 +93,9 @@ The website shows this from `changelog.json`, which is the source of truth.
 - Finds the HUD in fullscreen or windowed mode; route profiles with per-route tuning
 
 ## Website
+
+### Web.1.1.05 (2026-11-21): Automatic publishing
+- New: GitHub builds can publish new app versions to the site by themselves (set DEPLOY_KEY in .env and in the app repo's secrets; off until you do)
 
 ### Web.1.1.04 (2026-11-21): Easier release upload
 - Release upload accepts zips made with Finder's Compress and the zip from a GitHub build (extra files are removed automatically)

@@ -100,6 +100,7 @@ or get the app file.
 in the server's `.env`:
 ```
 UPDATE_KEY=<the "update_key" value from the app's macos/site.json>
+DEPLOY_KEY=<optional: long random value, same as the DEPLOY_KEY secret in the truckinghc-app GitHub repo>
 ```
 The admin page shows whether the key comes from `.env`.
 

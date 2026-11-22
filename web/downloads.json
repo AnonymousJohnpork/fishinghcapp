@@ -1,10 +1,10 @@
 {
-  "version": "vA1.2.00",
+  "version": "vA1.3.00",
   "date": "2026-11-21",
   "file": "downloads/CH_Trucking_mac.zip",
-  "size": 343440,
-  "sha256": "dbe9ff47921b5277398b3aee5394fb236c3f3980db50f1865834d09b5d314b3d",
+  "size": 356477,
+  "sha256": "ae35b71dc5f9be5cc7478af85a30b08372796e2c718b6f5b5dcec1d4fe2aecb4",
   "update_file": "downloads/CH_Trucking_mac.zip",
-  "update_size": 343440,
-  "update_sha256": "dbe9ff47921b5277398b3aee5394fb236c3f3980db50f1865834d09b5d314b3d"
+  "update_size": 356477,
+  "update_sha256": "ae35b71dc5f9be5cc7478af85a30b08372796e2c718b6f5b5dcec1d4fe2aecb4"
 }

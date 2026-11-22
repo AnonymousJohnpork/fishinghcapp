@@ -99,8 +99,8 @@ To run your own instead, install [ntfy](https://docs.ntfy.sh/install/) on your p
 
 | Part | Version | Where it's set |
 |---|---|---|
-| Mac app | **vA1.2.00** | `APP_VERSION` in `app/hc_driver.py` |
-| Website | **Web.1.1.04** | `WEB_VERSION` in `web/app.js` |
+| Mac app | **vA1.3.00** | `APP_VERSION` in `app/hc_driver.py` |
+| Website | **Web.1.1.05** | `WEB_VERSION` in `web/app.js` |
 
 The changelog lives in **`web/changelog.json`**. The website shows it in its *Changelog* panel. When a Mac app
 connects, the website shows that app's version and an **Update available** badge if the changelog has a newer one.
@@ -120,4 +120,7 @@ Every push builds the Mac app on GitHub's Macs (`.github/workflows/build.yml`):
 3. builds `CH_Trucking_mac.zip` (update package), `CH_Trucking.dmg` and `CH_Trucking_Installer.pkg`, ad-hoc signed
 
 Download them from the run's **Artifacts**. Push a tag like `vA1.2.00` to also create a GitHub Release.
-Set the repository secret **UPDATE_KEY** (same value as `UPDATE_KEY` in the website's `.env`) so builds can download updates.
+Repository secrets (Settings -> Secrets and variables -> Actions):
+- **UPDATE_KEY**: same value as `UPDATE_KEY` in the website's `.env` (built apps can download updates)
+- **DEPLOY_KEY**: same value as `DEPLOY_KEY` in the website's `.env` (optional). With it, pushing a tag like `vA1.3.00`
+  publishes that version to the website automatically, and installed apps offer the update.

@@ -120,6 +120,11 @@ class Window(QMainWindow):
 
         self.driver = core.Driver(self)
         self.driver.start()
+        import teach
+        self.teach_lib = teach.Library(os.path.join(core.DATA_DIR, "references.db"))
+        self.teacher = teach.Teacher(core, self)
+        self.setAcceptDrops(True)
+        self._ref_sig = None
 
         self.update_url = self.cfg.get("update_url") or core.DEFAULT_UPDATE_URL
         self.upd = core.updater.Updater(core.APP_VERSION, self.update_url)
@@ -180,10 +185,10 @@ class Window(QMainWindow):
         self.nav.setObjectName("sidebar")
         self.nav.setFixedWidth(170)
         self.nav.setIconSize(QSize(18, 18))
-        for name in ("Drive", "Session & stats", "Tuning", "Guide"):
+        for name in ("Drive", "Session & stats", "Learn", "Tuning", "Guide"):
             QListWidgetItem(name, self.nav)
         self.pages = QStackedWidget()
-        for build in (self.page_drive, self.page_session, self.page_tuning, self.page_guide):
+        for build in (self.page_drive, self.page_session, self.page_learn, self.page_tuning, self.page_guide):
             sc = QScrollArea()
             sc.setWidgetResizable(True)
             inner = QWidget()
@@ -264,6 +269,10 @@ class Window(QMainWindow):
         tl.addLayout(bars)
         self.seen_lbl = label("", "dim", wrap=True)
         tl.addWidget(self.seen_lbl)
+        self.mem_lbl = label("", "dim", wrap=True)
+        self.mem_lbl.setToolTip("Route memory: each contract's road is remembered so later runs slow down before "
+                                "known bends and stops")
+        tl.addWidget(self.mem_lbl)
         btns = QHBoxLayout()
         b = QPushButton("Start in 3 s  (F10)")
         b.setObjectName("primary")
@@ -395,6 +404,54 @@ class Window(QMainWindow):
         vl.addWidget(top)
         lay.addWidget(v)
 
+    def page_learn(self, lay):
+        r, rl = card("Teach with references")
+        rl.addWidget(label("Add gameplay clips, screenshots or links to clips. The app watches them with its own "
+                           "screen reading and learns bend speeds, braking, your game's road colours and lane width. "
+                           "Drag files onto this window, or use the buttons. Nothing is uploaded.", "dim", wrap=True))
+        b = QHBoxLayout()
+        af = QPushButton("Add videos / photos…")
+        af.setObjectName("primary")
+        af.clicked.connect(self.add_ref_files)
+        b.addWidget(af)
+        al = QPushButton("Add link…")
+        al.clicked.connect(self.add_ref_link)
+        b.addWidget(al)
+        rm = QPushButton("Remove selected")
+        rm.clicked.connect(self.remove_ref)
+        b.addWidget(rm)
+        b.addStretch(1)
+        rl.addLayout(b)
+        self.ref_list = QListWidget()
+        self.ref_list.setMinimumHeight(160)
+        self.ref_list.setStyleSheet(f"QListWidget{{background:{C['well']};border:1px solid {C['line']};"
+                                    f"border-radius:8px;padding:4px}} QListWidget::item{{padding:6px}}")
+        rl.addWidget(self.ref_list)
+        self.ref_status = label("", "dim", wrap=True)
+        rl.addWidget(self.ref_status)
+        rl.addWidget(label("Works with .mp4 / .mov clips, screenshots and photos, and links to pages with a video "
+                           "(like ClipMac). YouTube and TikTok don't allow direct downloads: save the clip first.",
+                           "dim", wrap=True))
+        lay.addWidget(r)
+
+        m, ml = card("Route memory")
+        ml.addWidget(label("Every contract you run is remembered (contract price + distance + minimap patterns). "
+                           "Later runs slow down before known bends, stops and tricky spots. Stored in a small "
+                           "database on this Mac, about 5-10 KB per km.", "dim", wrap=True))
+        self.mem_list = QListWidget()
+        self.mem_list.setMinimumHeight(140)
+        self.mem_list.setStyleSheet(self.ref_list.styleSheet())
+        ml.addWidget(self.mem_list)
+        mb = QHBoxLayout()
+        fg = QPushButton("Forget selected route")
+        fg.clicked.connect(self.forget_route)
+        mb.addWidget(fg)
+        mb.addStretch(1)
+        self.mem_size = label("", "dim")
+        mb.addWidget(self.mem_size)
+        ml.addLayout(mb)
+        lay.addWidget(m)
+
     def slider(self, grid, row, text, lo, hi, step, get, put):
         grid.addWidget(label(text), row, 0)
         sl = QSlider(Qt.Horizontal)
@@ -472,6 +529,98 @@ class Window(QMainWindow):
         tb.setMinimumHeight(520)
         gl.addWidget(tb)
         lay.addWidget(g)
+
+    # ---------------------------------------------------------------- references / memory
+    def add_refs(self, sources):
+        added = sum(1 for s in sources if self.teach_lib.add(s))
+        if added:
+            self.teach_lib.process_waiting(self.teacher)
+        elif sources:
+            QMessageBox.information(self, "CH Trucking", "Those files aren't videos or pictures the app can read.")
+        self._ref_sig = None
+
+    def add_ref_files(self):
+        paths, _ = QFileDialog.getOpenFileNames(self, "Add videos or photos", os.path.expanduser("~"),
+                                                "Videos and pictures (*.mp4 *.mov *.m4v *.png *.jpg *.jpeg *.heic "
+                                                "*.webp *.gif *.tiff)")
+        self.add_refs(paths)
+
+    def add_ref_link(self):
+        url, ok = QInputDialog.getText(self, "Add link", "Link to a clip, video or picture:")
+        if ok and url.strip():
+            if not url.strip().lower().startswith(("http://", "https://")):
+                QMessageBox.information(self, "CH Trucking", "That doesn't look like a link (it should start with https://).")
+                return
+            self.add_refs([url.strip()])
+
+    def remove_ref(self):
+        it = self.ref_list.currentItem()
+        if it:
+            self.teach_lib.remove(it.data(Qt.UserRole))
+            self._ref_sig = None
+
+    def forget_route(self):
+        it = self.mem_list.currentItem()
+        if it and self.ask("Forget route", f"Forget everything remembered about\n{it.data(Qt.UserRole)}?"):
+            self.driver.memory.forget(it.data(Qt.UserRole))
+            self._mem_t = 0
+
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        srcs = [u.toLocalFile() if u.isLocalFile() else u.toString() for u in e.mimeData().urls()]
+        self.add_refs(srcs)
+        self.nav.setCurrentRow(2)
+
+    def refresh_learn(self, now):
+        lib = self.teach_lib
+        items = lib.items()
+        busy = lib.busy
+        sig = (tuple((i["id"], i["status"]) for i in items), busy)
+        if sig != self._ref_sig:
+            self._ref_sig = sig
+            cur = self.ref_list.currentItem()
+            keep = cur.data(Qt.UserRole) if cur else None
+            self.ref_list.clear()
+            for i in items:
+                l = i["learned"]
+                if busy and busy[0] == i["id"]:
+                    st = f"working… {busy[2]} ({busy[1]}%)"
+                elif i["status"] == "done":
+                    bits = [f"{l.get('frames', 0)} frames"]
+                    if l.get("bends"):
+                        bits.append(f"{l['bends']} bend speeds")
+                    if l.get("stops"):
+                        bits.append(f"{l['stops']} stops")
+                    if l.get("road_colour"):
+                        bits.append("road colour tuned")
+                    if l.get("note"):
+                        bits.append(l["note"])
+                    st = "learned: " + ", ".join(bits)
+                else:
+                    st = i["status"]
+                icon = {"video": "🎬", "photo": "🖼", "link": "🔗"}.get(i["kind"], "•")
+                w = QListWidgetItem(f"{icon}  {i['name']}\n      {st}")
+                w.setData(Qt.UserRole, i["id"])
+                self.ref_list.addItem(w)
+                if i["id"] == keep:
+                    self.ref_list.setCurrentItem(w)
+            self.ref_status.setText(f"{len(items)} reference(s)" + (" · learning in the background" if busy else ""))
+        if now - getattr(self, "_mem_t", 0) > 5:
+            self._mem_t = now
+            mem = self.driver.memory
+            cur = self.mem_list.currentItem()
+            keep = cur.data(Qt.UserRole) if cur else None
+            self.mem_list.clear()
+            for key, runs, updated in mem.routes():
+                w = QListWidgetItem(f"{key}\n      {mem.summary(key)}")
+                w.setData(Qt.UserRole, key)
+                self.mem_list.addItem(w)
+                if key == keep:
+                    self.mem_list.setCurrentItem(w)
+            self.mem_size.setText(f"{mem.size_bytes() / 1024:.0f} KB on disk")
 
     # ---------------------------------------------------------------- handlers
     def set_cfg(self, key, value):
@@ -706,6 +855,8 @@ class Window(QMainWindow):
                                ("red light", lt.get("red", 0) > 0), ("green light", lt.get("green", 0) > 0),
                                ("railroad", now - sn.rail_seen_t < 20)) if v]
         self.seen_lbl.setText(("Seeing: " + ", ".join(seen)) if seen else "")
+        mem = d.memory
+        self.mem_lbl.setText(f"Route memory: {mem.key} - {mem.summary()}" if mem.run is not None else "")
         prob = getattr(d, "map_problem", None)
         msgs = {"no-permission": "Can't see the screen: allow Screen Recording for CH Trucking in System Settings → "
                                  "Privacy & Security, then quit and reopen the app.",
@@ -726,7 +877,9 @@ class Window(QMainWindow):
             self._last_prev = im
             pm = pil_to_pixmap(im).scaled(300, 300, Qt.KeepAspectRatio, Qt.FastTransformation)
             self.preview.setPixmap(pm)
-        if page == 2 and now - getattr(self, "_learn_t", 0) > 2:
+        if page == 2:
+            self.refresh_learn(now)
+        if page == 3 and now - getattr(self, "_learn_t", 0) > 2:
             self._learn_t = now
             self.learn_lbl.setText("Learned: " + d.learner.summary(self.cfg["last_profile"]))
 

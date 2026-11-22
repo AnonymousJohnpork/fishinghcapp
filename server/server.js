@@ -137,6 +137,8 @@ if (!secrets) {
   fs.writeFileSync(F.secrets, JSON.stringify(secrets, null, 2), {mode: 0o600});
 }
 const UPDATE_KEY = String(process.env.UPDATE_KEY || secrets.updateKey);
+const DEPLOY_KEY = String(process.env.DEPLOY_KEY || "");     // optional: lets GitHub builds publish releases
+let deployFails = [];
 let codes = readJSON(F.codes, []);                          // [{id,label,hash,hint,created,expires,maxUses,uses,revoked}]
 let site = readJSON(F.site, {announcement: {text: "", level: "info", on: false, updated: 0},
                              maintenance: {on: false, message: "We're updating CH Trucking. Back soon."}});
@@ -622,6 +624,19 @@ const server = http.createServer(async (req, res) => {
     if (route.includes("\0") || route.includes("..")) return sendErr(res, 400, "bad request");
 
     if (route.startsWith("/api/admin/")) return await handleAdmin(req, res, route);
+
+    // Automatic publishing from GitHub builds: same checks as the admin upload, authorised by DEPLOY_KEY
+    // (a separate secret in .env and in the GitHub repo's secrets). Off unless DEPLOY_KEY is set.
+    if (route === "/api/deploy/release" && req.method === "POST") {
+      if (DEPLOY_KEY.length < 24) return sendErr(res, 404, "not found");
+      const t = now();
+      deployFails = deployFails.filter(x => t - x < 15 * 60 * 1000);
+      if (deployFails.length >= 10) return sendErr(res, 429, "too many tries, wait 15 minutes");
+      const k = String(req.headers["x-ch-deploy-key"] || "");
+      const ok = k.length === DEPLOY_KEY.length && crypto.timingSafeEqual(Buffer.from(k), Buffer.from(DEPLOY_KEY));
+      if (!ok) { deployFails.push(t); return sendErr(res, 401, "wrong deploy key"); }
+      return handleRelease(req, res);
+    }
 
     if (route === "/api/status" && req.method === "GET") {
       const a = site.announcement;

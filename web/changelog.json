@@ -1,6 +1,17 @@
 {
   "app": [
     {
+      "version": "vA1.3.00",
+      "date": "2026-11-21",
+      "title": "Route memory + teach with clips",
+      "changes": [
+        "Route memory: every contract is remembered; from the second run it slows down before known bends, stops, railroad crossings and tricky spots",
+        "Learn page: add gameplay clips, screenshots and links (or drag them onto the window); the app learns bend speeds, braking, road colours and lane width from them",
+        "Route memory and references are stored in small databases on your Mac (about 5-10 KB per km of road); nothing is uploaded",
+        "Shows which route it's remembering and your best/last time for each contract"
+      ]
+    },
+    {
       "version": "vA1.2.00",
       "date": "2026-11-21",
       "title": "New interface",
@@ -134,6 +145,14 @@
     }
   ],
   "web": [
+    {
+      "version": "Web.1.1.05",
+      "date": "2026-11-21",
+      "title": "Automatic publishing",
+      "changes": [
+        "New: GitHub builds can publish new app versions to the site by themselves (set DEPLOY_KEY in .env and in the app repo's secrets; off until you do)"
+      ]
+    },
     {
       "version": "Web.1.1.04",
       "date": "2026-11-21",

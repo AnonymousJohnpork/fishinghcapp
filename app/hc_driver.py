@@ -38,7 +38,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # our own modul
 
 # Heavy libraries are imported after the window is on screen (see load_modules), so the
 # app appears instantly instead of showing an empty window while numpy/Vision load.
-np = mss = Quartz = Image = ImageTk = hud = Session = qrcode = updater = learn = None
+np = mss = Quartz = Image = ImageTk = hud = Session = qrcode = updater = learn = route_memory = None
 
 
 def load_modules():
@@ -60,11 +60,12 @@ def load_modules():
         _qrcode = None
     np, mss, Quartz, Image, ImageTk = _np, _mss, _Quartz, _Image, _ImageTk
     hud, Session, qrcode, updater = _hud, _Session, _qrcode, _updater
-    global learn
+    global learn, route_memory
     import learn as _learn
-    learn = _learn
+    import route_memory as _route_memory
+    learn, route_memory = _learn, _route_memory
 
-APP_VERSION = "vA1.2.00"
+APP_VERSION = "vA1.3.00"
 RELEASE_STAGE = "Alpha"          # shown next to the version; APP_VERSION itself stays plain for update checks
 APP_LABEL = f"{APP_VERSION} {RELEASE_STAGE}"
 
@@ -617,6 +618,7 @@ class Driver(threading.Thread):
         self.sensors = Sensors(app)
         self.sensors.start()
         self.learner = learn.Learner(os.path.join(DATA_DIR, "learned.json"))
+        self.memory = route_memory.RouteMemory(os.path.join(DATA_DIR, "route_memory.json"))
         self.shift_t = 0
         self.spd_hist = []                 # (time, mph) for acceleration
         self.look_t = 0
@@ -676,6 +678,8 @@ class Driver(threading.Thread):
         self.brake_pulse = Pulse(0.12, 0.10, 0.45)
         self.ang_f, self.u, self.target_s, self.braking = None, 0.0, None, False
         self.pullover, self.police_hits, self.look_t = None, [], time.time()
+        if not cfg["trip_mode"] and self.memory.run is None:          # free driving: remember this route too
+            self.memory.begin(route_memory.RouteMemory.key_for(None, cfg["last_profile"]))
         self.status = "Driving"
         beep("Tink")
 
@@ -691,6 +695,8 @@ class Driver(threading.Thread):
         self.maneuver = None
         self.keys.release_all()
         self.status = reason
+        if not self.app.cfg["trip_mode"] and self.memory.run is not None:
+            self.memory.finish(ok="arrived" in reason or "ended" in reason)   # only complete routes teach
         if was and sound:
             beep(("Basso" if reason != "Paused" else "Pop") if sound == "auto" else sound)
 
@@ -816,6 +822,28 @@ class Driver(threading.Thread):
         elif cfg["learn"] and not self.maneuver and hud.roblox_found():
             self.watch_manual(angle, spd, now)
         self.learner.save()
+        if self.memory.run is not None:
+            sn = self.sensors
+            fresh = now - sn.signs_t < 1.0
+            if fresh and sn.signs.get("stop", 0) > 0.02:
+                self.memory.event("stop")
+            if fresh and sn.signs.get("warning", 0) > 0.02:
+                self.memory.event("warn")
+            if fresh and sn.lights.get("red", 0) > 0.006:
+                self.memory.event("red")
+            if now - sn.rail_seen_t < 3:
+                self.memory.event("rail")
+            if now - sn.road_t < 0.6 and sn.road.get("cones", 0) > 0.004:
+                self.memory.event("cones")
+            if angle is None:
+                self.memory.event("lost")
+            elif abs(angle) > 28 and spd and spd > 8:
+                self.memory.event("struggle")
+            a = self.accel()
+            if a is not None and a < -9:
+                self.memory.event("brake")
+            curve = None if angle is None else max(angle, self.far_angle or 0.0, key=abs)
+            self.memory.record(spd, curve, route_memory.signature(road, mask), now)
         self.trip_step(sct, angle, now)
 
     def watch_manual(self, angle, spd, now):
@@ -1028,6 +1056,9 @@ class Driver(threading.Thread):
         if self.turn_phase:
             target = min(target, p["curve_mph"])
             note = "wide turn"
+        mcap, mnote = self.memory.advice(speed, p["curve_mph"], target)
+        if mcap is not None and mcap < target:
+            target, note = max(8.0, mcap), mnote
         if getattr(self, "steer_held", False):
             target = min(target, p["curve_mph"] + 8)
         if getattr(self, "road_ends", False) and abs(self.far_angle or 0) < 25:
@@ -1176,6 +1207,7 @@ class Driver(threading.Thread):
                 if now - self.stuck_since > 4:
                     self.stuck_since = None
                     self.unstick_tries += 1
+                    self.memory.event("stuck")
                     if self.unstick_tries > 3:
                         self.stop("Stuck - gave up after 3 tries", sound="Basso")
                         self.app.session.event("Stuck", "The truck is stuck and needs help.", tags=["warning"], priority=5)
@@ -1389,6 +1421,7 @@ class Driver(threading.Thread):
         self.trip = {"start": now, "offer": offer, "profile": self.app.cfg["last_profile"],
                      "money_before": hud.read_money(sct, self.region("money"))}
         self.trip_state = "HANDOVER"
+        self.memory.begin(route_memory.RouteMemory.key_for(offer, self.app.cfg["last_profile"]))
         beep("Hero")
         extra = f" - ${offer['price']:,.0f}, {offer['distance']} {offer['unit']}" if offer else ""
         sess.event("Loaded", f"Trailer loaded{extra}. Pull onto the route and let go to start.", tags=["truck"])
@@ -1414,6 +1447,7 @@ class Driver(threading.Thread):
             "profile": t.get("profile"),
         }
         self.app.session.add_trip(rec)
+        self.memory.finish(ok=True)
         self.trip, self.offer = None, None
         self.trip_state = "IDLE"
         self.status = "Delivered ✓ " + (f"+${earned:,.0f}" if earned is not None else "")
@@ -1503,6 +1537,13 @@ GUIDE = [
     ("i", ("From you", "Drive yourself with the app open: it learns how fast you take bends, how hard you steer, how early you brake, and where you shift.")),
     ("i", ("From itself", "Slows down for bends it struggled with and speeds back up on clean ones. A few bends are enough.")),
     ("i", ("Reset", "Tuning -> Reset learning forgets it for the current profile.")),
+    ("h", "Route memory"),
+    ("i", ("What it does", "Every contract you run is remembered. From the second run it slows down before known bends, stops, railroad crossings and tricky spots, and drives known straights with confidence.")),
+    ("i", ("How it knows where it is", "The contract's price and distance, the distance driven, and tiny minimap patterns it matches along the way.")),
+    ("i", ("Where it's kept", "A small database on your Mac (about 5-10 KB per km). See and forget routes on the Learn page.")),
+    ("h", "Teach with references"),
+    ("i", ("Clips, photos, links", "Learn page: add gameplay clips, screenshots or links to clips (or drag them onto the window). It learns bend speeds, braking, your game's road colours and lane width from them.")),
+    ("i", ("Privacy", "Files are read on your Mac. Links are downloaded once, read, then deleted. Nothing is uploaded.")),
     ("h", "Preview colours"),
     ("i", ("Grey", "road")), ("i", ("Pink", "GPS route")), ("i", ("Brown", "dirt")), ("i", ("Green", "where it's steering")),
     ("h", "Fixing problems"),
