@@ -4,6 +4,9 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.6.06 (2026-11-22): Stats page fix
+- Stats page: the table and the species list show in full
+
 ### vA1.6.05 (2026-11-22): Rare fish statistics
 - New Stats page: how often and when you catch rare-or-better fish, sharks, orcas, anglerfish, jellyfish and everything on your keep list - count, share, about every N catches / M minutes of fishing, the last one, catches since, 'due', and your best hours of the day
 - Keeper alerts now say how long it's been, e.g. 'first shark in 23 catches (18 min of fishing)'

@@ -1086,9 +1086,7 @@ class Window(QMainWindow):
         cl.addWidget(self.stats_note)
         lay.addWidget(c)
         s2, sl = card("Which species")
-        self.stats_species = QLabel("")
-        self.stats_species.setTextFormat(Qt.RichText)
-        self.stats_species.setWordWrap(True)
+        self.stats_species = label("", "", wrap=True)
         sl.addWidget(self.stats_species)
         lay.addWidget(s2)
 
@@ -1122,15 +1120,15 @@ class Window(QMainWindow):
                     it.setForeground(QColor(C["gps"]))
                 tb.setItem(r, c, it)
         tb.resizeRowsToContents()
-        tb.setFixedHeight(tb.horizontalHeader().height() + sum(tb.rowHeight(i) for i in range(tb.rowCount())) + 6)
+        tb.setFixedHeight(tb.horizontalHeader().height() + sum(tb.rowHeight(i) for i in range(tb.rowCount())) + 14)
         self.stats_note.setText("'Due' = it's been longer than usual since the last one. Best hours = the hours of "
                                 "the day you caught them most often (needs a few catches in each hour).")
         lines = []
         for g in st["groups"]:
             if g["species"]:
-                lines.append(f"<b>{g['group']}</b>: " + ", ".join(
+                lines.append(f"{g['group']}: " + ", ".join(
                     f"{k} ×{v}" for k, v in sorted(g["species"].items(), key=lambda kv: -kv[1])[:8]))
-        self.stats_species.setText("<br>".join(lines) or "Nothing special caught yet.")
+        self.stats_species.setText("\n".join(lines) or "Nothing special caught yet.")
 
     # ---------------------------------------------------------------- Settings page
     def page_settings(self, lay):

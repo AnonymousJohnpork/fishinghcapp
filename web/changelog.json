@@ -1,6 +1,14 @@
 {
   "app": [
     {
+      "version": "vA1.6.06",
+      "date": "2026-11-22",
+      "title": "Stats page fix",
+      "changes": [
+        "Stats page: the table and the species list show in full"
+      ]
+    },
+    {
       "version": "vA1.6.05",
       "date": "2026-11-22",
       "title": "Rare fish statistics",
