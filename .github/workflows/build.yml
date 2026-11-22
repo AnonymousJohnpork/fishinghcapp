@@ -148,6 +148,12 @@ jobs:
               --data-binary @"$2"
             echo
           }
-          up zip dist/CH_Fishing_mac.zip
-          if [ -f dist/CH_Fishing.dmg ]; then up dmg dist/CH_Fishing.dmg; fi
-          echo "Published $VER to $SITE_URL: installed apps will offer the update."
+          RESULT="$(up zip dist/CH_Fishing_mac.zip 2>&1 || true)"
+          echo "$RESULT"
+          if [ -f dist/CH_Fishing.dmg ]; then up dmg dist/CH_Fishing.dmg || true; fi
+          LIVE="$(curl -sS -A ch-trucking-deploy "$SITE_URL/downloads.json" 2>&1 | head -c 400)"
+          echo "Site now offers: $LIVE"
+          # leave a note on the ci-preview branch so the result can be checked without the Actions log
+          git clone -q --depth 1 -b ci-preview "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" /tmp/cp && cd /tmp/cp
+          printf '# Publish %s\n\nUpload answer:\n```\n%s\n```\nSite downloads.json:\n```\n%s\n```\n' "$VER" "$RESULT" "$LIVE" > PUBLISH.md
+          git add PUBLISH.md && git -c user.name=github-actions -c user.email=actions@github.com commit -qm "publish $VER" && git push -q

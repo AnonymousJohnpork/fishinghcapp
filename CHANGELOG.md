@@ -4,6 +4,9 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.5.02 (2026-11-21): Update fix
+- Fixed: after updating from an older version the app could close instead of reopening while it renamed itself to CH Fishing
+
 ### vA1.5.01 (2026-11-21): Loading screen + memory sync
 - New loading screen: shows what it's doing (loading your memory, syncing from the website) with a progress bar
 - Everything the app learns is saved to your website too (encrypted with your session code) and pulled back in when the app starts - on this Mac or another one; the newer memory wins

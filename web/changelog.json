@@ -1,6 +1,14 @@
 {
   "app": [
     {
+      "version": "vA1.5.02",
+      "date": "2026-11-21",
+      "title": "Update fix",
+      "changes": [
+        "Fixed: after updating from an older version the app could close instead of reopening while it renamed itself to CH Fishing"
+      ]
+    },
+    {
       "version": "vA1.5.01",
       "date": "2026-11-21",
       "title": "Loading screen + memory sync",

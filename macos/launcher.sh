@@ -28,8 +28,8 @@ BUNDLE="$(cd "$RES/../.." && pwd)"
 if [[ "$BUNDLE" == */"CH Trucking.app" ]] && [[ "$BUNDLE" != *AppTranslocation* ]]; then
   NEWB="$(dirname "$BUNDLE")/CH Fishing.app"
   if [ ! -e "$NEWB" ] && mv "$BUNDLE" "$NEWB" 2>/dev/null; then
-    /usr/bin/open "$NEWB"
-    exit 0
+    # carry on as the renamed app in this same process ("open" would just find this one already running)
+    exec "$NEWB/Contents/MacOS/CHTrucking"
   fi
 fi
 
