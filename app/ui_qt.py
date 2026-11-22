@@ -226,12 +226,7 @@ class Window(QMainWindow):
         fail = os.path.join(core.DATA_DIR, "update-failed")
         if os.path.exists(fail):
             os.remove(fail)
-            QTimer.singleShot(1500, lambda: QMessageBox.warning(
-                self, "Update didn't install",
-                "The last update couldn't replace the app, so you're still on " + core.APP_VERSION + ".\n\n"
-                "Usually this means CH Fishing was opened straight from Downloads. Drag CH Fishing into your "
-                "Applications folder, open it from there, and press Update now again.\n\n"
-                "Details: ~/Library/Application Support/CH Trucking/update.log"))
+            QTimer.singleShot(1500, self.update_failed_notice)
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
@@ -239,6 +234,27 @@ class Window(QMainWindow):
         QTimer.singleShot(2500, self.site_loop)
         if self.cfg["check_updates"]:
             QTimer.singleShot(4000, self.check_updates)
+
+    def update_failed_notice(self):
+        """The last update didn't install: say why (end of update.log) and offer the website download."""
+        try:
+            with open(os.path.join(core.DATA_DIR, "update.log")) as fh:
+                tail = "".join(fh.readlines()[-8:]).strip()
+        except OSError:
+            tail = "(no update.log)"
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Update didn't install")
+        box.setText(f"The last update couldn't replace the app, so you're still on {core.APP_VERSION}.")
+        box.setInformativeText("Easiest fix: download the latest version from your website, open the .dmg and drag "
+                               "CH Fishing into Applications (replace the old one). Your memory and settings stay.")
+        box.setDetailedText(tail)
+        dl = box.addButton("Download from the website", QMessageBox.AcceptRole)
+        box.addButton(QMessageBox.Ok)
+        box.exec()
+        if box.clickedButton() is dl:
+            base = self.site.base or "https://fishing.certifiedhomies.org/"
+            subprocess.Popen(["open", base])
 
     # ---------------------------------------------------------------- app API used by the driving core
     def profile(self):

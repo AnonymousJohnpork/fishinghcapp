@@ -1,6 +1,18 @@
 {
   "app": [
     {
+      "version": "vA1.6.04",
+      "date": "2026-11-22",
+      "title": "Big-fish fighting + update fix",
+      "changes": [
+        "Big fish (sharks, orcas) that pull harder are recognised from the first clicks and fought more carefully: quicker, shorter clicks, easing off and letting go earlier, looking further ahead; big-fish escapes make it extra careful next time",
+        "Predicts the real tension from its own clicks (the screen always shows it a split second late), so a fast-rising bar is caught before it shows",
+        "Fixed: the click rhythm could freeze for a moment and let the tension sink",
+        "Starts each fight gently until it knows how hard the fish pulls, and after letting go starts reeling again lightly",
+        "Fixed: updates could fail when CH Fishing was installed with the installer package (the old copy couldn't be deleted, and the retry undid the update). The 'update didn't install' message now shows the reason and a website download button"
+      ]
+    },
+    {
       "version": "vA1.6.03",
       "date": "2026-11-22",
       "title": "Smarter tension fighting + learning",

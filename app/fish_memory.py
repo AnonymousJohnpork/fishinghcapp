@@ -114,6 +114,10 @@ class FishMemory:
         """
         st = stats or {}
         r = self.rod(rod)
+        strong = bool(st.get("strong"))
+        if st.get("push") is not None:
+            with self.lock:
+                r["pushes"] = (r.get("pushes", []) + [st["push"]])[-60:]
         hit_red = st.get("hit_red", 0) > 0 or peak >= 0.95
         close = peak >= 0.86
         slack = st.get("slack", 0) > 0 or (st.get("low") is not None and st["low"] <= 0.05)
@@ -155,12 +159,30 @@ class FishMemory:
                     self._nudge(r, "lead", 0.06)
                     lesson = (f"escaped at the red line (peak {peak * 100:.0f}%) - letting go earlier"
                               if hit_red else f"escaped (peak {peak * 100:.0f}%) - more careful")
+            if strong:                                   # big fish (sharks, orcas...) get their own extra care
+                care = r.get("strong_care", 0.0)
+                if not landed or hit_red or close:
+                    care = min(0.15, care + (0.04 if not landed else 0.02))
+                    lesson = (lesson or "") + " · strong fish: extra careful next time"
+                elif r["streak"] >= 1:
+                    care = max(0.0, care - 0.01)
+                r["strong_care"] = round(care, 3)
             self._tidy(r)
             r["lessons"] = (r.get("lessons", []) + [{"t": round(time.time()), "landed": bool(landed),
                                                     "peak": round(peak, 2), "low": st.get("low"),
-                                                    "lesson": lesson}])[-20:]
+                                                    "strong": strong, "lesson": lesson}])[-20:]
         self.save()
         return lesson
+
+    def note_pull(self, name, push):
+        """How hard this species pulls (shown in the app; sharks and orcas usually pull hardest)."""
+        sp = self.species_of(name)
+        if not sp or push is None:
+            return
+        with self.lock:
+            f = self.data["fish"].get(sp)
+            if f is not None:
+                f["pull"] = round(push if f.get("pull") is None else f["pull"] * 0.7 + push * 0.3, 3)
 
     def learn_manual(self, kind, tension):
         """(old) single press/release points - kept for the summary; real learning is learn_manual_fight."""
@@ -221,7 +243,12 @@ class FishMemory:
 
     def fight_params(self, rod):
         r = self.rod(rod)
-        return {k: r[k] for k in self.FIGHT}, r["overshoot"]
+        p = {k: r[k] for k in self.FIGHT}
+        p["strong_care"] = r.get("strong_care", 0.0)
+        pushes = sorted(r.get("pushes", []))
+        # "strong" = clearly harder than this rod's usual fish (learned), but at least the default
+        p["strong_at"] = max(0.6, pushes[len(pushes) // 2] * 1.3) if len(pushes) >= 5 else 0.6
+        return p, r["overshoot"]
 
     # ---------------------------------------------------------------- casting
     def _pick(self, table, options):

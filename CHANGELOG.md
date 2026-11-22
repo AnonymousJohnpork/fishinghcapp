@@ -4,6 +4,13 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.6.04 (2026-11-22): Big-fish fighting + update fix
+- Big fish (sharks, orcas) that pull harder are recognised from the first clicks and fought more carefully: quicker, shorter clicks, easing off and letting go earlier, looking further ahead; big-fish escapes make it extra careful next time
+- Predicts the real tension from its own clicks (the screen always shows it a split second late), so a fast-rising bar is caught before it shows
+- Fixed: the click rhythm could freeze for a moment and let the tension sink
+- Starts each fight gently until it knows how hard the fish pulls, and after letting go starts reeling again lightly
+- Fixed: updates could fail when CH Fishing was installed with the installer package (the old copy couldn't be deleted, and the retry undid the update). The 'update didn't install' message now shows the reason and a website download button
+
 ### vA1.6.03 (2026-11-22): Smarter tension fighting + learning
 - Keeps the tension in a safe middle band until the catch: eases off (lighter clicks) past about 50-60%, lets go completely before the red end, and reels again around 45% so the tension never sinks to 0 or reaches the red line
 - Reads the bar as fast as your Mac allows when the tension is high or red, reacts to how fast it's rising over a shorter window, and looks further ahead on slower Macs

@@ -196,6 +196,7 @@ class Reeler:
     def __init__(self, limit_hi=0.66, limit_lo=0.45):
         self.hi, self.lo = limit_hi, limit_lo
         self.ease, self.floor, self.lead = 0.52, 0.20, self.LAG
+        self.strong_care, self.strong_at = 0.0, 0.6
         self.holding = False
         self.hist = []                             # (time, tension)
         self.speed = 0.0                           # tension per second (smoothed)
@@ -205,14 +206,19 @@ class Reeler:
         """Use a rod's learned zones (FishMemory.fight_params)."""
         self.ease, self.hi, self.lo = params["ease"], params["release"], params["resume"]
         self.floor, self.lead = params["floor"], params["lead"]
+        self.strong_care = params.get("strong_care", 0.0)
+        self.strong_at = params.get("strong_at", 0.6)
         self.overshoot = overshoot
 
     def reset(self):
         self.holding, self.hist, self.speed, self.hues, self.red = False, [], 0.0, [], 0.0
         self.backing, self.release_at, self.resume_at = False, self.hi, self.lo
-        self.duty = 0.7
+        self.duty = 0.45                           # start gently until it knows how hard this fish pulls
+        self.t_start = None
         self.overshoots, self._rel, self.peak = [], None, 0.0
         self.engaged, self.low, self.hit_red, self.slack, self.backs = False, None, 0, 0, 0
+        self.push, self.push_n, self.strength, self._down = None, 0, 0.0, False
+        self.presses, self.fall = [], 0.22        # own recent clicks (time, down); how fast it drops when let go
 
     RELEASE_MAX = 0.74                             # never keep reeling past this (the red end of the bar)
     RESUME_MAX = 0.55
@@ -220,7 +226,8 @@ class Reeler:
     def stats(self):
         """What happened in this fight (for learning)."""
         return {"peak": round(self.peak, 3), "low": None if self.low is None else round(self.low, 3),
-                "hit_red": self.hit_red, "slack": self.slack, "backs": self.backs}
+                "hit_red": self.hit_red, "slack": self.slack, "backs": self.backs,
+                "push": None if self.push is None else round(self.push, 3), "strong": self.strength >= 0.5}
 
     def step(self, st, now=None):
         import time as _t
@@ -250,9 +257,38 @@ class Reeler:
                 self.slack += 1
         if t >= 0.95:
             self.hit_red += 1
-        ahead = t + max(0.0, self.speed) * self.lead * (1.0 + 1.0 * red)
-        release = max(0.50, min(self.hi, self.RELEASE_MAX) - getattr(self, "overshoot", 0.0) * 0.5)
-        ease = min(self.ease, release - 0.06)
+        # how hard the fish pulls: how fast the tension climbs while the button is down (big fish - sharks,
+        # orcas - pull much harder). Measured from the first clicks; the fight gets more careful the harder it is.
+        # the fastest the tension shoots up (quick to rise, slow to fade): ~0.5/s for a normal fish, well over
+        # 1/s for a big one
+        if 0.05 < t < 0.8:
+            self.push = max((self.push or 0.0) * 0.997, self.speed)
+            self.push_n += 1
+        if self.push is not None:
+            base = self.strong_at
+            self.strength = max(0.0, min(1.0, (self.push - base) / base))
+        S = self.strength
+        care = 0.08 * S + (getattr(self, "strong_care", 0.0) if S >= 0.5 else 0.0)
+        lead = self.lead * (1.0 + 0.8 * S)
+        # The screen shows the tension as it was a moment ago (capture + game delay ~ lead). Predict where it is
+        # NOW from our own clicks in that window: held time x how hard this fish pulls, minus the drop while
+        # let go. That's what stops a hard-pulling fish shooting into the red before the screen shows it.
+        self.presses = [p for p in self.presses if now - p[0] < 1.0]
+        held = idle = 0.0
+        for (t0_, d0), (t1_, _) in zip(self.presses, self.presses[1:] + [(now, None)]):
+            a, b = max(t0_, now - lead), t1_
+            if b > a:
+                held, idle = (held + b - a, idle) if d0 else (held, idle + b - a)
+        if not self._down and self.speed < -0.05 and t > 0.1:
+            self.fall = self.fall * 0.9 + (-self.speed) * 0.1          # learn how fast it drops
+        # the climb seen on screen is smoothed and diluted by the gaps between clicks: the real climb while the
+        # button is down is about 1.8x that
+        rise = max(0.5, (self.push or 0.4) * 1.8)
+        pred = t + rise * held - self.fall * idle * 0.5
+        self.pred = pred
+        ahead = max(pred, t + max(0.0, self.speed) * lead * (1.0 + 1.0 * red))
+        release = max(0.46, min(self.hi, self.RELEASE_MAX) - getattr(self, "overshoot", 0.0) * 0.5 - care)
+        ease = max(0.32, min(self.ease - care, release - 0.06))
         resume = min(self.lo, self.RESUME_MAX, ease - 0.04)
         floor = min(self.floor, resume - 0.12)
         self.release_at, self.resume_at = release, resume
@@ -285,16 +321,22 @@ class Reeler:
         # how much of the time the button is down (fast clicks)
         if backing:
             self.duty = 0.0
-        elif t < floor:
-            self.duty = 1.0                        # sinking: reel hard
+        elif pred < floor and self.engaged:
+            self.duty = 0.9 - 0.5 * S              # sinking mid-fight: reel harder (not flat out on a big fish)
         else:
             if ahead < ease:
-                v_goal = 0.12 if t < resume else 0.06        # reel in steadily
-                lo_d, hi_d = 0.30, 1.0
+                v_goal = 0.12 if pred < resume else 0.06     # reel in steadily
+                lo_d, hi_d = 0.30 - 0.15 * S, 1.0 - 0.45 * S          # strong fish: lighter even here
             else:                                            # past ~50-60%: ease off, hold it steady
                 v_goal = -0.02
                 k = min(1.0, (ahead - ease) / max(0.02, release - ease))
                 lo_d, hi_d = 0.0, 0.45 - 0.30 * k
+            if self.t_start is None:
+                self.t_start = now
+            if was is False and self.holding and self.backs:          # just reeling again after letting go:
+                self.duty = 0.12 + 0.25 * (1 - S)                     # start light (lighter on a big fish)
+            if now - self.t_start < 1.2:                     # first moments: feel out the fish
+                hi_d = min(hi_d, 0.6)
             self.duty = getattr(self, "duty", 0.7) + 0.6 * (v_goal - self.speed)
             self.duty = max(lo_d, min(hi_d, self.duty))
             if mood == "warn":
@@ -303,13 +345,26 @@ class Reeler:
 
     def press(self, now, period=0.30):
         """Fast clicks: is the button down at this moment? Under ~12% = no press at all (a click always adds some
-        tension), so letting go really means no reeling."""
+        tension), so letting go really means no reeling. Strong fish: quicker, shorter clicks (finer control)."""
         d = getattr(self, "duty", 0.0)
+        S = getattr(self, "strength", 0.0)
+        period = period - 0.10 * S
         if not self.holding or d < 0.12:
-            return False
-        if d >= 0.95:
-            return True
-        return (now % period) < max(0.06, d * period)
+            down = False
+        elif d >= 0.95:
+            down = True
+        else:
+            # click rhythm: a phase that runs 0 -> 1 once per period (robust to a changing period / frame rate)
+            last = getattr(self, "_pt", None)
+            step_ = 0.0 if last is None else max(0.0, min(0.2, now - last))
+            self._phase = (getattr(self, "_phase", 0.0) + step_ / period) % 1.0
+            longest = 0.16 - 0.09 * S                       # never one long press on a big fish
+            on = min(longest, max(0.06 - 0.03 * S, d * period)) / period
+            down = self._phase < on
+        self._pt = now
+        self._down = down
+        self.presses = getattr(self, "presses", [])[-120:] + [(now, down)]
+        return down
 
     def escaped(self):
         """(the memory learns per rod - see FishMemory.fight_done)"""
@@ -568,6 +623,7 @@ class Fisher(threading.Thread):
                 self.confirmed = getattr(self, "confirmed", 0) + (1 if name else 0)
                 if self.memory:
                     self.memory.caught(name)
+                    self.memory.note_pull(name, self.reel.stats().get("push"))
                 self.state, self.status = "CAUGHT", "Caught " + (name or "a fish") + "!"
                 self.io.catch_popup(name)
                 try:

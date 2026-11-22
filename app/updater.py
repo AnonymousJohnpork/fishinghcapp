@@ -220,24 +220,33 @@ class Updater:
 PID="$1"; OLD="$2"; NEW="$3"; TARGET="$4"; LOG="$5"; WANT="$6"; BACKUP="$TARGET.previous"
 exec >>"$LOG" 2>&1
 echo "=== $(date) update to $WANT: $OLD -> $TARGET"
-for i in $(seq 1 100); do kill -0 "$PID" 2>/dev/null || break; sleep 0.2; done
+for i in $(seq 1 300); do kill -0 "$PID" 2>/dev/null || break; sleep 0.2; done   # up to 60 s (it saves first)
 /usr/bin/xattr -dr com.apple.quarantine "$NEW" 2>/dev/null
+version_of() { grep -m1 -o 'APP_VERSION = "[^"]*"' "$1/Contents/Resources/hc_driver.py" 2>/dev/null | cut -d'"' -f2; }
 swap() {
-  rm -rf "$BACKUP"
+  [ -d "$NEW" ] || return 0                       # already moved in (a second try must not undo it)
+  rm -rf "$BACKUP" 2>/dev/null
   if [ -d "$TARGET" ]; then mv "$TARGET" "$BACKUP" || return 1; fi
   mv "$NEW" "$TARGET" || { [ -d "$BACKUP" ] && mv "$BACKUP" "$TARGET"; return 1; }
-  rm -rf "$BACKUP"
+  rm -rf "$BACKUP" 2>/dev/null || echo "(couldn't delete the old copy yet: $BACKUP)"
+  return 0                                        # the new app is in place: that's what counts
 }
 if ! swap; then
   echo "normal swap failed - asking for permission"
-  /usr/bin/osascript -e "do shell script \"rm -rf '$BACKUP'; [ -d '$TARGET' ] && mv '$TARGET' '$BACKUP'; mv '$NEW' '$TARGET' && rm -rf '$BACKUP'; chown -R $(id -u) '$TARGET'\" with administrator privileges" || echo "permission refused"
+  /usr/bin/osascript -e "do shell script \"if [ -d '$NEW' ]; then rm -rf '$BACKUP'; [ -d '$TARGET' ] && mv '$TARGET' '$BACKUP'; mv '$NEW' '$TARGET'; fi; [ -d '$TARGET' ] || mv '$BACKUP' '$TARGET'; chown -R $(id -u) '$TARGET'\" with administrator privileges" || echo "permission refused"
 fi
+# the old copy left behind (owned by the system after a .pkg install): remove it with permission, once
+if [ -d "$BACKUP" ] && [ "$(version_of "$TARGET")" = "$WANT" ]; then
+  rm -rf "$BACKUP" 2>/dev/null || /usr/bin/osascript -e "do shell script \"rm -rf '$BACKUP'; chown -R $(id -u) '$TARGET'\" with administrator privileges" || true
+fi
+[ -d "$TARGET" ] || { [ -d "$BACKUP" ] && mv "$BACKUP" "$TARGET"; }   # never leave you without an app
 # renamed app (CH Trucking.app -> CH Fishing.app): remove the old copy once the new one is in place
 if [ -d "$TARGET" ] && [ "$OLD" != "$TARGET" ] && [ -d "$OLD" ] && [[ "$OLD" != *AppTranslocation* ]] && [[ "$OLD" == *.app ]]; then
   rm -rf "$OLD"
 fi
-GOT="$(grep -m1 -o 'APP_VERSION = "[^"]*"' "$TARGET/Contents/Resources/hc_driver.py" 2>/dev/null | cut -d'"' -f2)"
+GOT="$(version_of "$TARGET")"
 echo "installed version: $GOT"
+ls -ld "$TARGET" "$BACKUP" 2>/dev/null
 if [ -n "$WANT" ] && [ "$GOT" != "$WANT" ]; then
   echo "FAILED"; touch "$(dirname "$LOG")/update-failed"
 else

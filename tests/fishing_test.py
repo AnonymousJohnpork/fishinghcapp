@@ -205,7 +205,8 @@ print("reeling sim: escaped=%s progress=%.2f peak=%.2f backs=%d" % (sim[0], sim[
 checks += [("sim: fish landed, never escaped", not sim[0] and sim[1] >= 1.0),
            ("sim: lets go before the red end (peak under 80%)", sim[2] < 0.80),
            ("sim: no clicks at all while backing off", sim[3] == 0),
-           ("sim: backs off and reels again (several cycles)", sim[4] >= 2),
+           ("sim: keeps the tension in the middle band (peak under 70%) without stopping the fight",
+            sim[2] < 0.70 and sim[1] >= 1.0),
            ("sim: tension never sinks to 0 once the fight is on (stays above 15%)", sim_low > 0.15),
            ("sim (slow Mac, double lag): landed, never near the red line, never slack",
             not sim_slow[0] and sim_slow[1] >= 1.0 and sim_slow[2] < 0.85 and sim_slow_low > 0.1)]
@@ -220,6 +221,43 @@ for _k in range(12):
     _e2.step({"tension": 0.58, "mood": "reel", "hue": 0.5}, _k * 0.03)
 checks.append(("eases off past 50-60% (lighter clicks than at 35%)", _e2.duty < _d_low and _e2.duty <= 0.45
                and not _e2.backing))
+# strong fish (sharks, orcas pull much harder): same simulation with the fish pulling 2.5x / 3.5x harder
+def simulate_power(power, lag, secs=150.0, dt=1 / 30):
+    rl = fishing.Reeler()
+    rl.reset()
+    t, prog, hist, peak, low, on, now = 0.05, 0.0, [], 0.0, 1.0, False, 0.0
+    while now < secs and prog < 1.0:
+        hist.append(t)
+        seen = hist[-lag] if len(hist) >= lag else t
+        mood = "run" if seen > 0.86 else "warn" if seen > 0.79 else "reel"
+        rl.step({"tension": seen, "mood": mood, "hue": 0.53}, now)
+        if rl.press(now):
+            t += dt * (0.30 + 0.45 * t) * power
+            prog += dt * 0.06
+        elif t > 0.78:
+            t += dt * 0.10 * power
+        else:
+            t -= dt * 0.22
+        t = max(0.0, t)
+        peak = max(peak, t)
+        on = on or t > 0.3
+        if on:
+            low = min(low, t)
+        if t >= 0.965:
+            return True, prog, peak, low, rl
+        now += dt
+    return False, prog, peak, low, rl
+
+
+for _p, _lag in ((2.5, 3), (2.5, 6), (3.5, 6)):
+    _r = simulate_power(_p, _lag)
+    print(f"strong fish x{_p} lag {_lag}: escaped={_r[0]} progress={_r[1]:.2f} peak={_r[2]:.2f} low={_r[3]:.2f} "
+          f"strength={_r[4].strength:.2f}")
+    checks.append((f"strong fish (pulls x{_p}, lag {_lag} frames): never escapes, never near the red line, never slack",
+                   not _r[0] and _r[2] < 0.85 and _r[3] > 0.1 and (_p > 3 or _r[1] >= 1.0)))
+checks.append(("strong fish recognised (big pull -> strong mode)", simulate_power(3.5, 3, secs=10)[4].strength >= 0.5
+               and simulate_power(1.0, 3, secs=10)[4].strength < 0.3))
+
 # learning from every fight
 import fish_memory as _fm  # noqa: E402
 import tempfile as _tf  # noqa: E402
