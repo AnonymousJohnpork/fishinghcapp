@@ -126,7 +126,9 @@ class Window(QMainWindow):
         self.driver.start()
         import fishing
         self.fish_popup = None
-        self.fisher = fishing.Fisher(self, core.FishIO(self))
+        import fish_memory
+        self.fish_mem = fish_memory.FishMemory(os.path.join(core.DATA_DIR, "fish_memory.json"))
+        self.fisher = fishing.Fisher(self, core.FishIO(self), self.fish_mem)
         self.fisher.start()
         import teach
         self.teach_lib = teach.Library(os.path.join(core.DATA_DIR, "references.db"))
@@ -305,6 +307,8 @@ class Window(QMainWindow):
         self.fish_last = label("", "dim", wrap=True)
         sl.addWidget(self.fish_stats)
         sl.addWidget(self.fish_last)
+        self.fish_learn = label("", "dim", wrap=True)
+        sl.addWidget(self.fish_learn)
         lay.addWidget(st)
 
         hw, hl = card("How it fishes")
@@ -337,6 +341,8 @@ class Window(QMainWindow):
                     lambda v: self.set_cfg("fish_pause", round(v, 1)))
         self.slider(g, 3, "Cast again if no bite after (s)", 10, 180, 5, lambda: self.cfg.get("fish_recast_s", 45),
                     lambda v: self.set_cfg("fish_recast_s", int(v)))
+        lc = self.flag("Learn the best cast (tries strengths and aims, keeps what gets bites fastest)", "learn_cast")
+        g.addWidget(lc, 6, 0, 1, 3)
         inv = self.flag("Check inventory space after each catch (presses G twice)", "inv_check")
         g.addWidget(inv, 4, 0, 1, 3)
         self.slider(g, 5, "Phone alert when inventory is (%) full", 50, 100, 5,
@@ -369,6 +375,7 @@ class Window(QMainWindow):
         sm = f.summary()
         self.fish_stats.setText(f"{sm['caught']} caught · {sm['escaped']} got away · {sm['per_hour']:.0f} per hour")
         inv = sm.get("inventory")
+        self.fish_learn.setText("Learned: " + self.fish_mem.summary(f.rod))
         self.fish_last.setText("   ".join(x for x in (
             f"Last catch: {sm['last']}" if sm["last"] else "",
             f"Inventory: {inv[0]}/{inv[1]} units ({inv[0] / max(1, inv[1]) * 100:.0f}%)" if inv else "") if x))
@@ -635,6 +642,20 @@ class Window(QMainWindow):
                            "dim", wrap=True))
         lay.addWidget(r)
 
+        fm, fl = card("Fishing memory")
+        fl.addWidget(label("Learns from every cast and fight (and from you when you reel by hand with the app open): "
+                           "how much tension overshoots after letting go, how high it can safely go per rod, which "
+                           "cast strength and aim get bites fastest, and how long bites usually take.", "dim", wrap=True))
+        self.fish_mem_lbl = label("", "", wrap=True)
+        fl.addWidget(self.fish_mem_lbl)
+        self.fish_species = label("", "dim", wrap=True)
+        fl.addWidget(self.fish_species)
+        fr = QPushButton("Reset fishing memory")
+        fr.clicked.connect(lambda: self.ask("Reset fishing memory", "Forget everything learned about fishing?")
+                           and self.fish_mem.reset())
+        fl.addWidget(fr, 0, Qt.AlignLeft)
+        lay.addWidget(fm)
+
         m, ml = card("Route memory")
         ml.addWidget(label("Every contract you run is remembered (contract price + distance + minimap patterns). "
                            "Later runs slow down before known bends, stops and tricky spots. Stored in a small "
@@ -776,6 +797,12 @@ class Window(QMainWindow):
         self.nav.setCurrentRow(3)
 
     def refresh_learn(self, now):
+        if now - getattr(self, "_fm_t", 0) > 2:
+            self._fm_t = now
+            self.fish_mem_lbl.setText(self.fish_mem.summary(self.fisher.rod))
+            sp = self.fish_mem.species()[:12]
+            self.fish_species.setText("Caught so far: " + ", ".join(
+                f"{k} ×{v['n']}" + (f" (best {v['best']}lb)" if v.get("best") else "") for k, v in sp) if sp else "")
         lib = self.teach_lib
         items = lib.items()
         busy = lib.busy

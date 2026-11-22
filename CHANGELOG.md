@@ -4,6 +4,14 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.4.04 (2026-11-21): Fishing that learns
+- Fishing memory: learns how far the tension overshoots after letting go and lets go early by exactly that much, remembered per fishing rod
+- Gets bolder after a streak of clean catches and more careful after an escape, and remembers it between sessions
+- Learns the best cast: tries different cast strengths and aims and keeps the ones that get bites fastest
+- Learns how long bites usually take and casts again at the right time
+- Learns from you: reel by hand with the app open and it picks up the tension where you let go and press again
+- Learn page shows what it has learned and every species caught (count and biggest)
+
 ### vA1.4.03 (2026-11-21): Fishing: reels as soon as the panel shows
 - Fixed: reeling didn't start when the fishing panel popped up. The red line is now recognised in every lighting, and reel clicks go to the game: the cursor moves over the water first so they can't land on another window
 - Holds each press longer (about 3 presses a second, each held a good while) instead of quick taps

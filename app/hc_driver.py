@@ -65,7 +65,7 @@ def load_modules():
     import route_memory as _route_memory
     learn, route_memory = _learn, _route_memory
 
-APP_VERSION = "vA1.4.03"
+APP_VERSION = "vA1.4.04"
 RELEASE_STAGE = "Alpha"          # shown next to the version; APP_VERSION itself stays plain for update checks
 APP_LABEL = f"{APP_VERSION} {RELEASE_STAGE}"
 UPDATE_EVERY_S = 180             # check the website for a new version every 3 minutes (downloads.json is ~300 bytes)
@@ -122,7 +122,8 @@ DEFAULT_CONFIG = {
     "mode": "Fishing",                # Fishing or Trucking
     "reel_with": "Left mouse",        # Left mouse / Space / E - held to reel in
     "reel_style": "Fast clicks",      # Fast clicks (fine control) or Hold
-    "cast_hold": 0.6,                 # seconds to hold when casting
+    "cast_hold": 0.6,                 # seconds to hold when casting (when not learning the cast)
+    "learn_cast": True,               # try cast strengths/aims and keep the ones that get bites fastest
     "fish_pause": 2.0,                # seconds after a catch before casting again
     "fish_recast_s": 45,              # no bite after this many seconds: cast again
     "inv_check": True,                # after each catch: open inventory (G), read the units, close it
@@ -286,13 +287,33 @@ class FishIO:
         win = hud.window_bounds()
         return hud.grab_pts(self._sct(), hud.frame_region(win, fishing.PANEL_FRAME), 1.0)
 
-    def _aim(self):
-        """Screen point over open water (or the upper middle of the game)."""
+    def _aim(self, aim="middle"):
+        """Screen point over open water (or the upper middle of the game), nudged left/right/further out."""
         import fishing
         win = hud.window_bounds()
         img = hud.grab_pts(self._sct(), list(win), 0.25)
-        pt = fishing.water_point(img) or (0.5, 0.35)
-        return win[0] + win[2] * pt[0], win[1] + win[3] * pt[1]
+        x, y = fishing.water_point(img) or (0.5, 0.35)
+        dx, dy = {"left": (-0.12, 0), "right": (0.12, 0), "far": (0, -0.06)}.get(aim, (0, 0))
+        x, y = min(0.85, max(0.12, x + dx)), min(0.55, max(0.18, y + dy))
+        return win[0] + win[2] * x, win[1] + win[3] * y
+
+    def mouse_down(self):
+        try:
+            return bool(Quartz.CGEventSourceButtonState(Quartz.kCGEventSourceStateHIDSystemState,
+                                                        Quartz.kCGMouseButtonLeft))
+        except Exception:
+            return False
+
+    def read_rod(self):
+        """Name of the tool in hand, from the label above the hotbar (e.g. 'Old Fishing Rod')."""
+        if not hud.HAVE_OCR or not hud.roblox_found():
+            return None
+        win = hud.window_bounds()
+        img = hud.grab_pts(self._sct(), hud.frame_region(win, (0.35, 0.86, 0.65, 0.95)), 2.0)
+        for t, _ in hud.ocr_lines(img, upscale=1):
+            if "rod" in t.lower():
+                return t.strip()[:40]
+        return None
 
     def start_reeling(self):
         """Put the cursor over the game (open water) so reel clicks go to Roblox, not to another window."""
@@ -316,15 +337,15 @@ class FishIO:
             else:
                 mouse_button(hold)
 
-    def cast(self):
-        """Point at the sea and cast (hold the button for cast_hold seconds)."""
+    def cast(self, hold=None, aim="middle"):
+        """Point at the sea and cast (hold the button for `hold` seconds)."""
         self.reel(False)
-        x, y = self._aim()
+        x, y = self._aim(aim)
         self.point = (x, y)
         mouse_move(x, y)
         time.sleep(0.15)
         mouse_button(True, x, y)
-        time.sleep(float(self.app.cfg.get("cast_hold", 0.6)))
+        time.sleep(float(hold if hold is not None else self.app.cfg.get("cast_hold", 0.6)))
         mouse_button(False, x, y)
 
     def read_catch(self):
@@ -1720,6 +1741,7 @@ GUIDE = [
     ("i", ("Phone alerts", "Every catch sends a phone alert (a session starts by itself when you start fishing).")),
     ("i", ("Inventory", "After each catch it opens the inventory (G), reads 'units used', and closes it. Nearly full: phone alert. Full: it stops fishing and tells you.")),
     ("i", ("Escapes", "If a fish gets away it reels more carefully; clean catches speed it back up.")),
+    ("i", ("Fishing memory", "It remembers, per fishing rod, how far the tension overshoots after letting go and how high it can safely reel; which cast strength and aim get bites fastest; and how long bites usually take (so it knows when to cast again). Reeling by hand with the app open teaches it your style too. See it on the Learn page.")),
     ("i", ("Reel button", "Fishing settings: Left mouse (default), Space or E, whichever the game uses to reel.")),
     ("i", ("Fast clicks", "By default it reels with quick clicks (about 7 a second) and adjusts how long each is held, keeping the tension rising just slightly while the bar is green/yellow. Orange (about to run): it barely reels. Red (running): it stops.")),
     ("h", "Getting started (trucking)"),

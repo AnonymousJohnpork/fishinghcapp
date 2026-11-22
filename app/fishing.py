@@ -164,6 +164,7 @@ class Reeler:
     def reset(self):
         self.holding, self.hist, self.speed, self.hues, self.red = False, [], 0.0, [], 0.0
         self.duty = 0.7
+        self.overshoots, self._rel, self.peak = [], None, 0.0
 
     def step(self, st, now=None):
         import time as _t
@@ -185,7 +186,8 @@ class Reeler:
             self.peak_speed = max(self.peak_speed * 0.98, self.speed)
         # where the tension will be by the time a "let go" takes effect (longer look-ahead when red)
         ahead = t + max(0.0, self.speed) * self.LAG * (1.0 + 1.5 * red)
-        hi = self.hi - 0.10 * red                  # red bar = touchy: stop earlier
+        hi = self.hi - 0.10 * red - getattr(self, "overshoot", 0.0)   # let go early by the learned overshoot
+        was = self.holding
         if mood == "run":                          # "Ease off, it's running!" - let go completely
             self.holding = False
         elif mood == "warn":                       # "It's about to run" - ease off early, keep tension low
@@ -197,6 +199,18 @@ class Reeler:
                 self.holding = True                # only grab again once it has settled / is falling
         if t >= 0.90 or ahead >= 0.93:             # never near the red line
             self.holding = False
+        # learn the overshoot: how far tension keeps climbing after a real "let go"
+        if was and not self.holding:
+            self._rel = [t, t]
+        elif getattr(self, "_rel", None):
+            if self.holding:
+                self._rel = None
+            elif t > self._rel[1]:
+                self._rel[1] = t
+            elif self.speed < 0:                   # it's falling now: the peak is known
+                self.overshoots = getattr(self, "overshoots", []) + [self._rel[1] - self._rel[0]]
+                self._rel = None
+        self.peak = max(getattr(self, "peak", 0.0), t)
         # fast-click mode: how much of the time to have the button down (0..1).
         # Aim for the tension rising just slightly (green/yellow bar): reel more while it falls or sits still,
         # less when it climbs fast. Orange (about to run): barely touch it. Red (running): nothing.
@@ -253,9 +267,11 @@ class Fisher(threading.Thread):
     Uses the app's input helpers (mouse/keys) through `io` so it can be tested without a Mac.
     """
 
-    def __init__(self, app, io):
+    def __init__(self, app, io, memory=None):
         super().__init__(daemon=True)
-        self.app, self.io = app, io
+        self.app, self.io, self.memory = app, io, memory
+        self.rod = None
+        self.cast_choice = (None, None)
         self.running = False
         self.state = "IDLE"
         self.status = "Idle"
@@ -274,6 +290,10 @@ class Fisher(threading.Thread):
         self.running, self.state, self.started = True, "CASTING", self.started or time.time()
         self.status = "Fishing"
         self.io.ensure_session()                    # phone alerts need a session: start one if needed
+        try:
+            self.rod = self.io.read_rod() or self.rod
+        except Exception:
+            pass
 
     def stop_fishing(self, why="Stopped"):
         self.running = False
@@ -292,16 +312,29 @@ class Fisher(threading.Thread):
             except Exception as e:                  # never leave the button held
                 self.stop_fishing(f"Error: {e}")
             busy = self.running and self.state == "REELING"
-            idle = 0.3 if not self.running else (1 / 45 if busy else 0.1)   # 45x a second while reeling
+            if self.running:
+                idle = 1 / 45 if busy else 0.1            # 45x a second while reeling
+            else:
+                idle = 0.05 if self.panel.get("visible") else 0.3   # watching you reel by hand
             time.sleep(max(0.0, idle - (time.time() - t0)))
 
     def tick(self, now):
         cfg = self.app.cfg
         if not self.running:
-            # still watch (slowly) so the Fishing page can show whether the panel is seen
-            if now - getattr(self, "_peek_t", 0) > 0.5:
+            # still watch so the Fishing page can show whether the panel is seen - and while YOU reel by hand,
+            # learn the tension where you let go and press again
+            fast = self.panel.get("visible")
+            if now - getattr(self, "_peek_t", 0) > (0.06 if fast else 0.5):
                 self._peek_t = now
                 self.panel = read_panel(self.io.grab_panel(), self.cache)
+                if self.panel.get("visible") and self.memory and self.panel.get("mood") in ("reel", None):
+                    down = self.io.mouse_down()
+                    prev = getattr(self, "_hand", None)
+                    if prev is not None and down != prev and self.panel["tension"] > 0.05:
+                        self.memory.learn_manual("press" if down else "release", self.panel["tension"])
+                    self._hand = down
+                else:
+                    self._hand = None
             return
         img = self.io.grab_panel()
         st = read_panel(img, self.cache)
@@ -311,8 +344,13 @@ class Fisher(threading.Thread):
         self._vis_n = (getattr(self, "_vis_n", 0) + 1) if st["visible"] else 0
         if st["visible"] and (self.state == "REELING" or self._vis_n >= 3):   # 3 frames in a row: really there
             if self.state != "REELING":
+                if self.state == "WAITING" and self.memory:
+                    self.memory.cast_result(*self.cast_choice, now - self.cast_t, True)   # that cast got a bite
                 self.state, self.max_progress = "REELING", 0.0
+                self.fight_t = now
                 self.reel.reset()
+                if self.memory:
+                    self.reel.hi, self.reel.lo, self.reel.overshoot = self.memory.limits(self.rod)
                 self.io.start_reeling()                 # cursor into the game so clicks land there
                 print(time.strftime("%H:%M:%S"), "fishing: panel seen - reeling", flush=True)
                 self.io.event("Fish on!", "A fish is on the line - reeling it in.", quiet=True)
@@ -337,11 +375,18 @@ class Fisher(threading.Thread):
                 return
             self.io.reel(False)
             print(time.strftime("%H:%M:%S"), f"fishing: panel gone, best progress {self.max_progress:.2f}", flush=True)
-            if self.max_progress >= 0.9:
+            landed = self.max_progress >= 0.9
+            if self.memory:
+                for ov in self.reel.overshoots:
+                    self.memory.learn_overshoot(self.rod, ov)
+                self.memory.fight_done(self.rod, landed, now - getattr(self, "fight_t", now), self.reel.peak)
+            if landed:
                 self.caught += 1
                 self.reel.landed()
                 name = self.io.read_catch()          # "Large Uncommon Weakfish (3.3lb)" or None
                 self.last_fish = name
+                if self.memory:
+                    self.memory.caught(name)
                 self.state, self.status = "CAUGHT", "Caught " + (name or "a fish") + "!"
                 self.io.catch_popup(name)
                 self.io.event("Fish caught", f"You landed {name or 'a fish'}. Total this session: {self.caught}.",
@@ -365,14 +410,21 @@ class Fisher(threading.Thread):
                 self.state = "CASTING"
             return
         if self.state == "CASTING":
-            self.status = "Casting towards the sea"
-            self.io.cast()
+            hold, aim = (self.memory.choose_cast(cfg.get("cast_hold", 0.6), cfg.get("learn_cast", True)) if self.memory
+                         else (cfg.get("cast_hold", 0.6), "middle"))
+            self.cast_choice = (hold, aim)
+            self.status = f"Casting towards the sea ({hold}s, {aim})"
+            self.io.cast(hold, aim)
             self.cast_t, self.state = now, "WAITING"
             return
         if self.state == "WAITING":
             waited = now - self.cast_t
             self.status = f"Line out - waiting for a bite ({waited:.0f}s)"
-            if waited > cfg.get("fish_recast_s", 45):  # nothing biting: reel in and cast again
+            limit = self.memory.recast_after(cfg.get("fish_recast_s", 45)) if self.memory \
+                else cfg.get("fish_recast_s", 45)
+            if waited > limit:                          # nothing biting: reel in and cast again
+                if self.memory:
+                    self.memory.cast_result(*self.cast_choice, waited, False)
                 self.status = "No bite - casting again"
                 self.state = "CASTING"
 

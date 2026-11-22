@@ -25,8 +25,14 @@ class IO:
     def reel(self, h):
         self.held = h
 
-    def cast(self):
+    def cast(self, hold=None, aim="middle"):
         self.casts += 1
+
+    def mouse_down(self):
+        return False
+
+    def read_rod(self):
+        return "Old Fishing Rod"
 
     def read_catch(self):
         return "Test Fish (1.0lb)"
@@ -62,8 +68,11 @@ class App:
     cfg = {"fish_pause": 1.5, "fish_recast_s": 45}
 
 
+import tempfile  # noqa: E402
+import fish_memory  # noqa: E402
+mem = fish_memory.FishMemory(os.path.join(tempfile.mkdtemp(), "fm.json"))
 io = IO()
-f = fishing.Fisher(App(), io)
+f = fishing.Fisher(App(), io, mem)
 f.start_fishing()
 f.state, f.cast_t = "WAITING", 0
 for i in range(len(FIGHT) + 30):
@@ -75,7 +84,9 @@ for i in range(len(FIGHT) + 30):
             io.held_running += 1
 checks = [("fish counted", f.caught == 1), ("catch pop-up shown", io.popups == 1), ("cast again", io.casts >= 1),
           ("never held near the red line", io.max_t_holding < 0.9), ("let go while the fish runs", io.held_running == 0),
-          ("inventory checked after the catch", getattr(io, "inv_checks", 0) == 1)]
+          ("inventory checked after the catch", getattr(io, "inv_checks", 0) == 1),
+          ("memory: catch and bite remembered", mem.rod("Old Fishing Rod")["catches"] == 1
+           and len(mem.data["cast"]["waits"]) == 1 and "Test Fish" in mem.data["fish"])]
 for name, ok in checks:
     print(("PASS " if ok else "FAIL ") + name)
 sys.exit(0 if all(ok for _, ok in checks) else 1)
