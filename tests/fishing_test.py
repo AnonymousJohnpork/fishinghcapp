@@ -1012,6 +1012,45 @@ checks += [("test alert: both services report delivered (ntfy works without star
             _tr_fail.get("Telegram", (1,))[0] is False and "blocked" in str(_tr_fail["Telegram"][1])),
            ("test alert: no session code explained", _tr_nocode.get("ntfy", (1,))[0] is False)]
 
+# ---- Telegram: finding your chat after Start
+_upd = {"list": [], "webhook": "https://old.example/hook", "deleted": 0}
+def _find_open(req, timeout=10):
+    method = req.full_url.rsplit("/", 1)[1]
+    if method == "getWebhookInfo":
+        r = {"ok": True, "result": {"url": _upd["webhook"]}}
+    elif method == "deleteWebhook":
+        _upd["webhook"] = ""; _upd["deleted"] += 1
+        r = {"ok": True, "result": True}
+    elif method == "getUpdates":
+        if _upd["webhook"]:
+            raise _ue.HTTPError(req.full_url, 409, "x", _em.Message(), _io.BytesIO(b'{"ok":false,"error_code":409,"description":"Conflict: can\'t use getUpdates method while webhook is active"}'))
+        r = {"ok": True, "result": list(_upd["list"])}
+    else:
+        r = {"ok": True, "result": {"username": "ch_fish_bot"}}
+    class R:
+        def read(self, n=-1):
+            return _json.dumps(r).encode()
+    return R()
+SS.net.urlopen = _find_open
+_ft = SS.Telegram(); _ft.configure("123456789:AAFabcdefghijklmnopqrstuvwxyz012345", "")
+_fixed = _ft.prepare()
+_none = _ft.find_chat("n0nce", wait=0)
+_note = _ft.find_note
+_upd["list"] = [{"update_id": 5, "my_chat_member": {"chat": {"id": 777, "type": "private", "first_name": "Saqua"}}}]
+_mcm = _ft.find_chat("n0nce")
+_upd["list"] = [{"update_id": 6, "message": {"chat": {"id": -100123, "type": "group"}, "text": "hi"}},
+                {"update_id": 7, "message": {"chat": {"id": 888, "type": "private", "first_name": "Saqua"},
+                                             "text": "/start n0nce"}}]
+_nonce_hit = _ft.find_chat("n0nce")
+_upd["list"] = [{"update_id": 8, "message": {"chat": {"id": -100123, "type": "group"}, "text": "hi"}}]
+_grp = _ft.find_chat(None)
+print("find chat:", _fixed, _none, repr(_note), _mcm, _nonce_hit, _grp, repr(_ft.find_note))
+checks += [("telegram: a webhook that blocks reading messages is removed", _fixed and _upd["deleted"] >= 1),
+           ("telegram: nothing yet -> says Telegram has no messages", _none == (None, None) and "no messages" in _note),
+           ("telegram: picks you up from pressing Start (any update kind)", _mcm == ("777", "Saqua")
+            and _nonce_hit == ("888", "Saqua")),
+           ("telegram: group messages are not mistaken for you", _grp == (None, None) and "none from a private chat" in _ft.find_note)]
+
 # ---- nearby players (text as read from the real screenshots)
 import players as PL  # noqa: E402
 _me = PL.own_name("Nov 22, 2026 4:16 PM UTC - real_Saqua23 (148908527)")

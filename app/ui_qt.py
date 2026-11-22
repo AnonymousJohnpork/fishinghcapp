@@ -7,6 +7,7 @@ Everything updates from a light timer (4x a second while driving, 2x otherwise);
 touches the window.
 """
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -1571,7 +1572,7 @@ class Window(QMainWindow):
         tl.addWidget(label("Telegram setup (free, no daily limit):\n"
                            "1. In Telegram, open @BotFather, send /newbot and follow the steps.\n"
                            "2. Copy the token it gives you (looks like 123456789:AAF...) and paste it below.\n"
-                           "3. Press Connect, open your new bot and press Start, then press Connect again.\n"
+                           "3. Press Connect - Telegram opens your bot: press Start and the app picks it up.\n"
                            "The token stays on this Mac - alerts go straight from the app to Telegram.", "dim",
                            wrap=True))
         trow = QHBoxLayout()
@@ -1586,6 +1587,12 @@ class Window(QMainWindow):
         tg_off.clicked.connect(self.disconnect_telegram)
         trow.addWidget(tg_off)
         tl.addLayout(trow)
+        crow = QHBoxLayout()
+        crow.addWidget(label("Chat ID (optional):", "dim"))
+        self.tg_chat_in = QLineEdit(self.cfg.get("telegram_chat", ""))
+        self.tg_chat_in.setPlaceholderText("Only if Connect can't find you: message @userinfobot to get it")
+        crow.addWidget(self.tg_chat_in, 1)
+        tl.addLayout(crow)
         self.tg_msg = label("", "dim", wrap=True)
         tl.addWidget(self.tg_msg)
         nl.addWidget(self.tg_box)
@@ -1614,56 +1621,91 @@ class Window(QMainWindow):
             self.push_combo.setCurrentText(v)
 
     def connect_telegram(self):
-        token = self.tg_token.text().strip()
+        token = self.tg_token.text().strip().replace(" ", "")
         tg = self.session.tg
         if not tg.TOKEN_RE.match(token):
             self.tg_msg.setText("That doesn't look like a bot token - copy the whole line from @BotFather "
                                 "(numbers, a colon, then letters).")
             return
+        manual = self.tg_chat_in.text().strip()
+        if manual and not re.fullmatch(r"-?\d{3,20}", manual):
+            self.tg_msg.setText("The chat ID is only numbers (from @userinfobot) - or leave it empty.")
+            return
         self.tg_btn.setEnabled(False)
         self.tg_msg.setText("Checking with Telegram...")
-        res = {}
+        self._tg_run = run = object()                 # a newer Connect / Disconnect cancels this one
+        nonce = secrets.token_hex(6)
+        st = {"phase": "check"}
 
         def work():
             tg.configure(token, "")
             ok, who = tg.check_token()
-            res["ok"], res["who"] = ok, who
-            if ok:
-                res["chat"], res["name"] = tg.find_chat()
+            st["ok"], st["who"] = ok, who
+            if not ok:
+                st["phase"] = "done"
+                return
+            st["fixed"] = tg.prepare()
+            if manual:
+                st["chat"], st["name"] = manual, ""
+                st["phase"] = "done"
+                return
+            chat, name = tg.find_chat(nonce)
+            if not chat:
+                st["phase"] = "listen"                # open the bot in Telegram and wait for Start
+                chat, name = tg.find_chat(nonce, wait=120, stop=lambda: self._tg_run is not run)
+            st["chat"], st["name"], st["note"] = chat, name, tg.find_note
+            st["phase"] = "done"
         threading.Thread(target=work, daemon=True).start()
 
-        def done():
-            if "ok" not in res:
-                QTimer.singleShot(300, done)
+        def tick():
+            if self._tg_run is not run:
+                return
+            ph = st["phase"]
+            if ph == "check":
+                QTimer.singleShot(250, tick)
+                return
+            if ph == "listen":
+                if not st.get("opened"):
+                    st["opened"] = True
+                    self.cfg["telegram_token"] = token
+                    self.save_config()
+                    url = f"https://t.me/{st['who']}?start={nonce}"
+                    try:
+                        from PySide6.QtGui import QDesktopServices
+                        from PySide6.QtCore import QUrl
+                        QDesktopServices.openUrl(QUrl(url))
+                    except Exception:
+                        pass
+                    st["t0"] = time.time()
+                left = max(0, 120 - (time.time() - st["t0"]))
+                self.tg_msg.setText(f"Token works (bot @{st['who']}). Telegram should open your bot now - press "
+                                    f"Start (or send it any message). Waiting... {left:.0f} s\n"
+                                    f"If Telegram didn't open: t.me/{st['who']}")
+                QTimer.singleShot(500, tick)
                 return
             self.tg_btn.setEnabled(True)
-            if not res["ok"]:
+            if not st["ok"]:
                 tg.configure(self.cfg.get("telegram_token", ""), self.cfg.get("telegram_chat", ""))
-                self.tg_msg.setText(f"Couldn't connect: {res['who']}.")
+                self.tg_msg.setText(f"Couldn't connect: {st['who']}.")
                 return
             self.cfg["telegram_token"] = token
-            bot = res["who"]
-            if not res.get("chat"):
+            bot = st["who"]
+            if not st.get("chat"):
                 self.cfg["telegram_chat"] = ""
                 self.save_config()
-                self.tg_msg.setText(f"Token works (bot @{bot}). Now open t.me/{bot} in Telegram, press Start, "
-                                    "then press Connect again.")
-                try:
-                    from PySide6.QtGui import QDesktopServices
-                    from PySide6.QtCore import QUrl
-                    QDesktopServices.openUrl(QUrl(f"https://t.me/{bot}"))
-                except Exception:
-                    pass
+                self.tg_msg.setText(f"Didn't see you press Start in @{bot} ({st.get('note') or 'no messages'}). "
+                                    "Open the bot in Telegram, send it any message (like hi), then press Connect "
+                                    "again - or put your chat ID (from @userinfobot) in the box and press Connect.")
                 return
-            self.cfg["telegram_chat"] = res["chat"]
+            self.cfg["telegram_chat"] = st["chat"]
             self.save_config()
-            tg.configure(token, res["chat"])
+            tg.configure(token, st["chat"])
             if self.cfg.get("push_service", "ntfy") == "ntfy":
                 self.set_push_service("Telegram")
             sent = {}
-            tg.send("Connected", f"Hi {res.get('name') or 'there'} - CH Fishing alerts will arrive here.", 4,
+            tg.send("Connected", f"Hi {st.get('name') or 'there'} - CH Fishing alerts will arrive here.", 4,
                     done=lambda ok, why: sent.update(ok=ok, why=why))
-            self.tg_msg.setText(f"Connected to @{bot} - sending you a message in Telegram...")
+            self.tg_msg.setText(f"Found you in @{bot} - sending you a message in Telegram...")
             t0 = time.time()
 
             def confirm():
@@ -1676,12 +1718,15 @@ class Window(QMainWindow):
                     self.tg_msg.setText(f"Connected to @{bot}, but the message didn't go through: "
                                         f"{sent.get('why') or 'no answer from Telegram'}.")
             QTimer.singleShot(250, confirm)
-        QTimer.singleShot(300, done)
+        QTimer.singleShot(250, tick)
 
     def disconnect_telegram(self):
+        self._tg_run = None
+        self.tg_btn.setEnabled(True)
         self.cfg["telegram_token"] = self.cfg["telegram_chat"] = ""
         self.session.tg.configure("", "")
         self.tg_token.setText("")
+        self.tg_chat_in.setText("")
         if self.cfg.get("push_service") == "Telegram":
             self.set_push_service("ntfy")
         self.save_config()

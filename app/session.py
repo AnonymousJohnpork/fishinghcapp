@@ -302,6 +302,7 @@ class Telegram(threading.Thread):
         self.blocked_until = 0.0
         self.sent = 0
         self.day = time.strftime("%Y-%m-%d")
+        self.find_note = ""
 
     def configure(self, token, chat):
         self.token = (token or "").strip()
@@ -339,21 +340,73 @@ class Telegram(threading.Thread):
         return False, "Telegram says the token isn't valid" if j.get("error_code") in (401, 404) else \
             str(j.get("description", "unknown error"))[:80]
 
-    def find_chat(self):
-        """After you press Start in your bot's chat: (chat id, your name) of the newest private chat, or (None, None)."""
-        try:
-            j = self._call("getUpdates", {"limit": 100})
-            if not j.get("ok") and j.get("error_code") == 409:      # the bot has a webhook: messages can't be read
-                self._call("deleteWebhook")
-                j = self._call("getUpdates", {"limit": 100})
-        except Exception:  # noqa: BLE001
-            return None, None
-        for u in reversed(j.get("result", []) if j.get("ok") else []):
-            m = u.get("message") or u.get("edited_message") or {}
+    @staticmethod
+    def _chat_from(update, nonce=None):
+        """(chat id, name, matched nonce) from any kind of update that comes from a private chat with the bot."""
+        for key in ("message", "edited_message", "my_chat_member", "callback_query", "business_message"):
+            m = update.get(key)
+            if not isinstance(m, dict):
+                continue
+            if key == "callback_query":
+                frm = m.get("from") or {}
+                if frm.get("id") is not None:
+                    return str(frm["id"]), str(frm.get("first_name") or frm.get("username") or "")[:40], False
+                continue
             c = m.get("chat") or {}
             if c.get("type") == "private" and c.get("id") is not None:
-                name = c.get("first_name") or c.get("username") or ""
-                return str(c["id"]), str(name)[:40]
+                text = str(m.get("text") or "")
+                hit = bool(nonce) and text.strip() == f"/start {nonce}"
+                return str(c["id"]), str(c.get("first_name") or c.get("username") or "")[:40], hit
+        return None
+
+    def prepare(self):
+        """Make sure the app can read the bot's messages: remove a webhook if one is set (it blocks getUpdates)."""
+        try:
+            info = self._call("getWebhookInfo")
+            if info.get("ok") and (info.get("result") or {}).get("url"):
+                self._call("deleteWebhook")
+                return "removed a webhook that was blocking it"
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
+    def find_chat(self, nonce=None, wait=0, stop=None):
+        """
+        Your private chat with the bot: (chat id, your name), or (None, None). With wait > 0 it keeps listening
+        (long polling) for that many seconds, so pressing Start in Telegram is picked up straight away.
+        self.find_note explains what was seen when nothing matched.
+        """
+        self.find_note = ""
+        end = time.time() + max(0, wait)
+        best, seen, errors = None, 0, ""
+        while True:
+            left = end - time.time()
+            try:
+                j = self._call("getUpdates", {"limit": 100, "timeout": int(max(0, min(20, left)))},
+                               timeout=max(10, min(30, left + 10)))
+                if not j.get("ok") and j.get("error_code") == 409:
+                    self._call("deleteWebhook")
+                    continue
+                if not j.get("ok"):
+                    errors = f"Telegram said: {str(j.get('description', ''))[:80]}"
+                for u in j.get("result", []) if j.get("ok") else []:
+                    seen += 1
+                    got = self._chat_from(u, nonce)
+                    if got:
+                        if got[2]:
+                            return got[0], got[1]          # pressed Start on the app's own link: certainly you
+                        best = got[:2]
+            except Exception as e:  # noqa: BLE001
+                errors = net.describe(e) if hasattr(net, "describe") else type(e).__name__
+                time.sleep(1)
+            if best:
+                return best
+            if time.time() >= end or (stop and stop()):
+                break
+        if best:
+            return best
+        self.find_note = errors or (f"Telegram has {seen} message(s) for the bot, none from a private chat"
+                                    if seen else "Telegram has no messages for the bot yet")
         return None, None
 
     def send(self, title, message, priority=3, done=None):

@@ -4,6 +4,11 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.6.17 (2026-11-22): Telegram finds you reliably
+- Connect opens your bot with a personal Start link and listens for up to 2 minutes - no second Connect needed
+- Any message you send the bot counts; a webhook blocking it is removed; says what Telegram returned if it can't find you
+- Optional Chat ID box as a backup (get it from @userinfobot)
+
 ### vA1.6.16 (2026-11-22): Telegram and test alert fixes
 - Send a test alert reports the real result of that test for each service (delivered, or why it failed)
 - Test alert works without starting fishing

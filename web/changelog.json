@@ -1,6 +1,16 @@
 {
   "app": [
     {
+      "version": "vA1.6.17",
+      "date": "2026-11-22",
+      "title": "Telegram finds you reliably",
+      "changes": [
+        "Connect opens your bot with a personal Start link and listens for up to 2 minutes - no second Connect needed",
+        "Any message you send the bot counts; a webhook blocking it is removed; says what Telegram returned if it can't find you",
+        "Optional Chat ID box as a backup (get it from @userinfobot)"
+      ]
+    },
+    {
       "version": "vA1.6.16",
       "date": "2026-11-22",
       "title": "Telegram and test alert fixes",
