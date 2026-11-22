@@ -11,7 +11,7 @@ or host the files statically (the admin area needs the Node.js server).
 | Admin (needs the Node.js server) | `admin.html` → `/admin` |
 | Download the Mac app | `download.html` |
 
-**Version:** Web.1.2.02 · latest Mac app: vA1.5.05 (see `changelog.json`)
+**Version:** Web.1.2.02 · latest Mac app: vA1.6.00 (see `changelog.json`)
 
 ## Setup
 Full step-by-step guide (Pterodactyl, other panels, GitHub Pages): **[SETUP.md](SETUP.md)**.
@@ -25,7 +25,7 @@ in full. After merging:
 - **Pterodactyl with Git:** restart the server (or run your egg's pull) so it fetches `main`.
 - **Manual upload:** delete the old files in the web folder (keep your server config), then upload everything.
 
-The Mac app's updater reads `https://trucking.certifiedhomies.org/downloads.json` and downloads updates with
+The Mac app's updater reads `https://fishing.certifiedhomies.org/downloads.json` and downloads updates with
 its built-in update key (`UPDATE_KEY` in `.env` must match).
 
 ## Hosting (panel, GitHub Pages, Netlify…)

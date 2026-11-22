@@ -4,6 +4,15 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.6.00 (2026-11-22): Boat storage, settings, side panel
+- Boat storage: add your boats, choose the one you fish from, and teach the app the walk to each boat's storage. It takes your keepers there ('View Inventory [F]'), moves them into the boat and walks back
+- Alerts when the boat storage is nearly full or full, like the inventory
+- New 'Looking out for' panel on the Fishing page: everything the app is watching right now
+- Keep / drop now shows two lists: Keeping and Not keeping
+- Your session code shows above Fishing (stopped), in the full window and the corner window
+- New Settings page: change your keys and choose which phone notifications you get
+- Updates and the database now use fishing.certifiedhomies.org
+
 ### vA1.5.05 (2026-11-22): Memory controls + drop fix
 - Fixed: fish that aren't on your keep list weren't dropped - caught fish land in the hotbar, which the app wasn't looking at, and Mac text recognition reads '3.3lb' as '3.31b'. It now checks the hotbar and the inventory, understands those misreads, reads the name more reliably, and checks each drop worked
 - Every drop step is written to inventory.log, and you get an alert if a fish couldn't be dropped

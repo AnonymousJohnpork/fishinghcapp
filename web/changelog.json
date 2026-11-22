@@ -1,6 +1,20 @@
 {
   "app": [
     {
+      "version": "vA1.6.00",
+      "date": "2026-11-22",
+      "title": "Boat storage, settings, side panel",
+      "changes": [
+        "Boat storage: add your boats, choose the one you fish from, and teach the app the walk to each boat's storage. It takes your keepers there ('View Inventory [F]'), moves them into the boat and walks back",
+        "Alerts when the boat storage is nearly full or full, like the inventory",
+        "New 'Looking out for' panel on the Fishing page: everything the app is watching right now",
+        "Keep / drop now shows two lists: Keeping and Not keeping",
+        "Your session code shows above Fishing (stopped), in the full window and the corner window",
+        "New Settings page: change your keys and choose which phone notifications you get",
+        "Updates and the database now use fishing.certifiedhomies.org"
+      ]
+    },
+    {
       "version": "vA1.5.05",
       "date": "2026-11-22",
       "title": "Memory controls + drop fix",

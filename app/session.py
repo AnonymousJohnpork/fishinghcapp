@@ -351,11 +351,11 @@ class Session:
         if self.active and time.time() - self._last_snapshot > 15:
             self.snapshot()
 
-    def event(self, title, message, tags=None, priority=3, ended=False):
+    def event(self, title, message, tags=None, priority=3, ended=False, push=True):
         e = {"t": round(time.time()), "title": _txt(title, 40), "message": _txt(message, 140)}
         with self.lock:
             self.events = (self.events + [e])[-50:]
-        if self.code and self.push_enabled:
+        if self.code and self.push_enabled and push:
             self.pub.send(push_topic(self.code), e["message"],
                           {"Title": f"CH Fishing: {e['title']}", "Tags": ",".join(tags or []),
                            "Priority": str(priority)})

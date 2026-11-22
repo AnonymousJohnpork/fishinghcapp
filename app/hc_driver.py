@@ -65,7 +65,7 @@ def load_modules():
     import route_memory as _route_memory
     learn, route_memory = _learn, _route_memory
 
-APP_VERSION = "vA1.5.05"
+APP_VERSION = "vA1.6.00"
 RELEASE_STAGE = "Alpha"          # shown next to the version; APP_VERSION itself stays plain for update checks
 APP_LABEL = f"{APP_VERSION} {RELEASE_STAGE}"
 UPDATE_EVERY_S = 180             # check the website for a new version every 3 minutes (downloads.json is ~300 bytes)
@@ -84,10 +84,76 @@ try:
         SITE_DEFAULTS = json.load(_f)
 except (OSError, ValueError):
     SITE_DEFAULTS = {}
-DEFAULT_UPDATE_URL = SITE_DEFAULTS.get("update_url",
-                                       "https://raw.githubusercontent.com/sAqua23/fishinghc/main/downloads.json")
+SITE_URL = "https://fishing.certifiedhomies.org/downloads.json"
 
-# macOS virtual key codes
+
+def fix_site_url(url):
+    """The website moved from trucking.certifiedhomies.org to fishing.certifiedhomies.org."""
+    return url.replace("trucking.certifiedhomies.org", "fishing.certifiedhomies.org") if url else url
+
+
+DEFAULT_UPDATE_URL = fix_site_url(SITE_DEFAULTS.get("update_url") or SITE_URL)
+
+# macOS virtual key codes, by name (for the rebindable keys in Settings)
+KEYCODES = {"A": 0, "S": 1, "D": 2, "F": 3, "H": 4, "G": 5, "Z": 6, "X": 7, "C": 8, "V": 9, "B": 11, "Q": 12,
+            "W": 13, "E": 14, "R": 15, "Y": 16, "T": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23,
+            "=": 24, "9": 25, "7": 26, "-": 27, "8": 28, "0": 29, "]": 30, "O": 31, "U": 32, "[": 33, "I": 34,
+            "P": 35, "Return": 36, "L": 37, "J": 38, "'": 39, "K": 40, ";": 41, "\\": 42, ",": 43, "/": 44,
+            "N": 45, "M": 46, ".": 47, "Tab": 48, "Space": 49, "`": 50, "Backspace": 51, "Esc": 53,
+            "F1": 122, "F2": 120, "F3": 99, "F4": 118, "F5": 96, "F6": 97, "F7": 98, "F8": 100, "F9": 101,
+            "F10": 109, "F11": 103, "F12": 111, "Left": 123, "Right": 124, "Down": 125, "Up": 126}
+
+# what each rebindable key does: (key in cfg["keys"], label, default, app hotkey (True) or game key (False))
+KEYBINDS = [("start", "Start / pause fishing", "F10", True),
+            ("stop", "Emergency stop", "F12", True),
+            ("hide", "Hide / show the window", "F9", True),
+            ("record", "Stop recording a boat path", "F8", True),
+            ("inventory", "Game: open / close inventory", "G", False),
+            ("drop", "Game: drop the selected item", "E", False),
+            ("interact", "Game: interact (View Inventory on a boat)", "F", False)]
+
+# phone notifications you can turn on/off in Settings: (key, label, event titles, on by default)
+NOTIFY_TYPES = [("caught", "Fish caught", ("Fish caught",), True),
+                ("keeper", "Keeper caught (a fish on your keep list)", ("Keeper caught!",), True),
+                ("fish_on", "Fish on the line (bite)", ("Fish on!",), False),
+                ("escaped", "Fish got away", ("Fish escaped",), False),
+                ("dropped", "Fish dropped", ("Dropped",), False),
+                ("drop_problem", "Problems dropping fish", ("Couldn't drop", "Drop check"), True),
+                ("inv_nearly", "Inventory nearly full", ("Inventory nearly full",), True),
+                ("inv_full", "Inventory full (fishing stops)", ("Inventory full",), True),
+                ("stored", "Fish moved to the boat storage", ("Stored on boat",), True),
+                ("boat_nearly", "Boat storage nearly full", ("Boat storage nearly full",), True),
+                ("boat_full", "Boat storage full", ("Boat storage full",), True),
+                ("boat_problem", "Problems with the boat storage", ("Boat storage problem",), True),
+                ("rod_low", "Rod wearing out", ("Rod wearing out",), True),
+                ("rod_broken", "Rod broken", ("Rod broken",), True),
+                ("reel_problem", "Reeling isn't working", ("Reeling isn't working",), True),
+                ("moderation", "Moderation messages / activity checks", ("Moderation check!",), True),
+                ("update", "New app version", ("Update available",), True)]
+
+
+def key_code(cfg, action):
+    """macOS key code for a rebindable action (Settings > Keybinds)."""
+    default = next((d for k, _, d, _ in KEYBINDS if k == action), None)
+    name = (cfg.get("keys") or {}).get(action) or default
+    return KEYCODES.get(name, KEYCODES.get(default))
+
+
+def key_name(cfg, action):
+    default = next((d for k, _, d, _ in KEYBINDS if k == action), "")
+    name = (cfg.get("keys") or {}).get(action) or default
+    return name if name in KEYCODES else default
+
+
+def notify_allowed(cfg, title):
+    """Is this phone notification turned on in Settings?"""
+    on = cfg.get("notify") or {}
+    for k, _, titles, default in NOTIFY_TYPES:
+        if title in titles:
+            return bool(on.get(k, default))
+    return True
+
+
 K_W, K_A, K_S, K_D = 13, 0, 1, 2
 K_SHIFT_UP, K_SHIFT_DOWN = 15, 3          # R = shift up, F = shift down (towards N / R)
 K_HAZARDS = 11                             # B = hazard lights
@@ -137,6 +203,11 @@ DEFAULT_CONFIG = {
                      "macro", "kicked", "banned", "you have been warned", "respond"],
     "over_fullscreen": True,          # show the window on top of fullscreen Roblox (all Spaces)
     "mini_on_roblox": True,           # shrink to a small card in the top-right corner while Roblox is in front
+    "keys": {},                       # rebound keys (Settings > Keybinds); missing = the default in KEYBINDS
+    "notify": {},                     # phone notifications on/off (Settings > Notifications)
+    "boat_store": "After each keeper",  # Off / After each keeper / When inventory is nearly full
+    "boat_store_what": "Keepers only",  # Keepers only / All fish
+    "boat_warn_pct": 85,              # phone alert when the boat storage is this full
     "limit_mode": "Read signs",       # Read signs (remembered until the next sign) / Manual / Off (top speed)
     "manual_limit": 35,
     "gearbox": "Manual",              # Manual: the app shifts with R (up) / F (down). Automatic: game shifts
@@ -273,6 +344,29 @@ def mouse_move(x, y):
     Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
 
 
+def mouse_click(x, y, double=False):
+    mouse_move(x, y)
+    time.sleep(0.04)
+    for n in ((1, 2) if double else (1,)):
+        for t in (Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp):
+            ev = Quartz.CGEventCreateMouseEvent(None, t, (x, y), Quartz.kCGMouseButtonLeft)
+            Quartz.CGEventSetIntegerValueField(ev, Quartz.kCGMouseEventClickState, n)
+            Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+            time.sleep(0.03)
+
+
+def mouse_drag(x0, y0, x1, y1, steps=12):
+    mouse_move(x0, y0)
+    time.sleep(0.04)
+    mouse_button(True, x0, y0)
+    for i in range(1, steps + 1):
+        x, y = x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps
+        ev = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventLeftMouseDragged, (x, y), Quartz.kCGMouseButtonLeft)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+        time.sleep(0.015)
+    mouse_button(False, x1, y1)
+
+
 class FishIO:
     """Screen reading + inputs for the fishing loop (fishing.Fisher)."""
     KEYS = {"Space": 49, "E": 14}
@@ -391,11 +485,15 @@ class FishIO:
     def event(self, title, msg, quiet=False, priority=None):
         if priority is None:
             priority = 2 if quiet else 3
-        self.app.session.event(title, msg, tags=["fish"], priority=priority)
+        self.app.session.event(title, msg, tags=["fish"], priority=priority,
+                               push=notify_allowed(self.app.cfg, title))
 
     def ensure_session(self):
         if not self.app.session.active:
             self.app.session.start()
+
+    def code(self, action):
+        return key_code(self.app.cfg, action)
 
     def _key(self, code):
         self.keys.set(code, True)
@@ -449,7 +547,7 @@ class FishIO:
             out["note"] = "Text recognition isn't available on this Mac"
             return out
         mem = getattr(self.app, "fish_mem", None)
-        self._key(5)                                                               # G = open inventory
+        self._key(self.code("inventory"))                                          # G = open inventory
         t0 = time.time()
         try:
             lines = []
@@ -530,7 +628,7 @@ class FishIO:
                     time.sleep(0.05)
                     mouse_button(False, hx, hy)                                    # select it
                     time.sleep(0.15)
-                    self._key(14)                                                  # E = drop selected
+                    self._key(self.code("drop"))                                   # E = drop selected
                     time.sleep(0.35)
                     after = self._inv_scan()
                     still = [x for x, bb in fishing.find_fish_items(after)
@@ -551,7 +649,146 @@ class FishIO:
             return out
         finally:
             time.sleep(0.08)
-            self._key(5)                                                           # G = close inventory
+            self._key(self.code("inventory"))                                      # G = close inventory
+
+    # ---------------------------------------------------------------- boat storage
+    STORE_AREA = (0.08, 0.08, 0.96, 0.92)
+
+    def _storage(self):
+        import boats
+        import fishing
+        return boats.parse_storage(self._ocr_region(self.STORE_AREA, 2.0), fishing.find_fish_items)
+
+    def store_on_boat(self, decide, still_ok=lambda: True):
+        """
+        Take fish to the chosen boat's storage: walk there (recorded path, unless it's in reach), wait for
+        'View Inventory [F]', press F, move the fish `decide(name)` says to move from YOUR INVENTORY to the boat,
+        read both 'units used', close it and walk back. Returns
+        {"ok", "moved": [names], "failed": [names], "yours", "boat", "kind", "boat_name", "note"}.
+        """
+        import boats
+        import fishing
+        out = {"ok": False, "moved": [], "failed": [], "yours": None, "boat": None, "kind": None, "boat_name": None,
+               "note": None}
+        book = getattr(self.app, "boats", None)
+        boat = book.current() if book else None
+        if not boat:
+            out["note"] = "No boat chosen (Boats page)"
+            return out
+        out["boat_name"] = boat["name"]
+        if not hud.HAVE_OCR:
+            out["note"] = "Text recognition isn't available on this Mac"
+            return out
+        there = boat.get("path_there")
+        if not boat.get("reach") and not there:
+            out["note"] = f"No walk to the storage recorded for {boat['name']} (Boats page > Record path)"
+            return out
+        self.reel(False)
+        self._inv_log(f"boat: storing on {boat['name']}")
+        walked = False
+        try:
+            if not boat.get("reach"):
+                walked = True
+                if not boats.walk(there, self.keys, KEYCODES, still_ok):
+                    out["note"] = "Stopped while walking to the storage"
+                    return out
+                time.sleep(0.25)
+            seen = None
+            for nudge in ([], [["W"], 0.15], [["S"], 0.3], [["W"], 0.15], [["A"], 0.15], [["D"], 0.3]):
+                if nudge:
+                    boats.walk([nudge], self.keys, KEYCODES, still_ok)
+                    time.sleep(0.2)
+                seen = boats.prompt_seen(self._ocr_region((0.1, 0.3, 0.9, 0.95), 1.5))
+                if seen:
+                    break
+            self._inv_log("boat: 'View Inventory' prompt", "seen" if seen else "NOT seen - trying the key anyway")
+            self._key(self.code("interact"))                                       # F = View Inventory
+            st, t0 = None, time.time()
+            while time.time() - t0 < 2.5:
+                time.sleep(0.25)
+                st = self._storage()
+                if st["open"]:
+                    break
+            if not st or not st["open"]:
+                out["note"] = (f"The {boat['name']} storage didn't open" +
+                               ("" if seen else " ('View Inventory' prompt not found - re-record the path)"))
+                self._inv_log("boat:", out["note"])
+                return out
+            out.update(kind=st["kind"], yours=st["yours"], boat=st["boat"])
+            book.update(boat["id"], kind=st["kind"], prompt=list(seen) if seen else boat.get("prompt"))
+            static = self._ocr_region(self.STORE_AREA, 2.0)
+            win = hud.window_bounds()
+            method = boat.get("move")
+            checked = []
+            for _ in range(20):
+                if not still_ok():
+                    break
+                mine = [(t, b) for t, b in st["your_fish"]
+                        if not any(abs(b[0] - c[0]) < 12 and abs(b[1] - c[1]) < 12 for c in checked)]
+                if not mine:
+                    break
+                t_, b = mine[0]
+                h = max(6, b[3] - b[1])
+                hx, hy = (b[0] + b[2]) / 2 - h * 0.6, b[3] + h * 1.2
+                mouse_move(hx, hy)
+                fx, fy = (hx - win[0]) / win[2], (hy - win[1]) / win[3]
+                time.sleep(max(0.15, self.app.fish_mem.timing("tip") if getattr(self.app, "fish_mem", None) else 0.3))
+                tip = self._ocr_region((max(0, fx - 0.1), max(0, fy - 0.24), min(1, fx + 0.34), min(1, fy + 0.1)), 2.0)
+                name = fishing.pick_tip_name(tip, static, (hx, hy))
+                if not decide(name):
+                    checked.append(b)
+                    self._inv_log(f"boat: {t_} {name!r} stays with you")
+                    continue
+                moved = False
+                tries = [method] + [m for m in ("click", "double", "drag") if m != method] if method else \
+                    ["click", "double", "drag"]
+                for how in tries:
+                    if how == "click":
+                        mouse_click(hx, hy)
+                    elif how == "double":
+                        mouse_click(hx, hy, double=True)
+                    else:
+                        bx = st["split"] + 120
+                        mouse_drag(hx, hy, bx, hy)
+                    time.sleep(0.4)
+                    st = self._storage()
+                    if not any(x == t_ and abs(bb[0] - b[0]) < 10 and abs(bb[1] - b[1]) < 10
+                               for x, bb in st["your_fish"]):
+                        moved, method = True, how
+                        break
+                self._inv_log(f"boat: {t_} {name!r} " + (f"moved ({how})" if moved else "did NOT move"))
+                (out["moved"] if moved else out["failed"]).append(name or t_)
+                if not moved:
+                    checked.append(b)
+                if st["boat"] and st["boat"][1] and st["boat"][0] >= st["boat"][1]:
+                    break                                                          # boat full
+            st = self._storage() if st else st
+            if st and st["open"]:
+                out.update(yours=st["yours"] or out["yours"], boat=st["boat"] or out["boat"])
+            b_used, b_tot = out["boat"] or (None, None)
+            book.update(boat["id"], move=method or boat.get("move"), used=b_used, capacity=b_tot or boat.get("capacity"),
+                        last_t=time.time(), trips=boat.get("trips", 0) + 1)
+            self._key(self.code("interact"))                                       # close it again
+            time.sleep(0.4)
+            st2 = self._storage()
+            if st2["open"]:                                                        # still open: click its X
+                xs = [b for t, b in self._ocr_region(self.STORE_AREA, 2.0) if (t or "").strip() in ("X", "x", "×")]
+                if xs:
+                    xb = max(xs, key=lambda q: q[0])
+                    mouse_click((xb[0] + xb[2]) / 2, (xb[1] + xb[3]) / 2)
+                    time.sleep(0.3)
+            out["ok"] = True
+            return out
+        finally:
+            if walked:
+                back = boat.get("path_back") or boats.reverse_path(there)
+                boats.walk(back, self.keys, KEYCODES, lambda: True)
+                time.sleep(0.2)
+            self._inv_log("boat: done", {k: v for k, v in out.items() if k != "kind"})
+
+    def read_boat_storage(self):
+        """Read the boat storage window that's open right now (you opened it with F). Returns parse_storage()."""
+        return self._storage() if hud.HAVE_OCR else {"open": False}
 
     def check_inventory(self):
         """Press G, read 'NN units used / MM units' from the inventory window, press G again. (used, total)."""
@@ -559,7 +796,7 @@ class FishIO:
             return None
         import re
         win = hud.window_bounds()
-        self.keys.set(5, True); time.sleep(0.05); self.keys.set(5, False)          # G = open inventory
+        self._key(self.code("inventory"))                                          # G = open inventory
         try:
             for _ in range(4):                                                     # give the window time to open
                 time.sleep(0.35)
@@ -578,7 +815,7 @@ class FishIO:
             return None
         finally:
             time.sleep(0.1)
-            self.keys.set(5, True); time.sleep(0.05); self.keys.set(5, False)      # G = close it
+            self._key(self.code("inventory"))                                      # G = close it
 
 
 class ModWatch(threading.Thread):
@@ -640,7 +877,7 @@ class ModWatch(threading.Thread):
             if not self.app.session.active:
                 self.app.session.start()
             self.app.session.event("Moderation check!", f"A moderation message is on your screen: \"{snippet}\" "
-                                   "- answer it in Roblox now.", tags=["rotating_light"], priority=5)
+                                   "- answer it in Roblox now.", tags=["rotating_light"], priority=5, push=notify_allowed(self.app.cfg, "Moderation check!"))
         except Exception:
             pass
         notify("CH Fishing: moderation message", snippet)
@@ -1143,15 +1380,40 @@ class Driver(threading.Thread):
             beep(("Basso" if reason != "Paused" else "Pop") if sound == "auto" else sound)
 
     # -- hotkeys
-    def pressed(self, name):
-        down = key_is_down(HOTKEYS[name])
+    def pressed(self, name, code=None):
+        down = key_is_down(HOTKEYS[name] if code is None else code)
         fired = down and not self._hot_prev.get(name, False)
         self._hot_prev[name] = down
         return fired
 
+    def fishing_hotkeys(self, cfg):
+        """Fishing mode: the keys set in Settings > Keybinds (default F10 start/pause, F12 stop, F9 hide,
+        F8 stop recording a boat path)."""
+        fisher = getattr(self.app, "fisher", None)
+        if self.pressed("act_stop", key_code(cfg, "stop")) and fisher:
+            self.app._boat_test_stop = True               # also stops a boat-storage test walk
+            fisher.stop_fishing(f"Emergency stop ({key_name(cfg, 'stop')})")
+            rec = getattr(self.app, "recorder", None)
+            if rec and rec.active:
+                rec.cancel()
+        if self.pressed("act_start", key_code(cfg, "start")) and fisher:
+            fisher.toggle()
+        if self.pressed("act_hide", key_code(cfg, "hide")):
+            self.app._toggle_hide_req = True          # hide / show the window (fishing keeps going)
+        if self.pressed("act_record", key_code(cfg, "record")):
+            rec = getattr(self.app, "recorder", None)
+            if rec and rec.active:
+                rec.finish()
+
     def handle_hotkeys(self, sct):
         cfg = self.app.cfg
         x, y = mouse_pos()
+        if cfg.get("mode") == "Fishing":
+            fisher = getattr(self.app, "fisher", None)
+            if fisher and fisher.running and x <= 2 and y <= 2:
+                fisher.stop_fishing("Fail-safe: mouse in corner")
+            self.fishing_hotkeys(cfg)
+            return
         if self.running and x <= 2 and y <= 2:
             self.stop("Fail-safe: mouse in corner")
         fisher = getattr(self.app, "fisher", None)
@@ -1995,6 +2257,9 @@ GUIDE = [
     ("i", ("Phone alerts", "Every catch sends a phone alert (a session starts by itself when you start fishing).")),
     ("i", ("Inventory", "After each catch it opens the inventory (G), reads 'units used', and closes it. Nearly full: phone alert. Full: it stops fishing and tells you.")),
     ("i", ("Dropping fish", "Fish not on your keep list are dropped: it finds the fish by its weight label (like 3.3lb) in the inventory AND the hotbar, points at it to read the name, clicks it and presses E, then checks it's gone. Every step is written to inventory.log in the app's folder (Learn > Show files).")),
+    ("i", ("Boat storage", "Boats page: add your boats and choose the one you fish from. Teach it where the storage is: press Record walk to storage, walk from your fishing spot to where 'View Inventory [F]' shows, press F8. After a keeper (or when your inventory is nearly full) it walks there, presses F, moves the fish from YOUR INVENTORY to the boat, reads how full both are, and walks back. Alerts when the boat storage is nearly full or full.")),
+    ("i", ("Looking out for", "The panel on the right of the Fishing page shows everything the app is watching: the fishing panel, the Caught Fish pop-up, inventory and boat space, fish to drop, rod uses and moderation messages.")),
+    ("i", ("Settings", "Change any key (start, stop, hide, the game's inventory / drop / interact keys) and choose which phone notifications you get.")),
     ("i", ("Memory + database", "Everything learned is saved on this Mac and sent to the database every 5 minutes and when you quit. Learn page: Send to database now, Retrieve from database now (warns if this Mac has changes not sent yet), and Clear Mac memory files (the database copy stays).")),
     ("i", ("Keep / drop", "Only want certain fish? Fishing page > Keep / drop: list the names to keep (shark, orca, jellyfish, anglerfish...). After each catch it opens the inventory (G), points at each fish to read its name from the pop-up, and drops the others (click the fish, E). Unreadable names are kept. Fish it has seen are listed so you can keep them with one click.")),
     ("i", ("Escapes", "If a fish gets away it reels more carefully; clean catches speed it back up.")),
@@ -2072,7 +2337,7 @@ class App:
         self.root.after(100, self.refresh)
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
         # updates
-        self.update_url = self.cfg.get("update_url") or DEFAULT_UPDATE_URL
+        self.update_url = fix_site_url(self.cfg.get("update_url")) or DEFAULT_UPDATE_URL
         self.upd = updater.Updater(APP_VERSION, self.update_url)
         self.site = updater.SiteLink(self.update_url)
         self.site_status = None

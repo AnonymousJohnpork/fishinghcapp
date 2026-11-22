@@ -76,6 +76,43 @@ class Slider(QSlider):
         e.ignore()
 
 
+class KeyButton(QPushButton):
+    """Click, then press a key: rebinds an action (Settings > Keybinds)."""
+    SPECIAL = {Qt.Key_Space: "Space", Qt.Key_Tab: "Tab", Qt.Key_Return: "Return", Qt.Key_Enter: "Return",
+               Qt.Key_Left: "Left", Qt.Key_Right: "Right", Qt.Key_Up: "Up", Qt.Key_Down: "Down",
+               Qt.Key_Backspace: "Backspace"}
+
+    def __init__(self, name, on_pick):
+        super().__init__(name)
+        self.name, self.on_pick, self.listening = name, on_pick, False
+        self.setMinimumWidth(110)
+        self.clicked.connect(self.listen)
+
+    def listen(self):
+        self.listening = True
+        self.setText("Press a key…  (Esc: cancel)")
+        self.grabKeyboard()
+
+    def keyPressEvent(self, ev):
+        if not self.listening:
+            return super().keyPressEvent(ev)
+        k = ev.key()
+        self.listening = False
+        self.releaseKeyboard()
+        name = None
+        if k == Qt.Key_Escape:
+            pass
+        elif k in self.SPECIAL:
+            name = self.SPECIAL[k]
+        elif Qt.Key_F1 <= k <= Qt.Key_F12:
+            name = f"F{k - Qt.Key_F1 + 1}"
+        elif 0x20 < k < 0x7F:
+            name = chr(k).upper()
+        if name and self.on_pick(name) is not False:
+            self.name = name
+        self.setText(self.name)
+
+
 class Combo(QComboBox):
     def wheelEvent(self, e):
         e.ignore()
@@ -90,6 +127,11 @@ def GUIDE_FISHING(guide):
         if keep and not (kind == "i" and body[0] in ("Map not found", "Police check", "Fuel")):
             out.append((kind, body))
     return out
+
+
+def json_sig(data):
+    import json as _json
+    return _json.dumps(data, sort_keys=True, default=str)
 
 
 def card(title=None):
@@ -129,7 +171,7 @@ class Window(QMainWindow):
         self.routes = core.load_json(core.ROUTES_PATH, core.DEFAULT_ROUTES)
         if self.cfg["last_profile"] not in self.routes:
             self.cfg["last_profile"] = next(iter(self.routes))
-        self.update_url = self.cfg.get("update_url") or core.DEFAULT_UPDATE_URL
+        self.update_url = core.fix_site_url(self.cfg.get("update_url")) or core.DEFAULT_UPDATE_URL
         self.site = core.updater.SiteLink(self.update_url)
         self.session = core.Session(core.DATA_DIR, core.WEB_DIR, relay=self.cfg["relay"],
                                     push=self.cfg["push_alerts"], app_version=core.APP_VERSION,
@@ -147,9 +189,14 @@ class Window(QMainWindow):
             self.setWindowIcon(QIcon(icon))
         if self.cfg.get("always_on_top", True):
             self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
-        self.resize(820, 640)
+        self.resize(1000, 680)
         self.hidden_mode = False
+        import boats
+        self.boats = boats.BoatBook(os.path.join(core.DATA_DIR, "boats.json"))
+        self.recorder = boats.PathRecorder(core.key_is_down, core.KEYCODES)
+        self._key_labels = []                             # (widget, text with {key}, action) - updated on rebind
         self.build()
+        self.update_key_labels()
         self.build_tray()
 
         self.driver = core.Driver(self)
@@ -236,7 +283,8 @@ class Window(QMainWindow):
         self.nav.setObjectName("sidebar")
         self.nav.setFixedWidth(170)
         self.nav.setIconSize(QSize(18, 18))
-        for name in ("Fishing", "Session", "Learn", "Guide"):
+        self.PAGES = ("Fishing", "Boats", "Session", "Learn", "Settings", "Guide")
+        for name in self.PAGES:
             QListWidgetItem(name, self.nav)
         self.pages = QStackedWidget()
         # trucking pages are no longer shown; they're still built (hidden) so shared code keeps working
@@ -245,7 +293,8 @@ class Window(QMainWindow):
         for build in (self.page_drive, self.page_tuning):
             build(hidden_lay)
         self._hidden.hide()
-        for build in (self.page_fishing, self.page_session, self.page_learn, self.page_guide):
+        for build in (self.page_fishing, self.page_boats, self.page_session, self.page_learn, self.page_settings,
+                      self.page_guide):
             sc = QScrollArea()
             sc.setWidgetResizable(True)
             inner = QWidget()
@@ -282,6 +331,8 @@ class Window(QMainWindow):
         lay = QVBoxLayout(w)
         lay.setContentsMargins(12, 10, 12, 10)
         lay.setSpacing(4)
+        self.mini_code = label("", "dim")
+        lay.addWidget(self.mini_code)
         top = QHBoxLayout()
         self.mini_title = label("", "h2")
         top.addWidget(self.mini_title, 1)
@@ -298,10 +349,12 @@ class Window(QMainWindow):
         lay.addWidget(self.mini_bar)
         row = QHBoxLayout()
         go = QPushButton("Start (F10)")
+        self._key_labels.append((go, "Start ({key})", "start"))
         go.setObjectName("primary")
         go.clicked.connect(self.mini_start)
         row.addWidget(go)
         st = QPushButton("Stop (F12)")
+        self._key_labels.append((st, "Stop ({key})", "stop"))
         st.setObjectName("danger")
         st.clicked.connect(self.mini_stop)
         row.addWidget(st)
@@ -384,6 +437,7 @@ class Window(QMainWindow):
             self.delayed_start()
 
     def mini_stop(self):
+        self._boat_test_stop = True
         self.fisher.stop_fishing("Stopped")
         self.driver.stop("Stopped")
 
@@ -420,7 +474,7 @@ class Window(QMainWindow):
             self.views.setCurrentIndex(1)
             self.set_frameless(True)                 # no title bar (close/minimise buttons) in the corner
             self.setMinimumSize(0, 0)
-            self.resize(330, 110)
+            self.resize(330, 128)
             self.pin_corner()
         else:
             self.compact = False
@@ -447,6 +501,7 @@ class Window(QMainWindow):
             names = {"IDLE": "Fishing (stopped)", "CASTING": "Casting", "WAITING": "Waiting for a bite",
                      "REELING": "Reeling in", "CAUGHT": "Caught!"}
             self.mini_title.setText(names.get(f.state, f.state))
+            self.mini_code.setText(self.code_text())
             self.mini_big.setText(f"{f.caught} 🐟")
             self.mini_status.setText(f.status)
             self.mini_bar.setValue(int(min(1.0, f.panel.get("tension", 0) if f.state == "REELING" else 0) * 100))
@@ -477,10 +532,23 @@ class Window(QMainWindow):
         c.currentTextChanged.connect(on_change)
         return c
 
-    def page_fishing(self, lay):
+    def page_fishing(self, outer):
+        cols = QHBoxLayout()
+        cols.setSpacing(12)
+        mainw = QWidget()
+        lay = QVBoxLayout(mainw)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(12)
+        cols.addWidget(mainw, 1)
+        cols.addWidget(self.build_watch_panel(), 0, Qt.AlignTop)
+        outer.addLayout(cols)
         top, tl = card()
         row = QHBoxLayout()
         left = QVBoxLayout()
+        self.fish_code = label("", "dim")
+        self.fish_code.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.fish_code.setToolTip("Your session code: open the website on your phone and enter it to watch live")
+        left.addWidget(self.fish_code)
         self.fish_state = label("Fishing", "h1")
         self.fish_status = label("Press Start (or F10) with the fishing rod out, facing the sea.", "dim", wrap=True)
         left.addWidget(self.fish_state)
@@ -510,10 +578,12 @@ class Window(QMainWindow):
         tl.addLayout(bars)
         btns = QHBoxLayout()
         b = QPushButton("Start in 3 s  (F10)")
+        self._key_labels.append((b, "Start in 3 s  ({key})", "start"))
         b.setObjectName("primary")
         b.clicked.connect(self.delayed_fish)
         btns.addWidget(b)
         s = QPushButton("Stop  (F12)")
+        self._key_labels.append((s, "Stop  ({key})", "stop"))
         s.setObjectName("danger")
         s.clicked.connect(lambda: self.fisher.stop_fishing("Stopped"))
         btns.addWidget(s)
@@ -557,16 +627,24 @@ class Window(QMainWindow):
         kb.addStretch(1)
         kr.addLayout(kb)
         kl.addLayout(kr)
-        kl.addWidget(label("Fish it has seen (select one to keep it from now on):", "dim"))
-        sr = QHBoxLayout()
-        self.seen_list = QListWidget()
-        self.seen_list.setMaximumHeight(130)
-        self.seen_list.setStyleSheet(self.keep_list.styleSheet())
-        sr.addWidget(self.seen_list, 1)
-        kk = QPushButton("Keep this fish")
-        kk.clicked.connect(self.keep_seen)
-        sr.addWidget(kk, 0, Qt.AlignTop)
-        kl.addLayout(sr)
+        two = QHBoxLayout()
+        for title, attr, btn_text, fn in (("Keeping", "kept_list", "Stop keeping", self.unkeep_seen),
+                                         ("Not keeping (dropped)", "drop_list", "Keep this fish", self.keep_seen)):
+            col = QVBoxLayout()
+            col.addWidget(label(title, "h2"))
+            lw = QListWidget()
+            lw.setMinimumHeight(120)
+            lw.setMaximumHeight(170)
+            lw.setStyleSheet(self.keep_list.styleSheet())
+            setattr(self, attr, lw)
+            col.addWidget(lw)
+            bt = QPushButton(btn_text)
+            bt.clicked.connect(fn)
+            col.addWidget(bt, 0, Qt.AlignLeft)
+            two.addLayout(col, 1)
+        kl.addLayout(two)
+        kl.addWidget(label("Fish the app has caught or seen in your inventory, split by your keep list.", "dim"))
+        self.seen_list = self.drop_list
         lay.addWidget(kd)
 
         hw, hl = card("How it fishes")
@@ -614,6 +692,406 @@ class Window(QMainWindow):
         sg.addWidget(tb, 0, Qt.AlignLeft)
         lay.addWidget(se)
 
+    # ---------------------------------------------------------------- session code / keys
+    def code_text(self):
+        code = self.session.code or self.session.saved_code()
+        return f"Session code  {code}" if code else "Session code  - (starts with fishing)"
+
+    def kn(self, action):
+        return core.key_name(self.cfg, action)
+
+    def update_key_labels(self):
+        for w, text, action in self._key_labels:
+            try:
+                w.setText(text.format(key=self.kn(action)))
+            except RuntimeError:
+                pass
+
+    # ---------------------------------------------------------------- "Looking out for" side panel
+    def build_watch_panel(self):
+        w, l = card("Looking out for")
+        w.setFixedWidth(270)
+        l.addWidget(label("What the app is watching for right now.", "dim", wrap=True))
+        self.watch_rows = {}
+        for key, title in (("panel", "Fishing panel"), ("catch", "“Caught Fish” pop-up"),
+                           ("inventory", "Inventory space"), ("drop", "Fish to drop"), ("boat", "Boat storage"),
+                           ("rod", "Rod durability"), ("mod", "Moderation messages"), ("keys", "Your keys")):
+            lb = QLabel("")
+            lb.setWordWrap(True)
+            lb.setTextFormat(Qt.RichText)
+            l.addWidget(lb)
+            self.watch_rows[key] = (lb, title)
+        l.addWidget(label("Keeping", "h2"))
+        self.watch_keep = label("", "dim", wrap=True)
+        l.addWidget(self.watch_keep)
+        l.addWidget(label("Not keeping", "h2"))
+        self.watch_drop = label("", "dim", wrap=True)
+        l.addWidget(self.watch_drop)
+        return w
+
+    def refresh_watch_panel(self):
+        f, cfg = self.fisher, self.cfg
+        sm = f.summary()
+
+        def row(key, state, text):
+            col = {"on": C["green"], "warn": C["gps"], "bad": C["red"]}.get(state, C["dim"])
+            lb, title = self.watch_rows[key]
+            lb.setText(f"<span style='color:{col}'>●</span> <b>{title}</b><br>"
+                       f"<span style='color:{C['dim']}'>{text}</span>")
+        pn = f.panel
+        if pn.get("visible"):
+            row("panel", "on", f"On screen: tension {pn['tension'] * 100:.0f}%, progress {pn['progress'] * 100:.0f}%")
+        else:
+            row("panel", "on" if f.running else "idle",
+                "Waiting for a bite - reels the moment it shows" if f.state == "WAITING" else
+                "Watching for it while fishing" if f.running else "Starts when you start fishing")
+        row("catch", "on" if f.running else "idle",
+            f"Double-checks each catch ({getattr(f, 'confirmed', 0)} confirmed)")
+        inv = sm.get("inventory")
+        if cfg.get("inv_check", True) or cfg.get("drop_enabled", True):
+            pct = inv[0] / max(1, inv[1]) * 100 if inv else 0
+            row("inventory", "bad" if inv and inv[0] >= inv[1] else "warn" if inv and pct >= cfg.get("inv_warn_pct", 85)
+                else "on", (f"{inv[0]}/{inv[1]} units ({pct:.0f}%)" if inv else "Checked after each catch")
+                + f" - alert at {cfg.get('inv_warn_pct', 85)}%")
+        else:
+            row("inventory", "idle", "Off")
+        if cfg.get("drop_enabled", True):
+            note = getattr(f, "drop_note", None)
+            row("drop", "warn" if note else "on", (note[:90] if note else
+                f"Anything not on your keep list ({sm.get('dropped', 0)} dropped this session)"))
+        else:
+            row("drop", "idle", "Off - every fish is kept")
+        boat = self.boats.current()
+        mode = cfg.get("boat_store", "Off")
+        if mode == "Off" or not boat:
+            row("boat", "idle", "Off" if mode == "Off" else "No boat chosen (Boats page)")
+        else:
+            bs = sm.get("boat")
+            used, cap = (bs[1], bs[2]) if bs else (boat.get("used"), boat.get("capacity"))
+            pct = used / max(1, cap) * 100 if used is not None and cap else 0
+            ready = boat.get("reach") or boat.get("path_there")
+            row("boat", "bad" if not ready or (cap and used is not None and used >= cap) else
+                "warn" if pct >= cfg.get("boat_warn_pct", 85) else "on",
+                f"{boat['name']}: " + (f"{used}/{cap} units ({pct:.0f}%)" if used is not None and cap else "not read yet")
+                + ("" if ready else " - record the walk to its storage") + f" · {mode.lower()}")
+        rod = sm.get("rod")
+        if rod and rod[1] is not None:
+            left = rod[2] - rod[1] if rod[2] else None
+            low = left is not None and left / max(1, rod[2]) * 100 <= cfg.get("rod_warn_pct", 15)
+            row("rod", "warn" if low else "on", f"{rod[0]}: {rod[1]}/{rod[2]} uses")
+        else:
+            row("rod", "on" if f.running else "idle", "Read from the hotbar when fishing starts")
+        if cfg.get("mod_watch", True):
+            al = self.modwatch.alert
+            row("mod", "bad" if al and time.time() - al[0] < 120 else "on",
+                f"Watching chat, pop-ups and notifications ({len(cfg.get('mod_keywords', []))} words)"
+                + (" - pauses and alerts you" if cfg.get("mod_pause", True) else " - alerts you"))
+        else:
+            row("mod", "idle", "Off")
+        row("keys", "on", f"{self.kn('start')} start/pause · {self.kn('stop')} stop · {self.kn('hide')} hide")
+        words = cfg.get("keep_fish", [])
+        self.watch_keep.setText(", ".join(words) if words else "Nothing - every fish is dropped")
+        self.watch_drop.setText("Every other fish" + ("" if cfg.get("drop_enabled", True) else
+                                                     " (dropping is off, so they're kept too)"))
+
+    # ---------------------------------------------------------------- Boats page
+    def page_boats(self, lay):
+        c, cl = card("Your boats")
+        cl.addWidget(label("Each boat has its own storage in its own spot. Add your boats, choose the one you're "
+                           "fishing from, and teach the app the walk from where you fish to its storage (where "
+                           "“View Inventory [F]” shows). It then takes your keepers there by itself.",
+                           "dim", wrap=True))
+        r = QHBoxLayout()
+        self.boat_list = QListWidget()
+        self.boat_list.setMinimumHeight(150)
+        self.boat_list.setStyleSheet(f"QListWidget{{background:{C['well']};border:1px solid {C['line']};"
+                                     f"border-radius:8px;padding:4px}} QListWidget::item{{padding:6px}}")
+        self.boat_list.currentRowChanged.connect(lambda _: self.refresh_boats(0, force=True))
+        r.addWidget(self.boat_list, 1)
+        bb = QVBoxLayout()
+        for text, fn in (("Add boat…", self.boat_add), ("Use this boat", self.boat_use), ("Rename…", self.boat_rename),
+                         ("Delete", self.boat_delete)):
+            x = QPushButton(text)
+            if text == "Use this boat":
+                x.setObjectName("primary")
+            x.clicked.connect(fn)
+            bb.addWidget(x)
+        bb.addStretch(1)
+        r.addLayout(bb)
+        cl.addLayout(r)
+        lay.addWidget(c)
+
+        t, tl = card("Teach: where this boat's storage is")
+        self.boat_title = label("", "h2")
+        tl.addWidget(self.boat_title)
+        self.boat_reach = QCheckBox("The storage is in reach from where I fish (no walking)")
+        self.boat_reach.toggled.connect(lambda v: self.boat_set(reach=bool(v)))
+        tl.addWidget(self.boat_reach)
+        tl.addWidget(label("Record the walk: press Record, click into Roblox, walk from your fishing spot to the "
+                           "storage until “View Inventory [F]” shows, then press the record key "
+                           f"({self.kn('record')}). Don't turn the camera while recording. The walk back is the same "
+                           "steps in reverse, unless you record it too.", "dim", wrap=True))
+        g = QHBoxLayout()
+        rt = QPushButton("Record walk to storage")
+        rt.setObjectName("primary")
+        rt.clicked.connect(lambda: self.boat_record("path_there"))
+        g.addWidget(rt)
+        rb = QPushButton("Record walk back (optional)")
+        rb.clicked.connect(lambda: self.boat_record("path_back"))
+        g.addWidget(rb)
+        cb = QPushButton("Clear walks")
+        cb.clicked.connect(lambda: self.boat_set(path_there=None, path_back=None))
+        g.addWidget(cb)
+        g.addStretch(1)
+        tl.addLayout(g)
+        g2 = QHBoxLayout()
+        tb = QPushButton("Test: take my keepers there now")
+        tb.clicked.connect(self.boat_test)
+        g2.addWidget(tb)
+        rd = QPushButton("Read the open storage")
+        rd.setToolTip("Open the boat storage in Roblox (F) first: reads its name, capacity and how full it is")
+        rd.clicked.connect(self.boat_read)
+        g2.addWidget(rd)
+        g2.addStretch(1)
+        tl.addLayout(g2)
+        self.boat_info = label("", "dim", wrap=True)
+        tl.addWidget(self.boat_info)
+        self.boat_msg = label("", "", wrap=True)
+        tl.addWidget(self.boat_msg)
+        lay.addWidget(t)
+
+        o, ol = card("When to use the boat storage")
+        gg = QGridLayout()
+        gg.addWidget(label("Take fish to the boat"), 0, 0)
+        gg.addWidget(self.combo(["Off", "After each keeper", "When inventory is nearly full"],
+                                self.cfg.get("boat_store", "After each keeper"),
+                                lambda v: self.set_cfg("boat_store", v)), 0, 1)
+        gg.addWidget(label("Which fish"), 1, 0)
+        gg.addWidget(self.combo(["Keepers only", "All fish"], self.cfg.get("boat_store_what", "Keepers only"),
+                                lambda v: self.set_cfg("boat_store_what", v)), 1, 1)
+        self.slider(gg, 2, "Phone alert when the boat storage is (%) full", 50, 100, 5,
+                    lambda: self.cfg.get("boat_warn_pct", 85), lambda v: self.set_cfg("boat_warn_pct", int(v)))
+        gg.setColumnStretch(1, 1)
+        ol.addLayout(gg)
+        ol.addWidget(label("If your inventory fills up, it always tries the boat first before stopping. When the "
+                           "boat is full you get an alert and fish stay in your inventory.", "dim", wrap=True))
+        lay.addWidget(o)
+        self.refresh_boats(0, force=True)
+
+    def sel_boat(self):
+        it = self.boat_list.currentItem()
+        return self.boats.get(it.data(Qt.UserRole)) if it else None
+
+    def refresh_boats(self, now, force=False):
+        import boats as B
+        sig = (json_sig(self.boats.data), self.recorder.active, self.recorder.status)
+        if not force and sig == getattr(self, "_boat_sig", None):
+            return
+        self._boat_sig = sig
+        cur = self.boats.current()
+        keep = self.sel_boat()
+        keep_id = keep["id"] if keep else (cur["id"] if cur else None)
+        self.boat_list.blockSignals(True)
+        self.boat_list.clear()
+        for b in self.boats.boats():
+            walk = ("in reach" if b.get("reach") else f"walk {B.path_seconds(b['path_there'])} s"
+                    if b.get("path_there") else "walk not recorded")
+            space = f"{b['used']}/{b['capacity']} units" if b.get("used") is not None and b.get("capacity") else "space not read"
+            w = QListWidgetItem(("⭐ " if cur and b["id"] == cur["id"] else "    ") + f"{b['name']}"
+                                + (f"  ({b['kind']})" if b.get("kind") else "") + f"\n      {walk} · {space}")
+            w.setData(Qt.UserRole, b["id"])
+            self.boat_list.addItem(w)
+            if b["id"] == keep_id:
+                self.boat_list.setCurrentItem(w)
+        self.boat_list.blockSignals(False)
+        b = self.sel_boat()
+        self.boat_reach.blockSignals(True)
+        self.boat_reach.setChecked(bool(b and b.get("reach")))
+        self.boat_reach.blockSignals(False)
+        if not b:
+            self.boat_title.setText("Add a boat first")
+            self.boat_info.setText("")
+        else:
+            self.boat_title.setText(b["name"] + ("  (in use)" if cur and cur["id"] == b["id"] else ""))
+            last = time.strftime("%b %d %H:%M", time.localtime(b["last_t"])) if b.get("last_t") else "never"
+            self.boat_info.setText(
+                f"Walk there: {B.path_seconds(b['path_there'])} s, {len(b['path_there'])} steps" if b.get("path_there")
+                else "Walk there: not recorded") 
+            self.boat_info.setText(self.boat_info.text() + (
+                f" · walk back: {'recorded' if b.get('path_back') else 'reverse of the walk there'}"
+                f"\nGame name: {b.get('kind') or '?'} · capacity {b.get('capacity') or '?'} units"
+                f" · moves items by {b.get('move') or '? (learns on the first trip)'}"
+                f" · trips {b.get('trips', 0)} · last used {last}"))
+        if self.recorder.active or self.recorder.status:
+            self.boat_msg.setText(self.recorder.status)
+
+    def boat_add(self):
+        name, ok = QInputDialog.getText(self, "Add boat", "Name for this boat (e.g. Motorboat 558):")
+        if ok and name.strip():
+            b = self.boats.add(name)
+            self.refresh_boats(0, force=True)
+            for i in range(self.boat_list.count()):
+                if self.boat_list.item(i).data(Qt.UserRole) == b["id"]:
+                    self.boat_list.setCurrentRow(i)
+
+    def boat_use(self):
+        b = self.sel_boat()
+        if b:
+            self.boats.use(b["id"])
+            self.fisher._boat_full = False
+            self.refresh_boats(0, force=True)
+
+    def boat_rename(self):
+        b = self.sel_boat()
+        if b:
+            name, ok = QInputDialog.getText(self, "Rename boat", "Name:", text=b["name"])
+            if ok and name.strip():
+                self.boats.update(b["id"], name=name.strip()[:40])
+                self.refresh_boats(0, force=True)
+
+    def boat_delete(self):
+        b = self.sel_boat()
+        if b and self.ask("Delete boat", f"Forget {b['name']} and its storage walk?"):
+            self.boats.delete(b["id"])
+            self.refresh_boats(0, force=True)
+
+    def boat_set(self, **fields):
+        b = self.sel_boat()
+        if b:
+            self.boats.update(b["id"], **fields)
+            self.refresh_boats(0, force=True)
+
+    def boat_record(self, which):
+        b = self.sel_boat()
+        if not b:
+            self.boat_msg.setText("Add or select a boat first.")
+            return
+        if self.fisher.running:
+            self.fisher.stop_fishing("Recording a boat walk")
+        bid = b["id"]
+
+        def done(path):
+            if path:
+                self.boats.update(bid, **{which: path, "reach": False})
+                try:                                          # did it end at the storage?
+                    import boats as B
+                    seen = B.prompt_seen(self.fisher.io._ocr_region((0.1, 0.3, 0.9, 0.95), 1.5))
+                    self.recorder.status += (" - 'View Inventory' prompt seen ✓" if seen else
+                                             " - 'View Inventory' prompt NOT seen: end the walk right at the storage")
+                except Exception:
+                    pass
+        self.recorder.start(done)
+        self.boat_msg.setText(self.recorder.status)
+
+    def boat_test(self):
+        b = self.sel_boat()
+        if not b:
+            return
+        self.boats.use(b["id"])
+        self.boat_msg.setText("Click into Roblox - going to the storage in 3 s…")
+
+        def work():
+            time.sleep(3)
+            f = self.fisher
+            self._boat_test_stop = False
+            res = f.store_on_boat(self.cfg, still_ok=lambda: not self._boat_test_stop)
+            moved = res.get("moved") or []
+            self._boat_test_msg = ("✓ " if res.get("ok") else "⚠ ") + (
+                res.get("note") or f"Opened {res.get('kind') or 'the storage'}; moved {len(moved)} fish"
+                + (f"; boat {res['boat'][0]}/{res['boat'][1]} units" if res.get("boat") else "") + ".")
+            self.recorder.status = self._boat_test_msg
+        threading.Thread(target=work, daemon=True).start()
+
+    def boat_read(self):
+        b = self.sel_boat()
+        if not b:
+            self.boat_msg.setText("Add or select a boat first.")
+            return
+        self.boat_msg.setText("Reading in 2 s - click into Roblox with the boat storage open…")
+
+        def work():
+            time.sleep(2)
+            st = self.fisher.io.read_boat_storage()
+            if not st.get("open"):
+                self.recorder.status = "⚠ No boat storage window found. Open it in Roblox (F at the storage) first."
+                return
+            fields = {"kind": st["kind"]}
+            if st.get("boat"):
+                fields.update(used=st["boat"][0], capacity=st["boat"][1])
+            self.boats.update(b["id"], **fields)
+            self.recorder.status = (f"✓ {st['kind']} storage: " + (f"{st['boat'][0]}/{st['boat'][1]} units"
+                                    if st.get("boat") else "space not readable"))
+        threading.Thread(target=work, daemon=True).start()
+
+    # ---------------------------------------------------------------- Settings page
+    def page_settings(self, lay):
+        k, kl = card("Keybinds")
+        kl.addWidget(label("Click a key, then press the new one. App keys work while you're in Roblox. Game keys "
+                           "must match Roblox's controls.", "dim", wrap=True))
+        g = QGridLayout()
+        self.key_buttons = {}
+        for i, (action, text, default, _app) in enumerate(core.KEYBINDS):
+            g.addWidget(label(text), i, 0)
+            kb = KeyButton(self.kn(action), lambda name, a=action: self.set_key(a, name))
+            self.key_buttons[action] = kb
+            g.addWidget(kb, i, 1)
+            g.addWidget(label(f"default {default}", "dim"), i, 2)
+        g.setColumnStretch(0, 1)
+        kl.addLayout(g)
+        rs = QPushButton("Reset keys to defaults")
+        rs.clicked.connect(self.reset_keys)
+        kl.addWidget(rs, 0, Qt.AlignLeft)
+        self.key_msg = label("", "dim", wrap=True)
+        kl.addWidget(self.key_msg)
+        lay.addWidget(k)
+
+        n, nl = card("Phone notifications")
+        nl.addWidget(label("Choose which alerts go to your phone (ntfy app / website). Everything still shows on the "
+                           "website's session page.", "dim", wrap=True))
+        on = self.cfg.get("notify") or {}
+        grid = QGridLayout()
+        for i, (key, text, _titles, default) in enumerate(core.NOTIFY_TYPES):
+            cb = QCheckBox(text)
+            cb.setChecked(bool(on.get(key, default)))
+            cb.toggled.connect(lambda v, kk=key: self.set_notify(kk, v))
+            grid.addWidget(cb, i // 2, i % 2)
+        nl.addLayout(grid)
+        row = QHBoxLayout()
+        pa = self.flag("Send phone alerts at all", "push_alerts")
+        pa.toggled.connect(lambda v: setattr(self.session, "push_enabled", bool(v)))
+        row.addWidget(pa)
+        row.addStretch(1)
+        ta = QPushButton("Send a test alert")
+        ta.clicked.connect(lambda: self.session.event("Test", "Notifications are working.", tags=["bell"]))
+        row.addWidget(ta)
+        nl.addLayout(row)
+        lay.addWidget(n)
+
+    def set_key(self, action, name):
+        keys = dict(self.cfg.get("keys") or {})
+        for a, _t, _d, _ in core.KEYBINDS:
+            if a != action and self.kn(a) == name:
+                self.key_msg.setText(f"⚠ {name} is already used for “{_t}” - pick another key.")
+                return False
+        keys[action] = name
+        self.set_cfg("keys", keys)
+        self.key_msg.setText(f"✓ {name} saved.")
+        self.update_key_labels()
+        return True
+
+    def reset_keys(self):
+        self.set_cfg("keys", {})
+        for a, kb in self.key_buttons.items():
+            kb.name = self.kn(a)
+            kb.setText(kb.name)
+        self.update_key_labels()
+        self.key_msg.setText("Keys reset to defaults.")
+
+    def set_notify(self, key, on):
+        n = dict(self.cfg.get("notify") or {})
+        n[key] = bool(on)
+        self.set_cfg("notify", n)
+
     def reload_keep(self):
         self.keep_list.clear()
         for w in self.cfg.get("keep_fish", []):
@@ -648,9 +1126,46 @@ class Window(QMainWindow):
             self.save_keep([x for x in self.cfg.get("keep_fish", []) if x != it.text()])
 
     def keep_seen(self):
-        it = self.seen_list.currentItem()
+        it = self.drop_list.currentItem()
         if it:
             self.save_keep(self.cfg.get("keep_fish", []) + [it.data(Qt.UserRole)])
+            self._keep_sig = None
+            self.refresh_keep_lists()
+
+    def unkeep_seen(self):
+        """Remove the keep-list words that keep this fish."""
+        it = self.kept_list.currentItem()
+        if not it:
+            return
+        sp = it.data(Qt.UserRole)
+        words = self.cfg.get("keep_fish", [])
+        left = [w for w in words if not self.fish_mem.keep(sp, [w], record=False)]
+        gone = [w for w in words if w not in left]
+        if gone and self.ask("Stop keeping", f"Remove {', '.join(repr(w) for w in gone)} from your keep list? "
+                             "Other fish matching it won't be kept either."):
+            self.save_keep(left)
+            self._keep_sig = None
+            self.refresh_keep_lists()
+
+    def refresh_keep_lists(self):
+        """Keeping / Not keeping: every species caught or seen, split by the keep list."""
+        words = self.cfg.get("keep_fish", [])
+        caught = self.fish_mem.data.get("fish", {})
+        seen = dict(self.fish_mem.seen())
+        names = sorted(set(caught) | set(seen), key=lambda k: -(caught.get(k, {}).get("n", 0) + seen.get(k, {}).get("n", 0)))
+        sig = (tuple(words), tuple((k, caught.get(k, {}).get("n"), seen.get(k, {}).get("n")) for k in names))
+        if sig == getattr(self, "_keep_sig", None):
+            return
+        self._keep_sig = sig
+        for lw in (self.kept_list, self.drop_list):
+            lw.clear()
+        for k in names[:80]:
+            c, v = caught.get(k, {}), seen.get(k, {})
+            bits = [f"caught {c['n']}" if c.get("n") else "", f"best {c['best']}lb" if c.get("best") else "",
+                    f"dropped {v['dropped']}" if v.get("dropped") else ""]
+            w = QListWidgetItem(f"{k}   " + " · ".join(b for b in bits if b))
+            w.setData(Qt.UserRole, k)
+            (self.kept_list if self.fish_mem.keep(k, words, record=False) else self.drop_list).addItem(w)
 
     def delayed_fish(self):
         self.fisher.status = "Starting in 3 s - click into Roblox now"
@@ -661,6 +1176,10 @@ class Window(QMainWindow):
         names = {"IDLE": "Fishing (stopped)", "CASTING": "Casting", "WAITING": "Waiting for a bite",
                  "REELING": "Reeling in", "CAUGHT": "Caught!"}
         self.fish_state.setText(names.get(f.state, f.state))
+        self.fish_code.setText(self.code_text())
+        if now - getattr(self, "_watch_t", 0) > 1:
+            self._watch_t = now
+            self.refresh_watch_panel()
         self.fish_status.setText(f.status)
         self.fish_count.setText(f"{f.caught} 🐟")
         st = f.panel if f.state == "REELING" else {"tension": 0, "progress": 0, "mood": None}
@@ -676,6 +1195,9 @@ class Window(QMainWindow):
         inv = sm.get("inventory")
         self.fish_learn.setText("Learned: " + self.fish_mem.summary(f.rod))
         if now - getattr(self, "_seen_t", 0) > 3 and self.pages.currentIndex() == 0:
+            self._seen_t = now
+            self.refresh_keep_lists()
+        if False:
             self._seen_t = now
             seen = self.fish_mem.seen()[:30]
             sig = tuple((k, v["n"]) for k, v in seen)
@@ -1166,7 +1688,7 @@ class Window(QMainWindow):
     def dropEvent(self, e):
         srcs = [u.toLocalFile() if u.isLocalFile() else u.toString() for u in e.mimeData().urls()]
         self.add_refs(srcs)
-        self.nav.setCurrentRow(2)
+        self.nav.setCurrentRow(self.PAGES.index("Learn"))
 
     def refresh_learn(self, now):
         if now - getattr(self, "_fm_t", 0) > 2:
@@ -1254,6 +1776,9 @@ class Window(QMainWindow):
         """A new version was found: notification + a 'what's new' announcement (not while driving)."""
         ver = info["version"]
         core.notify("CH Fishing update", f"{ver} is available. Open CH Fishing to install it.")
+        if self.session.code and core.notify_allowed(self.cfg, "Update available"):
+            self.session.event("Update available", f"CH Fishing {ver} is available. Open the app to install it.",
+                               tags=["arrow_up"], priority=3)
 
         def work():
             notes = []
@@ -1404,13 +1929,15 @@ class Window(QMainWindow):
 
     SYNC_SETTINGS = ("keep_fish", "drop_enabled", "reel_with", "reel_style", "cast_hold", "fish_pause",
                      "fish_recast_s", "inv_check", "inv_warn_pct", "rod_warn_pct", "learn_cast", "mod_watch",
-                     "mod_keywords", "mod_pause", "mini_on_roblox")
+                     "mod_keywords", "mod_pause", "mini_on_roblox", "keys", "notify", "boat_store",
+                     "boat_store_what", "boat_warn_pct")
 
     def full_snapshot(self):
         """Everything stored: fishing memory (reeling, casting, timings, catches, rods), learned driving style,
         and your fishing settings."""
         snap = self.fish_mem.snapshot()
         snap["settings"] = {k: self.cfg.get(k) for k in self.SYNC_SETTINGS}
+        snap["boats"] = self.boats.snapshot()
         try:
             snap["learned"] = self.driver.learner.data
         except Exception:
@@ -1427,6 +1954,8 @@ class Window(QMainWindow):
                 if k in st and st[k] is not None:
                     self.cfg[k] = st[k]
             self.save_config()
+        if isinstance(snap.get("boats"), dict):
+            self.boats.adopt(snap["boats"])
         if isinstance(snap.get("learned"), dict):
             try:
                 self.driver.learner.data = snap["learned"]
@@ -1816,8 +2345,10 @@ class Window(QMainWindow):
             self._last_prev = im
             pm = pil_to_pixmap(im).scaled(300, 300, Qt.KeepAspectRatio, Qt.FastTransformation)
             self.preview.setPixmap(pm)
-        if page == 2:
+        if page == self.PAGES.index("Learn"):
             self.refresh_learn(now)
+        if page == self.PAGES.index("Boats"):
+            self.refresh_boats(now)
         if False and now - getattr(self, "_learn_t", 0) > 2:
             self._learn_t = now
             self.learn_lbl.setText("Learned: " + d.learner.summary(self.cfg["last_profile"]))
@@ -2020,6 +2551,29 @@ def main(core_module):
         out = os.environ.get("CH_SMOKE_OUT", "ui-preview")
 
         def shoot():
+            try:
+                shoot_inner()
+            except Exception:                               # fail the build check at once, with the reason
+                import traceback
+                traceback.print_exc()
+                os._exit(1)
+
+        def shoot_inner():
+            b = win.boats.add("Motorboat 558")
+            win.boats.update(b["id"], path_there=[[["W"], 1.2], [["W", "A"], 0.4]], kind="Motorboat", used=85,
+                             capacity=250, move="click")
+            win.cfg["boat_store"] = "After each keeper"
+            assert win.set_key("hide", "H") and win.kn("hide") == "H", "rebinding a key"
+            assert win.set_key("start", "H") is False, "a key used twice must be refused"
+            assert core.key_code(win.cfg, "hide") == core.KEYCODES["H"]
+            win.reset_keys()
+            assert win.kn("hide") == "F9"
+            assert core.notify_allowed(win.cfg, "Fish caught") and not core.notify_allowed(win.cfg, "Fish on!")
+            win.set_notify("caught", False)
+            assert not core.notify_allowed(win.cfg, "Fish caught")
+            win.set_notify("caught", True)
+            win.fish_mem.caught("Large Rare Great White Shark (140.8lb)")
+            win.fish_mem.caught("Medium Common Atlantic Menhaden (0.7lb)")
             win.mark_in_sync()
             assert not win.unsent(), "just marked in sync"
             win.fish_mem.caught("Large Common Test Fish (1.2lb)")
@@ -2028,8 +2582,12 @@ def main(core_module):
             win.db_status_text(time.time())
             for i in range(win.pages.count()):
                 win.nav.setCurrentRow(i)
+                win._fm_t = win._seen_t = win._watch_t = 0
+                win.refresh()
                 app.processEvents()
                 win.grab().save(f"{out}-{i}.png")
+            assert win.kept_list.count() >= 1 and win.drop_list.count() >= 1, "keeping / not keeping lists"
+            assert "Session code" in win.fish_code.text()
             win.set_compact(True)
             win.refresh()
             app.processEvents()

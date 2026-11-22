@@ -6,7 +6,7 @@
 # Secrets (Settings -> Secrets and variables -> Actions):
 #   UPDATE_KEY  = UPDATE_KEY in your server's .env (lets the built app download updates)
 #   DEPLOY_KEY  = DEPLOY_KEY in your server's .env (lets this workflow publish releases to the site; optional)
-# Variable (optional): SITE_URL, default https://trucking.certifiedhomies.org
+# Variable (optional): SITE_URL, default https://fishing.certifiedhomies.org
 name: Build Mac app
 
 on:
@@ -133,7 +133,7 @@ jobs:
         continue-on-error: true
         env:
           DEPLOY_KEY: ${{ secrets.DEPLOY_KEY || vars.DEPLOY_KEY }}
-          SITE_URL: ${{ vars.SITE_URL || 'https://trucking.certifiedhomies.org' }}
+          SITE_URL: ${{ vars.SITE_URL || 'https://fishing.certifiedhomies.org' }}
           TAG: ${{ steps.rel.outputs.version }}
         run: |
           if [ -z "$DEPLOY_KEY" ]; then echo "::warning::DEPLOY_KEY secret not set: upload dist/CH_Fishing_mac.zip in the admin page instead"; exit 0; fi

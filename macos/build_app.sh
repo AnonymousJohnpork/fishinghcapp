@@ -23,7 +23,7 @@ cp app/*.py app/requirements.txt app/requirements-ui.txt "$APP/Resources/"
 if [ -f app/update_key.pub ]; then cp app/update_key.pub "$APP/Resources/"; fi
 # website address + update key the app uses. Automatic builds write it from the UPDATE_KEY secret.
 if [ -n "${UPDATE_KEY:-}" ]; then
-  python3 -c 'import json,os,sys; json.dump({"update_url": os.environ.get("UPDATE_URL","https://trucking.certifiedhomies.org/downloads.json"), "update_key": os.environ["UPDATE_KEY"]}, open(sys.argv[1],"w"), indent=2)' "$APP/Resources/site.json"
+  python3 -c 'import json,os,sys; json.dump({"update_url": os.environ.get("UPDATE_URL","https://fishing.certifiedhomies.org/downloads.json"), "update_key": os.environ["UPDATE_KEY"]}, open(sys.argv[1],"w"), indent=2)' "$APP/Resources/site.json"
 elif [ -f macos/site.json ]; then
   cp macos/site.json "$APP/Resources/site.json"
 else

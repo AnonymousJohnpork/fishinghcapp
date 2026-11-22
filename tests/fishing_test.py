@@ -154,6 +154,62 @@ checks += [("finds the fish in the hotbar", [t for t, _ in found] == ["3.3lb"]),
             "Large Uncommon Weakfish"),
            ("drops a non-keeper read from the pop-up", mem.keep("Large Uncommon Weakfish", ["shark"], record=False)
             is False)]
+# boat storage (lines like the 2026-11-22 clip: YOUR INVENTORY | MOTORBOAT INVENTORY)
+import boats  # noqa: E402
+STORE = [("YOUR INVENTORY", (210, 165, 270, 173)), ("MOTORBOAT INVENTORY", (461, 165, 546, 173)),
+         ("635/1000", (270, 184, 312, 193)), ("366.5lb", (330, 184, 368, 193)), ("3.5", (492, 184, 508, 193)),
+         ("140.8lb", (530, 184, 566, 193)), ("4.51b", (598, 184, 625, 193)), ("9 units used", (206, 430, 248, 439)),
+         ("/ 100 units", (206, 441, 240, 449)), ("0 selected", (405, 437, 441, 445)),
+         ("85 units used", (457, 430, 504, 439)), ("/ 250 units", (457, 441, 492, 449)), ("Search", (472, 148, 496, 156))]
+ps = boats.parse_storage(STORE, fishing.find_fish_items)
+path = [[["W"], 1.2], [["W", "A"], 0.4], [["Space"], 0.2]]
+
+
+class FakeKeys:
+    def __init__(self):
+        self.log = []
+
+    def set(self, c, d):
+        self.log.append((c, d))
+
+
+fk = FakeKeys()
+boats.walk([[["W"], 0.01], [["W", "A"], 0.01]], fk, {"W": 13, "A": 0})
+
+
+class IO3(IO2):
+    def store_on_boat(self, decide, still_ok=lambda: True):
+        self.store_calls = getattr(self, "store_calls", 0) + 1
+        self.decided = {n: decide(n) for n in ("Great White Shark", "Atlantic Menhaden")}
+        return {"ok": True, "moved": [n for n, v in self.decided.items() if v], "failed": [], "yours": (9, 100),
+                "boat": (240, 250), "kind": "Motorboat", "boat_name": "Motorboat 558", "note": None}
+
+    def read_catch(self):
+        return "Large Rare Great White Shark (140.8lb)"
+
+
+io3 = IO3()
+f3 = fishing.Fisher(App(), io3, mem)
+App.cfg = dict(App.cfg, boat_store="After each keeper", boat_store_what="Keepers only")
+f3.app.cfg = App.cfg
+f3.start_fishing()
+f3.state, f3.cast_t = "WAITING", 0
+for i in range(len(FIGHT) + 30):
+    io3.i = i
+    f3.tick(i / 10)
+checks += [("boat storage window read (Motorboat, 9/100 and 85/250)", ps["open"] and ps["kind"] == "Motorboat"
+            and ps["yours"] == (9, 100) and ps["boat"] == (85, 250)),
+           ("fish split between you and the boat", [t for t, _ in ps["your_fish"]] == ["366.5lb"]
+            and sorted(t for t, _ in ps["boat_fish"]) == ["140.8lb", "4.51b"]),
+           ("no boat window = not open", not boats.parse_storage(SCREEN, fishing.find_fish_items)["open"]),
+           ("'View Inventory [F]' prompt seen", boats.prompt_seen([("View Inventory F", (190, 196, 236, 204))]) is not None),
+           ("walk back = reversed steps, opposite directions", boats.reverse_path(path) ==
+            [[["Space"], 0.2], [["S", "D"], 0.4], [["S"], 1.2]]),
+           ("walking presses and releases every key", fk.log[0] == (13, True) and (0, False) in fk.log
+            and (13, False) in fk.log),
+           ("keeper caught -> taken to the boat (keepers only)", getattr(io3, "store_calls", 0) == 1
+            and io3.decided == {"Great White Shark": True, "Atlantic Menhaden": False}),
+           ("boat nearly full noticed", getattr(f3, "boat_space", None) == ("Motorboat 558", 240, 250))]
 try:                                       # real text recognition on the screenshot (only on a Mac)
     sys.path.insert(0, os.path.join(os.path.dirname(FIX), "..", "app"))
     import hud  # noqa: E402

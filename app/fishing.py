@@ -364,6 +364,7 @@ class Fisher(threading.Thread):
     # ---------------------------------------------------------------- control
     def start_fishing(self):
         self.running, self.state, self.started = True, "CASTING", self.started or time.time()
+        self._boat_full = False                     # check the boat again (you may have emptied it)
         self._run_t = time.time()
         self.status = "Fishing"
         self.io.ensure_session()                    # phone alerts need a session: start one if needed
@@ -580,10 +581,11 @@ class Fisher(threading.Thread):
         keep_words = cfg.get("keep_fish", [])
         # every 10th catch: check every fish (cleans up anything missed); otherwise just the new one
         full = getattr(self, "caught", 0) % 10 == 0
-        if drop and self.last_fish and self.memory.keep(self.last_fish, keep_words):
+        kept_new = bool(self.memory and self.last_fish and self.memory.keep(self.last_fish, keep_words, record=False))
+        if kept_new:
             sp = self.memory.species_of(self.last_fish)
             self.io.event("Keeper caught!", f"{sp} is on your keep list - kept it.", priority=4)
-            drop = full                                 # the new fish is a keeper: only the 10th-catch clean-up
+            drop = drop and full                        # the new fish is a keeper: only the 10th-catch clean-up
         self.status = "Sorting the inventory" if drop else "Checking inventory space"
         if hasattr(self.io, "manage_inventory"):
             m = re.search(r"\(\s*([\d.,]+)\s*lb", self.last_fish or "", re.I)
@@ -609,6 +611,17 @@ class Fisher(threading.Thread):
         self.inventory = (used, total)
         pct = used / max(1, total) * 100
         warn = cfg.get("inv_warn_pct", 85)
+        mode = cfg.get("boat_store", "Off")
+        if hasattr(self.io, "store_on_boat") and mode != "Off" and not getattr(self, "_boat_full", False) and (
+                (mode == "After each keeper" and kept_new) or used >= total or
+                (mode.startswith("When inventory") and pct >= warn)):
+            res = self.store_on_boat(cfg)
+            if res and res.get("yours") and res["yours"][1]:
+                used, total = res["yours"]
+                self.inventory = (used, total)
+                pct = used / max(1, total) * 100
+            if not self.running:
+                return
         if used >= total:
             self.io.event("Inventory full", f"Inventory is full ({used}/{total} units). Fishing stopped - "
                           "sell or store your fish.", priority=5)
@@ -618,9 +631,52 @@ class Fisher(threading.Thread):
             self.io.event("Inventory nearly full", f"Inventory {used}/{total} units ({pct:.0f}%). Make room soon.",
                           priority=4)
 
+    def store_on_boat(self, cfg, still_ok=None):
+        """Walk to the chosen boat's storage and move the fish there (keepers only, or all fish)."""
+        keep_words = cfg.get("keep_fish", [])
+        everything = cfg.get("boat_store_what", "Keepers only") == "All fish"
+        self.status = "Taking fish to the boat storage"
+
+        def decide(name):
+            if everything:
+                return True
+            return bool(self.memory and name and self.memory.keep(name, keep_words, record=False))
+        try:
+            res = self.io.store_on_boat(decide, still_ok=still_ok or (lambda: self.running))
+        except Exception as e:  # noqa: BLE001
+            res = {"note": f"error: {e}"}
+        boat = res.get("boat")
+        name = res.get("boat_name") or "boat"
+        if boat and boat[1]:
+            self.boat_space = (name, boat[0], boat[1])
+        moved = res.get("moved") or []
+        if moved:
+            self.stored = getattr(self, "stored", 0) + len(moved)
+            names = ", ".join(self.memory.species_of(n) or n for n in moved) if self.memory else ", ".join(moved)
+            self.io.event("Stored on boat", f"Moved {names} to the {name} storage"
+                          + (f" ({boat[0]}/{boat[1]} units)." if boat and boat[1] else "."), quiet=True)
+        if res.get("failed"):
+            self.io.event("Boat storage problem", f"Couldn't move {len(res['failed'])} fish into the {name} storage. "
+                          "Details: inventory.log in the app's folder.")
+        if res.get("note"):
+            self.boat_note = res["note"]
+            self.io.event("Boat storage problem", res["note"])
+        if boat and boat[1]:
+            bp = boat[0] / max(1, boat[1]) * 100
+            if boat[0] >= boat[1]:
+                self._boat_full = True
+                self.io.event("Boat storage full", f"The {name} storage is full ({boat[0]}/{boat[1]} units). "
+                              "Fish stay in your inventory now.", priority=5)
+            elif bp >= cfg.get("boat_warn_pct", 85) and getattr(self, "_boat_warned", None) != boat[0]:
+                self._boat_warned = boat[0]
+                self.io.event("Boat storage nearly full", f"The {name} storage is {boat[0]}/{boat[1]} units "
+                              f"({bp:.0f}%).", priority=4)
+        return res
+
     def summary(self):
         mins = max(1e-6, (time.time() - self.started) / 60) if self.started else 0
         rate = self.caught / (mins / 60) if mins else 0
         return {"caught": self.caught, "escaped": self.escaped, "per_hour": rate, "last": self.last_fish,
                 "dropped": getattr(self, "dropped", 0), "rod": getattr(self, "rod_state", None),
-                "inventory": getattr(self, "inventory", None)}
+                "inventory": getattr(self, "inventory", None), "boat": getattr(self, "boat_space", None),
+                "stored": getattr(self, "stored", 0)}
