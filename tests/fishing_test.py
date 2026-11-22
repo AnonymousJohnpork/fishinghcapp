@@ -522,6 +522,96 @@ checks += [("stats: sharks counted, about every 10 catches / 10 min",
             _st["Shark"]["count"] == 3 and abs(_st["Shark"]["every_n"] - 10) < 0.01 and abs(_st["Shark"]["every_min"] - 10) < 0.01),
            ("stats: rare-or-better tracked, orca none yet", _st["Rare or better"]["count"] == 3 and _st["Orca"]["count"] == 0),
            ("stats: alert note for a special catch", "shark in 10 catches" in (_ms.gap_note("Huge Rare Great White Shark (140.8lb)") or ""))]
+# predictions: chance per catch from a known rate, recency, and "never caught" handled honestly
+import random as _rnd  # noqa: E402
+_rnd.seed(7)
+_mp = _fm.FishMemory(os.path.join(_tf.mkdtemp(), "fish_memory.json"))
+for _k in range(600):
+    _mp.add_result(True)
+    _mp.add_time(45)
+    _mp.caught("Huge Rare Great White Shark (140lb)" if _rnd.random() < 0.05 else "Medium Common Atlantic Menhaden (1lb)")
+_g = {g["group"]: g for g in _mp.rare_stats(["shark", "orca"])["groups"]}
+_mr = _fm.FishMemory(os.path.join(_tf.mkdtemp(), "fish_memory.json"))
+for _k in range(700):                                 # 2% for a long time, then 12% lately
+    _mr.add_result(True)
+    _mr.add_time(45)
+    _mr.caught("Huge Rare Great White Shark (140lb)" if _rnd.random() < (0.02 if _k < 500 else 0.12)
+               else "Medium Common Atlantic Menhaden (1lb)")
+_gr = {g["group"]: g for g in _mr.rare_stats(["shark"])["groups"]}
+print("predict: shark p=%.3f (true 0.05) 50%% by %s catches / %s min; recent-change p=%.3f (overall %.3f, lately 0.12)" % (
+    _g["Shark"]["p"], _g["Shark"]["n50"], _g["Shark"]["min50"], _gr["Shark"]["p"], _gr["Shark"]["share"]))
+checks += [("predict: chance per catch close to the real rate (5%)", 0.03 <= _g["Shark"]["p"] <= 0.075
+            and _g["Shark"]["n50"] and _g["Shark"]["min50"] and _g["Shark"]["confidence"] == "high"),
+           ("predict: follows a recent change (2% -> 12% lately)", _gr["Shark"]["p"] > _gr["Shark"]["share"] + 0.02),
+           ("predict: never caught -> 'rarer than 1 in N', no made-up time", _g["Orca"]["p"] is None
+            and _g["Orca"]["rarer_than"] >= 100 and _g["Orca"]["n50"] is None),
+           ("predict: sent to the website with the all-time stats", any(r.get("group") == "Shark" and r.get("p")
+                                                                          for r in _mp.export(["shark"])["rare"]))]
+# OVERBOARD WATCH: on a boat (real screenshots, day + night) vs in the water (the area around the character covered
+# with the real sea from the sides of the same screen), any boat
+import water as _wt  # noqa: E402
+
+
+def _fake_in_water(img):
+    z = img.copy()
+    H, W = z.shape[:2]
+    sea = z[int(H * 0.44):int(H * 0.60), int(W * 0.06):int(W * 0.22)]
+    for x0, y0, x1, y1 in _wt.FEET:
+        ys, xs = int(H * y0), int(W * x0)
+        h, w = int(H * y1) - ys, int(W * x1) - xs
+        z[ys:ys + h, xs:xs + w] = np.resize(sea, (h, w, 3)) if sea.size else 0
+    return z
+
+
+_ww = _wt.WaterWatch()
+_boats = {n: np.array(Image.open(os.path.join(FIX, n + ".png")).convert("RGB"))
+          for n in ("water_day_boat_a", "water_day_boat_b", "water_night_boat")}
+_on = {n: _ww.looks_like_water(_wt.features(z)) for n, z in _boats.items()}
+_in = {n: _ww.looks_like_water(_wt.features(_fake_in_water(z))) for n, z in _boats.items()}
+print("overboard watch: on boat ->", _on, "| in water ->", _in)
+checks += [("overboard: standing on a boat is NOT water (day x2, night)", not any(_on.values())),
+           ("overboard: area around you looking like the sea IS water (day x2, night)", all(_in.values()))]
+_w2 = _wt.WaterWatch()
+_dry, _wet = _wt.features(_boats["water_day_boat_a"]), _wt.features(_fake_in_water(_boats["water_day_boat_a"]))
+_seq = [_w2.update(x) for x in (_dry, _wet, _dry, _wet, _wet, _wet, _wet, _dry, _dry, _dry)]
+checks.append(("overboard: needs 3 readings in a row (one odd frame doesn't count); back on the boat too",
+               _seq.count("fell_in") == 1 and _seq.index("fell_in") == 5 and _seq[-1] == "back_on_boat"))
+
+
+class WaterIO(IO2):                                   # fishing, then you fall in
+    wet = False
+
+    def __init__(self):
+        super().__init__()
+        self.events = []
+
+    def event(self, title, msg, **k):
+        self.events.append(title)
+
+    def water_reading(self, save_debug=False):
+        return _wt.features(_fake_in_water(_boats["water_day_boat_a"]) if self.wet else _boats["water_day_boat_a"])
+
+
+_wio = WaterIO()
+_wf = fishing.Fisher(App(), _wio, _fm.FishMemory(os.path.join(_tf.mkdtemp(), "fish_memory.json")))
+_wf.start_fishing()
+_tw = 5000.0
+for _k in range(8):
+    _tw += 1.1
+    _wf.tick(_tw)
+_wio.wet = True
+for _k in range(6):
+    _tw += 1.1
+    _wf.tick(_tw)
+_stopped = not _wf.running
+_wio.wet = False
+for _k in range(5):
+    _tw += 1.1
+    _wf.tick(_tw)
+checks.append(("overboard: falling in stops fishing and alerts you; back on the boat is noticed",
+               _stopped and "Overboard!" in _wio.events and "Back on the boat" in _wio.events
+               and not _wf.water.in_water))
+
 # learning from YOUR manual fishing: you let go ~62%, press ~44%, landed
 _mm = _fm.FishMemory(os.path.join(_tf.mkdtemp(), "fish_memory.json"))
 _tr, _tt, _dn = [], 0.1, True
@@ -769,6 +859,34 @@ if core is not None:                       # the boat storage trip with a script
                 and not B.other_prompt([("View Inventory F", (0, 0, 1, 1))])),
                ("boat: turns back to face the sea after the walk back",
                 B.face_tap(B.reverse_path([[["W"], 1.0], [["A"], 0.3]])) == [[["W"], 0.06]])]
+
+# ---- nearby players (text as read from the real screenshots)
+import players as PL  # noqa: E402
+_me = PL.own_name("Nov 22, 2026 4:16 PM UTC - real_Saqua23 (148908527)")
+_roster = PL.roster_from_lines([(n, (0, 0, 1, 1)) for n in ["KaroWalker", "Kejserjam", "ltls_Meh", "mehtabwali1", "nordelag",
+                                "rehani_1", "SpeedyJusticeForAll", "Xdub98", "altyzv", "E_3neALT", "real_Saqua23"]], _me)
+_ui = [(t, (0, 0, 1, 1)) for t in ["It's about to run. Get ready!", "PROGRESS", "TENSION", "Master Fishing Rod",
+                                   "942/1000", "0.5lb", "Harrison County - Version 34229", "Send Location", "Inventory"]]
+_tag = [("Kejserjarn", (0, 0, 1, 1))]                       # OCR misread of a name tag (m -> rn)
+_stranger = [("Chicken_wings1213", (0, 0, 1, 1))]           # not in the visible part of the list
+_nb = PL.Nearby(cooldown=300, gone_after=20)
+_a1 = _nb.update(PL.names_from_lines(_tag, _roster, _me), now=0)[0]
+_a2 = _nb.update(PL.names_from_lines(_tag, _roster, _me), now=3)[0]
+_a3 = _nb.update(set(), now=6)[0]
+_a4 = _nb.update(PL.names_from_lines(_tag, _roster, _me), now=9)[0]
+_gone = _nb.update(set(), now=40)[1]
+print("players: me", _me, "| roster", len(_roster), "| alerts", _a1, _a2, _a3, _a4, "| left", _gone)
+checks += [("players: reads your own name from the top line and leaves it out", _me == "real_Saqua23"
+            and "real_Saqua23" not in _roster and not PL.names_from_lines([("real_Saqua23", (0, 0, 1, 1))], _roster, _me)),
+           ("players: game UI text is never a player", not PL.names_from_lines(_ui, _roster, _me)
+            and not PL.names_from_lines(_ui, [], _me)),
+           ("players: misread name tag snaps to the player list", PL.names_from_lines(_tag, _roster, _me) == {"Kejserjam"}),
+           ("players: name not on the visible list still counts", PL.names_from_lines(_stranger, _roster, _me) == {"Chicken_wings1213"}),
+           ("players: alert only after 2 sightings, once, then cooldown", _a1 == [] and _a2 == ["Kejserjam"]
+            and _a3 == [] and _a4 == []),
+           ("players: marked gone after a while unseen", _gone == ["Kejserjam"]),
+           ("players: plain short words are not names", not PL.looks_like_name("each") and not PL.looks_like_name("dang")
+            and PL.looks_like_name("Xdub98") and PL.looks_like_name("rehani_1"))]
 
 try:                                       # real text recognition on the screenshot (only on a Mac)
     sys.path.insert(0, os.path.join(os.path.dirname(FIX), "..", "app"))

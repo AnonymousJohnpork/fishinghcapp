@@ -4,7 +4,7 @@
 (() => {
 "use strict";
 const $ = id => document.getElementById(id);
-const WEB_VERSION = "Web.1.3.01";
+const WEB_VERSION = "Web.1.3.02";
 const STAGE = "Alpha";                    // release stage shown next to versions (versions themselves stay plain)
 const RELAY = String((window.HC_CONFIG || {}).relay || "https://ntfy.sh").replace(/\/+$/, "");
 const ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -217,6 +217,42 @@ async function tryLocal() {
 }
 
 // ---------------------------------------------------------------- all-time stats (saved for your code, encrypted)
+// Rare fish & big catches: how often, and when the next one is likely (worked out in the app, sent encrypted)
+function renderRare(life) {
+  const rows = Array.isArray(life.rare) ? life.rare.slice(0, 12) : [];
+  const meta = life.rare_meta && typeof life.rare_meta === "object" ? life.rare_meta : {};
+  $("noRare").classList.toggle("hide", rows.length > 0 && num(meta.logged) > 0);
+  const ago = t => {
+    if (!t) return "–";
+    const m = (Date.now() / 1000 - num(t)) / 60;
+    return m < 1 ? "just now" : m < 90 ? `${Math.round(m)} min ago` : m < 2880 ? `${(m / 60).toFixed(1)} h ago`
+      : new Date(num(t) * 1000).toLocaleDateString([], {month: "short", day: "numeric"});
+  };
+  const when = (n, mins) => n == null ? "–" : `${num(n)} catches` + (mins == null ? "" : ` · ${Math.round(num(mins))} min`);
+  const clock = t => t ? new Date(num(t) * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}) : "";
+  $("rareCards").innerHTML = rows.map(g => {
+    const p = g.p == null ? null : num(g.p);
+    const chance = p == null ? (g.rarer_than ? `&lt; 1 in ${num(g.rarer_than)} <small>none yet</small>` : "–")
+      : `${(p * 100).toFixed(1)}% <small>per catch${g.confidence === "low" ? " (rough)" : ""}</small>`;
+    const hours = Array.isArray(g.best_hours) && g.best_hours.length
+      ? g.best_hours.map(h => String(num(h)).padStart(2, "0") + ":00").join(", ") : "";
+    const eta = g.eta_t && num(g.eta_t) * 1000 > Date.now() ? ` (~${clock(g.eta_t)})` : "";
+    return `<div class="rare${p != null && p >= 0.1 ? " hot" : ""}">
+      <div class="top"><span class="name">${esc(String(g.group || "").slice(0, 30))}</span>
+        <span class="cnt">${num(g.count)} caught</span></div>
+      <div class="chance">${chance}</div>
+      ${p == null ? "" : `<div class="line">Likely by <b>${when(g.n50, g.min50)}</b>${esc(eta)}</div>
+      <div class="line">Almost sure by <b>${when(g.n90, g.min90)}</b></div>`}
+      <div class="line">Last one <b>${ago(g.last_t)}</b>${g.since_n == null ? "" : ` · ${num(g.since_n)} catches ago`}</div>
+      ${hours ? `<div class="line">Best hours <b>${esc(hours)}</b></div>` : ""}
+    </div>`;
+  }).join("");
+  $("rareWhen").textContent = meta.generated ? "worked out " + ago(meta.generated) : "";
+  $("rareNote").textContent = rows.length ? "Likely by = 50% chance by then, almost sure by = 90%"
+    + (meta.pace ? `, in minutes at your recent pace (${num(meta.pace).toFixed(1)} fish a minute)` : "")
+    + ". Every catch is a fresh roll - a long wait doesn't make one due." : "";
+}
+
 async function loadLife() {
   if (!code || !hasCrypto) return;
   try {
@@ -238,6 +274,7 @@ async function loadLife() {
       .sort((a, b) => b.c - a.c).slice(0, 40);
     $("noLife").classList.toggle("hide", sp.length > 0 || num(L.caught) > 0);
     $("speciesRows").innerHTML = sp.map(x => `<tr><td>${esc(x.n)}</td><td class="r">${x.c}</td><td class="r">${x.b == null ? "–" : esc(x.b + " lb")}</td></tr>`).join("");
+    renderRare(life);
   } catch (x) { /* no stats yet, or not readable */ }
 }
 setInterval(() => { if (code) loadLife(); }, 120000);

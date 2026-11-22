@@ -401,8 +401,62 @@ class FishMemory:
                     hours[h] = hours.get(h, 0) + 1
                 rated = [(c / by_hour_all[h], h) for h, c in hours.items() if by_hour_all.get(h, 0) >= 5]
                 g["best_hours"] = [h for _, h in sorted(rated, reverse=True)[:3]]
+            g.update(self._predict(log, match, now))
             out.append(g)
-        return {"total": total_n, "logged": len(log), "fishing_min": total_ft / 60, "groups": out}
+        return {"total": total_n, "logged": len(log), "fishing_min": total_ft / 60, "groups": out,
+                "pace": self._pace(log), "generated": round(now)}
+
+    @staticmethod
+    def _pace(log):
+        """Catches per minute of fishing lately (last ~40 catches)."""
+        last = log[-40:]
+        if len(last) < 5:
+            return None
+        dn, dft = last[-1]["n"] - last[0]["n"], last[-1]["ft"] - last[0]["ft"]
+        return dn / (dft / 60) if dn > 0 and dft > 60 else None
+
+    def _predict(self, log, match, now):
+        """
+        When the next one is likely. Each catch is close to a dice roll - "it's been a while, one is due" isn't
+        real - so the useful number is the CHANCE PER CATCH, estimated carefully:
+          - recent catches count more (half-life 150 catches): your current spot, rod and time of day
+          - the hour of the day you're fishing now, if you catch them more at some hours
+          - a sensible starting guess that sharpens with data (1 in 3 isn't read as 33% after 3 catches)
+        From that: the chance this next catch is one, how many catches (and minutes, at your recent pace)
+        until it's 50% / 90% likely, and how sure the estimate is.
+        """
+        import math
+        n = len(log)
+        if not n:
+            return {"p": None, "n50": None, "n90": None, "min50": None, "min90": None, "eta_t": None,
+                    "confidence": "none"}
+        hits = sum(1 for e in log if match(e))
+        if hits == 0:                                        # never caught: only an upper limit is honest
+            return {"p": None, "n50": None, "n90": None, "min50": None, "min90": None, "eta_t": None,
+                    "confidence": "none", "rarer_than": max(1, n // 3)}   # (95%: fewer than 3 in n)
+        base = (hits + 0.5) / (n + 10)                       # smoothed overall share
+        num = den = 0.0
+        for i, e in enumerate(reversed(log)):                # recency-weighted share
+            w = 0.5 ** (i / 150)
+            num += w * (1 if match(e) else 0)
+            den += w
+        k = 8.0                                              # how much the starting guess counts
+        p = (num + k * base) / (den + k)
+        h_now = time.localtime(now).tm_hour                  # this hour of the day
+        in_h = [e for e in log if time.localtime(e["t"]).tm_hour == h_now]
+        if len(in_h) >= 10:                                  # better / worse hour than usual: scale it
+            ph = (sum(1 for e in in_h if match(e)) + 20 * base) / (len(in_h) + 20)
+            p *= max(0.5, min(2.0, ph / base))
+        p = max(1e-4, min(0.95, p))
+        n50 = max(1, math.ceil(math.log(0.5) / math.log(1 - p)))
+        n90 = max(1, math.ceil(math.log(0.1) / math.log(1 - p)))
+        pace = self._pace(log)
+        min50 = n50 / pace if pace else None
+        min90 = n90 / pace if pace else None
+        conf = "low" if hits < 3 or n < 40 else "medium" if hits < 10 or n < 200 else "high"
+        return {"p": round(p, 4), "n50": n50, "n90": n90, "min50": None if min50 is None else round(min50, 1),
+                "min90": None if min90 is None else round(min90, 1),
+                "eta_t": None if min50 is None else round(now + min50 * 60), "confidence": conf}
 
     # ---------------------------------------------------------------- keep / drop
     @staticmethod
@@ -591,14 +645,18 @@ class FishMemory:
                                               "escaped": escaped}])[-60:]
         self.save()
 
-    def export(self):
+    def export(self, keep_words=()):
         """What the website keeps for your code (encrypted with the code before it leaves this Mac)."""
+        rs = self.rare_stats(keep_words)
         with self.lock:
             return {"v": 1, "updated": round(time.time()), "life": dict(self.data.get("life", {})),
                     "species": dict(self.data["fish"]),
                     "rare": [{k: g[k] for k in ("group", "count", "share", "every_n", "every_min", "last_t",
-                                                 "since_n", "since_min", "due", "best_hours")}
-                             for g in self.rare_stats()["groups"]],
+                                                 "since_n", "since_min", "best_hours", "species", "p", "n50", "n90",
+                                                 "min50", "min90", "eta_t", "confidence", "rarer_than")
+                              if k in g}
+                             for g in rs["groups"]],
+                    "rare_meta": {"pace": rs["pace"], "generated": rs["generated"], "logged": rs["logged"]},
                     "rods": {k: {x: v.get(x) for x in ("catches", "escapes", "uses", "max")}
                              for k, v in self.data["rods"].items()}}
 

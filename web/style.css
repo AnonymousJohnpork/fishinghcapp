@@ -144,3 +144,15 @@ button:disabled{opacity:.5;cursor:not-allowed}
 }
 @media(max-width:430px){.hero{grid-template-columns:1fr;gap:6px}.hero .right{text-align:left;display:flex;align-items:baseline;gap:10px}}
 @media(prefers-reduced-motion:reduce){.bar i{transition:none}}
+
+/* rare fish & big catches */
+.rare-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px;margin-top:12px}
+.rare{background:var(--well);border-radius:12px;padding:12px}
+.rare .top{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.rare .name{font-weight:700}
+.rare .cnt{color:var(--dim);font-size:13px;white-space:nowrap}
+.rare .chance{font-size:24px;line-height:1.1;margin-top:6px}
+.rare .chance small{font-size:13px;color:var(--dim)}
+.rare .line{font-size:13px;color:var(--dim);margin-top:4px}
+.rare .line b{color:var(--ink);font-weight:600}
+.rare.hot .chance{color:var(--green,#6fcf7f)}

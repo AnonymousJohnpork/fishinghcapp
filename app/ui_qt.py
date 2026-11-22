@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QApplication, QWidget, QMainWindow, QLabel, QPushButton, QVBoxLayout, QHBoxLayout, QGridLayout, QFrame,
     QListWidget, QListWidgetItem, QStackedWidget, QComboBox, QCheckBox, QSlider, QProgressBar, QScrollArea,
     QMessageBox, QInputDialog, QFileDialog, QSizePolicy, QTextBrowser, QSplashScreen, QSystemTrayIcon, QMenu,
-    QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
+    QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView, QLineEdit,
 )
 
 core = None          # hc_driver module, set by main()
@@ -49,7 +49,7 @@ QPushButton:hover {{ border-color: {C['dim']}; }}
 QPushButton:disabled {{ color: {C['dim']}; }}
 QPushButton#primary {{ background: {C['gps']}; color: #1b1408; border: none; font-weight: 700; }}
 QPushButton#danger {{ background: {C['red']}; color: white; border: none; font-weight: 700; }}
-QComboBox, QSpinBox {{ background: {C['well']}; border: 1px solid {C['line']}; border-radius: 8px; padding: 5px 10px; }}
+QComboBox, QSpinBox, QLineEdit {{ background: {C['well']}; border: 1px solid {C['line']}; border-radius: 8px; padding: 5px 10px; }}
 QComboBox QAbstractItemView {{ background: {C['panel']}; selection-background-color: {C['line']}; }}
 QCheckBox {{ spacing: 10px; padding: 4px 0; }}
 QCheckBox::indicator {{ width: 18px; height: 18px; border-radius: 5px; border: 1.5px solid {C['dim']}; background: {C['well']}; }}
@@ -236,6 +236,8 @@ class Window(QMainWindow):
         self.fisher.start()
         self.modwatch = core.ModWatch(self)
         self.modwatch.start()
+        self.playerwatch = core.PlayerWatch(self)
+        self.playerwatch.start()
         self._mod_shown = None
         import teach
         self.teach_lib = teach.Library(os.path.join(core.DATA_DIR, "references.db"))
@@ -885,7 +887,8 @@ class Window(QMainWindow):
         self.watch_rows = {}
         for key, title in (("panel", "Fishing panel"), ("catch", "“Caught Fish” pop-up"),
                            ("inventory", "Inventory space"), ("drop", "Fish to drop"), ("boat", "Boat storage"),
-                           ("rod", "Rod durability"), ("mod", "Moderation messages"), ("web", "Phone dashboard"),
+                           ("rod", "Rod durability"), ("mod", "Moderation messages"), ("water", "Overboard watch"), ("players", "Nearby players"),
+                           ("web", "Phone dashboard"),
                            ("keys", "Your keys")):
             lb = QLabel("")
             lb.setWordWrap(True)
@@ -959,6 +962,25 @@ class Window(QMainWindow):
                 + (" - pauses and alerts you" if cfg.get("mod_pause", True) else " - alerts you"))
         else:
             row("mod", "idle", "Off")
+        ww = getattr(f, "water", None)
+        if not cfg.get("water_watch", True):
+            row("water", "idle", "Off")
+        elif ww and ww.in_water:
+            row("water", "bad", "You're in the water! Get back on your boat.")
+        elif f.running or getattr(f, "manual", False):
+            learned = (ww.mem.get("n", 0) if ww else 0) >= 5
+            row("water", "on", "On a boat" + ("" if learned else " - learning what your boat looks like"))
+        else:
+            row("water", "idle", "Watches while fishing: alerts you if you fall in the water")
+        pw = getattr(self, "playerwatch", None)
+        if not cfg.get("player_watch", True):
+            row("players", "idle", "Off")
+        elif pw and pw.near.present:
+            row("players", "warn", "Near you: " + ", ".join(pw.near.names()))
+        elif f.running or getattr(f, "manual", False):
+            row("players", "on", "Nobody nearby" + (" - pauses fishing if someone comes" if cfg.get("player_pause") else ""))
+        else:
+            row("players", "idle", "Watches while fishing: alerts you when someone comes near")
         ls = self.session.live_status
         if not self.session.active:
             row("web", "idle", "Starts with fishing (or Session page > Start)")
@@ -973,6 +995,10 @@ class Window(QMainWindow):
         self.watch_keep.setText(", ".join(words) if words else "Nothing - every fish is dropped")
         self.watch_drop.setText("Every other fish" + ("" if cfg.get("drop_enabled", True) else
                                                      " (dropping is off, so they're kept too)"))
+
+    def save_player_ignore(self):
+        self.cfg["player_ignore"] = [n.strip() for n in self.player_ignore.text().split(",") if n.strip()]
+        self.save_config()
 
     # ---------------------------------------------------------------- Boats page
     def page_boats(self, lay):
@@ -1219,7 +1245,8 @@ class Window(QMainWindow):
                            "read since this was added (saved with your memory and in the database).", "dim", wrap=True))
         self.stats_head = label("", "h2", wrap=True)
         cl.addWidget(self.stats_head)
-        cols = ["Group", "Caught", "Share", "About every", "Last one", "Since then", "Best hours"]
+        cols = ["Group", "Caught", "Chance / catch", "Likely by (50%)", "Almost sure by (90%)", "Last one",
+                "Best hours"]
         self.stats_table = QTableWidget(0, len(cols))
         self.stats_table.setHorizontalHeaderLabels(cols)
         self.stats_table.verticalHeader().setVisible(False)
@@ -1256,26 +1283,38 @@ class Window(QMainWindow):
                 else time.strftime("%b %d", time.localtime(t))
         tb = self.stats_table
         tb.setRowCount(len(st["groups"]))
+        def when(n, mins):
+            if n is None:
+                return "-"
+            return f"{n} catches" + (f" · {mins:.0f} min" if mins is not None else "")
         for r, g in enumerate(st["groups"]):
-            every = "-" if not g["every_n"] else f"{g['every_n']:.0f} catches" + (
-                f" · {g['every_min']:.0f} min" if g["every_min"] else "")
-            since = "-" if g["since_n"] is None else f"{g['since_n']} catches · {g['since_min']:.0f} min" + (
-                "  · DUE" if g["due"] else "")
+            if g.get("p") is None:
+                chance = f"< 1 in {g['rarer_than']}" if g.get("rarer_than") else "-"
+            else:
+                chance = f"{g['p'] * 100:.1f}%" + {"low": " (rough)", "medium": "", "high": ""}.get(g["confidence"], "")
+            eta = ""
+            if g.get("eta_t"):
+                eta = time.strftime("  ~%H:%M", time.localtime(g["eta_t"]))
+            last = ago(g["last_t"]) + ("" if g["since_n"] is None else f" ({g['since_n']} catches ago)")
             hours = ", ".join(f"{h:02d}:00" for h in g["best_hours"]) or "-"
-            for c, v in enumerate((g["group"], str(g["count"]), f"{g['share'] * 100:.1f}%", every,
-                                   ago(g["last_t"]), since, hours)):
+            for c, v in enumerate((g["group"], str(g["count"]), chance, when(g.get("n50"), g.get("min50")) + eta,
+                                   when(g.get("n90"), g.get("min90")), last, hours)):
                 it = QTableWidgetItem(v)
                 if c == 0:
                     f = it.font()
                     f.setBold(True)
                     it.setFont(f)
-                if c == 5 and g["due"]:
-                    it.setForeground(QColor(C["gps"]))
+                if c == 3 and g.get("p") and g["p"] >= 0.1:
+                    it.setForeground(QColor(C["green"]))
                 tb.setItem(r, c, it)
         tb.resizeRowsToContents()
         tb.setFixedHeight(tb.horizontalHeader().height() + sum(tb.rowHeight(i) for i in range(tb.rowCount())) + 14)
-        self.stats_note.setText("'Due' = it's been longer than usual since the last one. Best hours = the hours of "
-                                "the day you caught them most often (needs a few catches in each hour).")
+        pace = st.get("pace")
+        self.stats_note.setText(
+            "Chance / catch: how likely the next fish is one - recent catches and this hour of the day count most. "
+            "Likely by = 50% chance by then, almost sure by = 90%" + (
+                f"; minutes at your recent pace ({pace:.1f} fish a minute)" if pace else "") +
+            ". Every catch is a fresh roll, so a long wait doesn't make one 'due'. 'rough' = few catches so far.")
         lines = []
         for g in st["groups"]:
             if g["species"]:
@@ -1306,6 +1345,27 @@ class Window(QMainWindow):
         self.key_msg = label("", "dim", wrap=True)
         kl.addWidget(self.key_msg)
         lay.addWidget(k)
+
+        wt, wl = card("Overboard watch")
+        wl.addWidget(label("Notices if you fall in the water while fishing - with any boat: it compares the area around "
+                           "your character with the sea, and learns what standing on a boat looks like.", "dim",
+                           wrap=True))
+        wl.addWidget(self.flag("Watch for falling in the water (stops fishing and alerts you)", "water_watch"))
+        wl.addWidget(self.flag("Start fishing again by itself once I'm back on a boat", "water_resume"))
+        lay.addWidget(wt)
+
+        pt, pl = card("Nearby players")
+        pl.addWidget(label("Reads the name tags floating above other players. When someone shows up near you, your "
+                           "phone and Mac get an alert. Your own name and the names below are ignored.", "dim",
+                           wrap=True))
+        pl.addWidget(self.flag("Alert me when another player is nearby", "player_watch"))
+        pl.addWidget(self.flag("Pause fishing while someone is nearby", "player_pause"))
+        pl.addWidget(label("Never alert about (friends, comma separated):", "dim"))
+        self.player_ignore = QLineEdit(", ".join(self.cfg.get("player_ignore", [])))
+        self.player_ignore.setPlaceholderText("e.g. Friend_1, OtherFriend")
+        self.player_ignore.editingFinished.connect(self.save_player_ignore)
+        pl.addWidget(self.player_ignore)
+        lay.addWidget(pt)
 
         n, nl = card("Phone notifications")
         nl.addWidget(label("Choose which alerts go to your phone (ntfy app / website). Everything still shows on the "
@@ -2434,7 +2494,7 @@ class Window(QMainWindow):
             return
 
         def work():
-            blob = self.session.encrypt_for(self.session.code, self.fish_mem.export())
+            blob = self.session.encrypt_for(self.session.code, self.fish_mem.export(self.cfg.get("keep_fish", [])))
             if blob:
                 self._stats_ok = self.site.stats("put", self.session.fingerprint(self.session.code),
                                                  self.session.owner_hash(), blob)
@@ -2899,6 +2959,10 @@ def main(core_module):
             win.reset_keys()
             assert win.kn("hide") == "F9"
             assert core.notify_allowed(win.cfg, "Fish caught") and not core.notify_allowed(win.cfg, "Fish on!")
+            assert core.notify_allowed(win.cfg, "Player nearby") and win.playerwatch is not None
+            win.player_ignore.setText("Friend_1, Other2")
+            win.save_player_ignore()
+            assert win.cfg["player_ignore"] == ["Friend_1", "Other2"], "friends list saved"
             win.set_notify("caught", False)
             assert not core.notify_allowed(win.cfg, "Fish caught")
             win.set_notify("caught", True)

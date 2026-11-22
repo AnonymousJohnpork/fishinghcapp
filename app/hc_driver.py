@@ -65,7 +65,7 @@ def load_modules():
     import route_memory as _route_memory
     learn, route_memory = _learn, _route_memory
 
-APP_VERSION = "vA1.6.11"
+APP_VERSION = "vA1.6.12"
 RELEASE_STAGE = "Alpha"          # shown next to the version; APP_VERSION itself stays plain for update checks
 APP_LABEL = f"{APP_VERSION} {RELEASE_STAGE}"
 UPDATE_EVERY_S = 180             # check the website for a new version every 3 minutes (downloads.json is ~300 bytes)
@@ -129,6 +129,8 @@ NOTIFY_TYPES = [("caught", "Fish caught", ("Fish caught",), True),
                 ("rod_broken", "Rod broken", ("Rod broken",), True),
                 ("reel_problem", "Reeling isn't working", ("Reeling isn't working",), True),
                 ("moderation", "Moderation messages / activity checks", ("Moderation check!",), True),
+                ("overboard", "Fell in the water / back on the boat", ("Overboard!", "Back on the boat"), True),
+                ("player_near", "Player nearby", ("Player nearby",), True),
                 ("update", "New app version", ("Update available",), True)]
 
 
@@ -204,6 +206,12 @@ DEFAULT_CONFIG = {
     "over_fullscreen": True,          # show the window on top of fullscreen Roblox (all Spaces)
     "mini_on_roblox": True,           # shrink to a small card in the top-right corner while Roblox is in front
     "keys": {},                       # rebound keys (Settings > Keybinds); missing = the default in KEYBINDS
+    "water_watch": True,              # notice falling in the water (stops fishing, alerts you)
+    "water_resume": False,            # start fishing again by itself once you're back on a boat
+    "player_watch": True,             # alert when another player's name tag shows up near you
+    "player_pause": False,            # and pause fishing while they're around
+    "player_ignore": [],              # friends: never alert about these names
+    "player_cooldown_min": 5,         # don't alert about the same player again for this many minutes
     "notify": {},                     # phone notifications on/off (Settings > Notifications)
     "boat_store": "After each keeper",  # Off / After each keeper / When inventory is nearly full
     "boat_store_what": "Keepers only",  # Keepers only / All fish
@@ -435,6 +443,19 @@ class FishIO:
             return "left" if dx < -0.06 else "right" if dx > 0.06 else "middle"
         except Exception:
             return "middle"
+
+    def water_reading(self, save_debug=False):
+        """What the overboard watch compares (water.features) from a small capture of the Roblox window."""
+        import water
+        try:
+            win = hud.window_bounds()
+            img = hud.grab_pts(self._sct(), hud.frame_region(win, (0, 0, 1, 1)), 0.35)
+            if save_debug:
+                from PIL import Image
+                Image.fromarray(img).save(os.path.join(DATA_DIR, "debug-water.png"))
+            return water.features(img)
+        except Exception:
+            return None
 
     def reel_down(self):
         """Are you holding the reel button right now (mouse, or the key set in 'Reel with')?"""
@@ -1020,6 +1041,93 @@ class ModWatch(threading.Thread):
         for _ in range(3):
             beep("Sosumi")
             time.sleep(0.4)
+
+
+class PlayerWatch(threading.Thread):
+    """
+    While fishing (auto or manual), looks for other players' name tags in the 3D part of the screen every few
+    seconds and alerts you (phone + Mac) when someone shows up nearby. Optionally pauses fishing while they're there.
+    """
+
+    def __init__(self, app):
+        super().__init__(daemon=True)
+        import players
+        self.P = players
+        self.app = app
+        self.near = players.Nearby()
+        self.me = ""
+        self.roster = []
+        self.roster_t = 0
+        self.last = None                       # (time, [names]) of the last alert
+        self.paused_for = set()
+
+    def busy(self):
+        f = getattr(self.app, "fisher", None)
+        return bool(f and (f.running or getattr(f, "manual", False)))
+
+    def run(self):
+        P = self.P
+        with mss.mss() as sct:
+            while True:
+                time.sleep(3.0)
+                cfg = self.app.cfg
+                if not cfg.get("player_watch", True) or not hud.HAVE_OCR or not self.busy() or not hud.roblox_found():
+                    if self.near.present:
+                        self.near.reset()
+                    continue
+                try:
+                    win = hud.window_bounds()
+                    if not self.me:
+                        img = hud.grab_pts(sct, hud.frame_region(win, P.TOP_INFO), 1.0)
+                        self.me = P.own_name(" ".join(t for t, _ in hud.ocr_lines(img, upscale=2, fast=True)))
+                    if time.time() - self.roster_t > 30:
+                        img = hud.grab_pts(sct, hud.frame_region(win, P.PLAYER_LIST), 1.0)
+                        self.roster = P.roster_from_lines(hud.ocr_lines(img, upscale=2, fast=True), self.me)
+                        self.roster_t = time.time()
+                    lines = []
+                    for frac in P.WORLD:
+                        img = hud.grab_pts(sct, hud.frame_region(win, frac), 1.0)
+                        lines += hud.ocr_lines(img, upscale=2, fast=True)
+                    ignore = {n.lower() for n in cfg.get("player_ignore", []) if n.strip()}
+                    names = {n for n in P.names_from_lines(lines, self.roster, self.me) if n.lower() not in ignore}
+                    self.near.cooldown = max(0, float(cfg.get("player_cooldown_min", 5))) * 60
+                    arrived, left = self.near.update(names)
+                    if arrived:
+                        self.raise_alert(arrived)
+                    if left or (self.paused_for and not self.near.present):
+                        self.all_clear(left)
+                except Exception:
+                    pass
+
+    def raise_alert(self, names):
+        cfg = self.app.cfg
+        self.last = (time.time(), names)
+        who = ", ".join(names)
+        f = getattr(self.app, "fisher", None)
+        paused = False
+        if cfg.get("player_pause", False) and f and f.running:
+            f.stop_fishing(f"Paused: player nearby ({who})")
+            self.paused_for.update(names)
+            paused = True
+        try:
+            if not self.app.session.active:
+                self.app.session.start()
+            self.app.session.event("Player nearby", f"{who} {'is' if len(names) == 1 else 'are'} near you"
+                                   + (" - fishing paused." if paused else "."), tags=["eyes"], priority=4,
+                                   push=notify_allowed(cfg, "Player nearby"))
+        except Exception:
+            pass
+        notify("CH Fishing: player nearby", who)
+        beep("Ping")
+
+    def all_clear(self, left):
+        if self.paused_for and not self.near.present:
+            self.paused_for.clear()
+            try:
+                self.app.session.event("Players gone", "Nobody near you any more - press Start to fish again.",
+                                       tags=["white_check_mark"], priority=3, push=False)
+            except Exception:
+                pass
 
 
 def notify(title, text):
@@ -2388,6 +2496,8 @@ GUIDE = [
     ("i", ("Corner window", "While Roblox is in front the app shrinks to a small window with no title bar, pinned to the very top-right of the screen. Hide tucks it away completely - fishing and your session keep going. F9 (or the fish icon in the menu bar) brings it back.")),
     ("i", ("Casting", "It aims the mouse at open water and casts. No bite after a while (Fishing settings): it casts again.")),
     ("i", ("Reeling", "It reads the tension bar's colours. Normal ('Reel it in!', green-led): fast clicks, easing off past about 50-60% and letting go before ~70% - never past 74%. Orange ('It's about to run. Get ready!'): reels slowly and carefully. Red ('Ease off, it's running!'): no clicks at all, however low the tension gets, until the bar is green again and at 40% or lower - then it reels gently. It never lets the tension sink to 0 or reach the red line.")),
+    ("i", ("Overboard watch", "While fishing it checks about once a second whether you're still on a boat - any boat: it compares the area around your character with the sea, and learns what standing on your boat looks like while you reel. Fell in: it stops fishing (and any walk to the boat storage), alerts your phone and saves debug-water.png in the app's folder. Back on a boat: it tells you, and can start fishing again by itself (Settings > Overboard watch).")),
+    ("i", ("Nearby players", "While fishing (auto or manual) it reads the name tags floating above other players every few seconds - only in the 3D part of the screen, not the chat or player list - and checks them against the player list. A player has to be seen twice in a row before you're alerted (phone + Mac), and the same player won't alert you again for 5 minutes. Your own name and any friends you list are ignored. You can also have it pause fishing while someone is around (Settings > Nearby players).")),
     ("i", ("Manual mode", "Press 'Manual mode' (or 'Manual' in the corner window): a session runs - your code, the phone dashboard, alerts, stats - but YOU do everything; the app presses nothing. It watches how you cast (how long you hold, where you aim, how fast you get a bite) and how you reel (where you ease off, let go and press again), and learns from it: your catches move the reeling towards your style, your escapes make it more careful. Press it again to stop.")),
     ("i", ("Big fish", "Sharks, orcas and other big fish pull much harder: the tension shoots up faster. The app notices this from the first clicks and fights them more carefully - quicker, shorter clicks, easing off and letting go earlier, looking further ahead. It also predicts the tension from its own clicks, because the screen always shows it a split second late. Big-fish escapes make it extra careful with big fish next time.")),
     ("i", ("Learning", "Every fight teaches it, per rod: hitting or nearing the red line makes it let go earlier and look further ahead; a slack line makes it reel again sooner; clean catches make it a little bolder; close calls a little safer. When you fish by hand with the app open, it records your fight and moves towards how you fish when you land it. fights.log in the app's folder lists every fight and what it learned.")),

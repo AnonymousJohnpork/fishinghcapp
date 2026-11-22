@@ -4,6 +4,11 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.6.12 (2026-11-22): Overboard watch, nearby players, smarter predictions
+- Overboard watch: notices if you fall in the water with any boat, stops fishing and alerts you
+- Nearby players: alerts your phone and Mac when another player's name tag shows up near you (optional pause, friends list)
+- Smarter next-shark / keeper prediction on the Stats page, sent to your website
+
 ### vA1.6.11 (2026-11-22): New look + one copy only
 - New look: sidebar with the app name, version and a live status card; a coloured status pill (stopped, casting, reeling, orange, red, manual); the tension bar turns the game's colour (green, orange, red); 'This session' as four number tiles; larger checkboxes; no sideways scrolling
 - Corner window: two rows (Start / Stop, then Manual / Full / Hide) so nothing is cut off
@@ -287,6 +292,9 @@ The website shows this from `changelog.json`, which is the source of truth.
 - Finds the HUD in fullscreen or windowed mode; route profiles with per-route tuning
 
 ## Website
+
+### Web.1.3.02 (2026-11-22): Rare fish panel
+- New 'Rare fish & big catches' panel with the next-catch prediction
 
 ### Web.1.3.01 (2026-11-22): Never served stale
 - The version list, changelog, live data, every API answer and the app downloads are marked 'never store' for Cloudflare and other caches (Cache-Control, CDN-Cache-Control, Cloudflare-CDN-Cache-Control), so the app can't be offered an old version again

@@ -624,6 +624,7 @@ class Fisher(threading.Thread):
         self.lesson = lesson or getattr(self, "lesson", None)
         self.manual_fights = getattr(self, "manual_fights", 0) + 1
         if landed:
+            self.caught_t = now
             self.caught += 1
             self.last_fish = name
             self.confirmed = getattr(self, "confirmed", 0) + (1 if name else 0)
@@ -697,8 +698,64 @@ class Fisher(threading.Thread):
                 idle = 0.05 if self.panel.get("visible") else 0.6   # watching you reel by hand
             time.sleep(max(0.0, idle - (time.time() - t0)))
 
+    def watch_water(self, now, cfg):
+        """
+        Overboard watch, about once a second while fishing (or in manual mode): fell in the water -> stop
+        fishing (and any walk to the boat storage), alert you; back on a boat -> tell you (and start again if you
+        chose that). It learns what 'on a boat' looks like while you reel / just caught a fish, so it fits any boat.
+        """
+        if not cfg.get("water_watch", True) or not hasattr(self.io, "water_reading"):
+            return
+        if now - getattr(self, "_water_t", 0) < 1.0:
+            return
+        self._water_t = now
+        if getattr(self, "water", None) is None:
+            import water as _w
+            store = self.memory.data.setdefault("water", {}) if self.memory else {}
+            self.water = _w.WaterWatch(store)
+        f = self.io.water_reading()
+        if f is None:
+            return
+        sure_on_boat = self.state in ("REELING", "MANUAL_REEL") or now - getattr(self, "caught_t", 0) < 4
+        if sure_on_boat and not self.water.in_water and not self.water.looks_like_water(f):
+            self.water.learn_on_boat(f)                  # (never learns from a reading that looks like water)
+        change = self.water.update(f)
+        if change == "fell_in":
+            self.overboard_t = now
+            self.io.water_reading(save_debug=True)
+            was = self.running
+            self._boat_abort = True
+            if self.running:
+                self.stop_fishing("You're in the water - stopped fishing")
+            self.io.event("Overboard!", "You fell in the water" + (" - fishing stopped." if was else ".")
+                          + " Get back on your boat.", priority=5)
+            self._resume_after_water = was and cfg.get("water_resume", False)
+            self.status = "You're in the water! Get back on your boat."
+        elif change == "back_on_boat":
+            mins = (now - getattr(self, "overboard_t", now)) / 60
+            self._boat_abort = False
+            self.io.event("Back on the boat", f"You're back on a boat (in the water {mins:.1f} min).", quiet=True)
+            self.status = "Back on the boat"
+            if getattr(self, "_resume_after_water", False):
+                self._resume_after_water = False
+                self.start_fishing()
+
+    def _still_dry(self):
+        """For long actions (walking to the boat storage): keep checking for falling in the water."""
+        try:
+            self.watch_water(time.time(), self.app.cfg)
+        except Exception:  # noqa: BLE001
+            pass
+        return self.running and not getattr(self, "_boat_abort", False)
+
     def tick(self, now):
         cfg = self.app.cfg
+        wet = getattr(getattr(self, "water", None), "in_water", False)
+        if self.running or getattr(self, "manual", False) or wet:      # (keeps watching until you're back on)
+            try:
+                self.watch_water(now, cfg)
+            except Exception:  # noqa: BLE001 - the watch must never stop the fishing
+                pass
         if getattr(self, "manual", False):
             self.manual_tick(now, cfg)
             return
@@ -794,6 +851,7 @@ class Fisher(threading.Thread):
                 except Exception as e:  # noqa: BLE001
                     self.lesson = f"(couldn't learn from this fight: {e})"
             if landed:
+                self.caught_t = now
                 self.caught += 1
                 self.reel.landed()
                 self.last_fish = name                # "Large Uncommon Weakfish (3.3lb)" or None (couldn't read)
@@ -993,7 +1051,7 @@ class Fisher(threading.Thread):
                 return True
             return bool(self.memory and name and self.memory.keep(name, keep_words, record=False))
         try:
-            res = self.io.store_on_boat(decide, still_ok=still_ok or (lambda: self.running))
+            res = self.io.store_on_boat(decide, still_ok=still_ok or self._still_dry)
         except Exception as e:  # noqa: BLE001
             res = {"note": f"error: {e}"}
         boat = res.get("boat")
