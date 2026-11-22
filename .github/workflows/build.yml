@@ -104,6 +104,7 @@ jobs:
 
       - name: Publish to the website (tags only)
         if: startsWith(github.ref, 'refs/tags/vA')
+        continue-on-error: true
         env:
           DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
           SITE_URL: ${{ vars.SITE_URL || 'https://trucking.certifiedhomies.org' }}

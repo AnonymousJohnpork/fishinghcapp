@@ -57,6 +57,10 @@ QSlider::sub-page:horizontal {{ background: {C['gps']}; border-radius: 3px; }}
 QSlider::handle:horizontal {{ background: {C['ink']}; width: 16px; margin: -6px 0; border-radius: 8px; }}
 QScrollArea {{ border: none; background: transparent; }}
 QTextBrowser {{ background: transparent; border: none; }}
+QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
+QScrollBar::handle:vertical {{ background: {C['line']}; border-radius: 4px; min-height: 30px; }}
+QScrollBar::handle:vertical:hover {{ background: {C['dim']}; }}
+QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page {{ background: none; height: 0; }}
 QToolTip {{ background: {C['panel']}; color: {C['ink']}; border: 1px solid {C['line']}; padding: 5px; }}
 #banner {{ background: {C['gps']}; }}
 #banner QLabel {{ color: #1b1408; font-weight: 700; }}
