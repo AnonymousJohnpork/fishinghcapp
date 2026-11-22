@@ -1466,6 +1466,11 @@ class Window(QMainWindow):
     def closeEvent(self, ev):
         self.timer.stop()
         self.fisher.stop_fishing("Quit")
+        try:                                         # make sure everything learned is on disk
+            self.fish_mem.save()
+            self.driver.learner.save(force=True)
+        except Exception:
+            pass
         self.driver.stop("Quit")
         self.session.stop()
         t0 = time.time()
@@ -1493,7 +1498,16 @@ def main(core_module):
         QMessageBox.critical(None, "CH Trucking", f"Missing package: {e.name}.\nDelete ~/Library/Application Support/"
                              "CH Trucking/venv and open the app again to reinstall.")
         return 1
-    win = Window()
+    if splash:
+        splash.showMessage(f"{core.APP_LABEL} · loading your memory…", Qt.AlignBottom | Qt.AlignHCenter, Qt.white)
+        app.processEvents()
+    win = Window()                                   # loads fishing memory, driving memory, routes, references
+    if splash:
+        c = win.fish_mem.counts()
+        splash.showMessage(f"Memory loaded: {c['catches']} catches · {c['species']} species · "
+                           f"{len(win.driver.memory.routes())} routes", Qt.AlignBottom | Qt.AlignHCenter, Qt.white)
+        app.processEvents()
+        time.sleep(0.6)
     win.show()
     QTimer.singleShot(300, win.apply_fullscreen_overlay)
     if splash:

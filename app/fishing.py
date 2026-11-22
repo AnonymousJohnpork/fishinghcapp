@@ -438,7 +438,7 @@ class Fisher(threading.Thread):
             self._after_t = now
             return
         if self.state == "CAUGHT":
-            if getattr(self, "_check_inv", False) and now - self._after_t > 1.0:
+            if getattr(self, "_check_inv", False) and now - self._after_t > 0.35:
                 self._check_inv = False
                 self.check_inventory(cfg)
                 if not self.running:
@@ -478,7 +478,13 @@ class Fisher(threading.Thread):
             drop = False                                # the new fish is a keeper: just check the space
         self.status = "Sorting the inventory" if drop else "Checking inventory space"
         if hasattr(self.io, "manage_inventory"):
-            res = self.io.manage_inventory((lambda n: self.memory.keep(n, keep_words)) if drop else None)
+            import re as _re
+            m = _re.search(r"\(\s*([\d.]+)\s*lb", self.last_fish or "")
+            # every 10th catch: check every fish (cleans up anything missed); otherwise just the new one
+            full = getattr(self, "caught", 0) % 10 == 0
+            weight = None if full or not m else m.group(1)
+            res = self.io.manage_inventory((lambda n: self.memory.keep(n, keep_words)) if drop else None,
+                                           weight=weight)
             got = res.get("units")
             for n in res.get("dropped", []):
                 self.dropped = getattr(self, "dropped", 0) + 1

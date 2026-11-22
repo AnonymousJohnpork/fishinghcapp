@@ -65,7 +65,7 @@ def load_modules():
     import route_memory as _route_memory
     learn, route_memory = _learn, _route_memory
 
-APP_VERSION = "vA1.4.08"
+APP_VERSION = "vA1.4.09"
 RELEASE_STAGE = "Alpha"          # shown next to the version; APP_VERSION itself stays plain for update checks
 APP_LABEL = f"{APP_VERSION} {RELEASE_STAGE}"
 UPDATE_EVERY_S = 180             # check the website for a new version every 3 minutes (downloads.json is ~300 bytes)
@@ -384,74 +384,105 @@ class FishIO:
         time.sleep(0.05)
         self.keys.set(code, False)
 
-    def _ocr_region(self, frac, scale=2.0):
-        """OCR a window-fraction region. Returns ([(text, (x0, y0, x1, y1) in screen points)], region)."""
+    def _ocr_region(self, frac, scale=2.0, fast=False):
+        """OCR a window-fraction region. Returns [(text, (x0, y0, x1, y1) in screen points)]."""
         win = hud.window_bounds()
         reg = hud.frame_region(win, frac)
         img = hud.grab_pts(self._sct(), reg, scale)
         sx, sy = reg[2] / max(1, img.shape[1]), reg[3] / max(1, img.shape[0])
         return [(t, (reg[0] + b[0] * sx, reg[1] + b[1] * sy, reg[0] + b[2] * sx, reg[1] + b[3] * sy))
-                for t, b in hud.ocr_lines(img, upscale=1, fast=False)]
+                for t, b in hud.ocr_lines(img, upscale=1, fast=fast)]
 
-    def manage_inventory(self, decide=None):
+    def manage_inventory(self, decide=None, weight=None):
         """
         Open the inventory (G) and:
           - read 'NN units used / MM units'
-          - if `decide` is given: hover each fish (items with a weight like '0.7lb'), read its name from the
-            pop-up, and when decide(name) says drop: click it and press E. Unreadable names are always kept.
-        Then close it (G). Returns {"units": (used, total) or None, "dropped": [names], "kept": [names]}.
+          - if `decide` is given: point at fish (items with a weight like '0.7lb') - only the one just caught when
+            its `weight` is known - read the name from the pop-up and, when decide(name) says drop, click it + E.
+            Unreadable names are always kept.
+        Then close it (G). Fast: quick text reading for the grid, careful reading only for the short name, and
+        waits that are learned (how long the inventory takes to open / the pop-up takes to appear).
+        Returns {"units": (used, total) or None, "dropped": [names], "kept": [names]}.
         """
         import re
         out = {"units": None, "dropped": [], "kept": []}
         if not hud.HAVE_OCR:
             return out
+        mem = getattr(self.app, "fish_mem", None)
+        area = (0.15, 0.12, 0.95, 0.88)
         self._key(5)                                                               # G = open inventory
+        t0 = time.time()
         try:
-            for _ in range(5):                                                     # wait for it to open
-                time.sleep(0.35)
-                lines = self._ocr_region((0.15, 0.12, 0.95, 0.88), 1.0)
-                used = [(b[0], b, int(m.group(1))) for t, b in lines
-                        for m in [re.search(r"(\d+)\s*units?\s*used", t, re.I)] if m]
-                if used:
-                    x, ub, n = min(used)
-                    totals = [(abs(b[0] - ub[0]) + abs(b[1] - ub[3]), int(m.group(1))) for t, b in lines
-                              for m in [re.search(r"/\s*(\d+)\s*units?", t, re.I)] if m]
-                    out["units"] = (n, min(totals)[1]) if totals else None
+            lines = []
+            first_wait = mem.timing("inv_open") if mem else 0.5
+            time.sleep(max(0.05, first_wait * 0.8))
+            while time.time() - t0 < 2.5:                                          # poll until it's open
+                lines = self._ocr_region(area, 1.5, fast=True)
+                if any(re.search(r"units?\s*used", t, re.I) for t, _ in lines):
                     break
-            if decide is None or not out["units"]:
+                time.sleep(0.1)
+            opened = time.time() - t0
+            used = [(b[0], b, int(m.group(1))) for t, b in lines
+                    for m in [re.search(r"(\d+)\s*units?\s*used", t, re.I)] if m]
+            if mem:
+                mem.learn_timing("inv_open", opened, ok=bool(used))
+            if used:
+                x, ub, n = min(used)
+                totals = [(abs(b[0] - ub[0]) + abs(b[1] - ub[3]), int(m.group(1))) for t, b in lines
+                          for m in [re.search(r"/\s*(\d+)\s*units?", t, re.I)] if m]
+                out["units"] = (n, min(totals)[1]) if totals else None
+            if decide is None or not used:
                 return out
-            checked = []                                                           # positions of fish we keep
-            for _ in range(25):
-                lines = self._ocr_region((0.15, 0.12, 0.95, 0.88), 2.0)
-                fish = [b for t, b in lines if re.fullmatch(r"\s*\d+(\.\d+)?\s*[l1I]bs?\s*", t)]
-                fish = [b for b in fish if not any(abs(b[0] - c[0]) < 12 and abs(b[1] - c[1]) < 12 for c in checked)]
+            wanted = None
+            if weight:
+                wanted = re.sub(r"[^0-9.]", "", str(weight))
+            checked = []
+            for loop in range(25):
+                if loop:
+                    lines = self._ocr_region(area, 1.5, fast=True)
+                fish = [(t, b) for t, b in lines if re.fullmatch(r"\s*\d+(\.\d+)?\s*[l1I]bs?\s*", t)]
+                if wanted is not None and loop == 0:
+                    exact = [(t, b) for t, b in fish if re.sub(r"[^0-9.]", "", t) == wanted]
+                    fish = exact or fish                                           # just-caught fish first
+                fish = [(t, b) for t, b in fish
+                        if not any(abs(b[0] - c[0]) < 12 and abs(b[1] - c[1]) < 12 for c in checked)]
                 if not fish:
                     break
-                b = sorted(fish, key=lambda q: (round(q[1] / 20), q[0]))[0]      # top-left first
+                t_, b = sorted(fish, key=lambda q: (round(q[1][1] / 20), q[1][0]))[0]
                 h = b[3] - b[1]
                 hx, hy = (b[0] + b[2]) / 2 - h * 0.6, b[3] + h * 1.2               # into the item's picture
                 mouse_move(hx, hy)
-                time.sleep(0.4)                                                    # name pop-up appears
                 win = hud.window_bounds()
-                tip = self._ocr_region(((hx - win[0]) / win[2] + 0.005, (hy - win[1]) / win[3] - 0.07,
-                                        min(1.0, (hx - win[0]) / win[2] + 0.28), (hy - win[1]) / win[3] + 0.06), 2.0)
-                names = [t.strip() for t, q in sorted(tip, key=lambda z: z[1][1])
-                         if re.search(r"[A-Za-z]{3}", t) and not re.search(r"\blb\b|units|selected", t, re.I)]
-                name = names[0] if names else None
+                tipf = ((hx - win[0]) / win[2] + 0.005, (hy - win[1]) / win[3] - 0.07,
+                        min(1.0, (hx - win[0]) / win[2] + 0.28), (hy - win[1]) / win[3] + 0.06)
+                wait = mem.timing("tip") if mem else 0.3
+                name = None
+                for attempt in range(3):                                           # pop-up: learned wait, retry
+                    time.sleep(wait if attempt == 0 else 0.12)
+                    tip = self._ocr_region(tipf, 2.0)
+                    names = [t.strip() for t, q in sorted(tip, key=lambda z: z[1][1])
+                             if re.search(r"[A-Za-z]{3}", t) and not re.search(r"\blb\b|units|selected", t, re.I)]
+                    if names:
+                        name = names[0]
+                        break
+                if mem:
+                    mem.learn_timing("tip", wait if attempt == 0 else wait + 0.12 * attempt, ok=attempt == 0)
                 if name and decide(name) is False:
                     mouse_button(True, hx, hy)
-                    time.sleep(0.06)
+                    time.sleep(0.05)
                     mouse_button(False, hx, hy)                                    # select it
-                    time.sleep(0.2)
+                    time.sleep(0.12)
                     self._key(14)                                                  # E = drop selected
-                    time.sleep(0.5)
+                    time.sleep(0.25)
                     out["dropped"].append(name)
                 else:
                     checked.append(b)
                     out["kept"].append(name or "?")
+                if wanted is not None:
+                    break                                                          # only the new fish this time
             return out
         finally:
-            time.sleep(0.15)
+            time.sleep(0.08)
             self._key(5)                                                           # G = close inventory
 
     def check_inventory(self):

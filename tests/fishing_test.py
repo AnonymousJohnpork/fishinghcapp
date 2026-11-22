@@ -91,7 +91,7 @@ class IO2(IO):
     def read_catch(self):
         return "Medium Common Atlantic Menhaden (0.7lb)"
 
-    def manage_inventory(self, decide=None):
+    def manage_inventory(self, decide=None, weight=None):
         if decide:
             for n in ("Atlantic Menhaden", "Great White Shark", "Moon Jellyfish", "Weakfish"):
                 dec[n] = decide(n)

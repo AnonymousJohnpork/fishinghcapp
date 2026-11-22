@@ -4,6 +4,12 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.4.09 (2026-11-21): Faster sorting + memory database
+- After a catch, the inventory is opened, read and closed much faster: quick text reading for the grid, careful reading only for the fish's name, and it only checks the fish just caught (matched by its weight) - a full check every 10th catch
+- Learns how long the inventory takes to open and the name pop-up takes to appear, and waits only as long as needed
+- Fishing memory now lives in a database on your Mac (memory.db), saved after every cast, fight and catch, and loaded before the window opens (the start-up screen shows what was loaded)
+- Nothing learned is lost when the app closes or updates
+
 ### vA1.4.08 (2026-11-21): Corner mode
 - While Roblox is in front, the window shrinks to a small card in the top-right corner (status, fish count or speed, tension/fuel bar, Start and Stop)
 - Click the app (or the expand button) to get the full window back; it shrinks again next time you go back to Roblox

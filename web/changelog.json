@@ -1,6 +1,17 @@
 {
   "app": [
     {
+      "version": "vA1.4.09",
+      "date": "2026-11-21",
+      "title": "Faster sorting + memory database",
+      "changes": [
+        "After a catch, the inventory is opened, read and closed much faster: quick text reading for the grid, careful reading only for the fish's name, and it only checks the fish just caught (matched by its weight) - a full check every 10th catch",
+        "Learns how long the inventory takes to open and the name pop-up takes to appear, and waits only as long as needed",
+        "Fishing memory now lives in a database on your Mac (memory.db), saved after every cast, fight and catch, and loaded before the window opens (the start-up screen shows what was loaded)",
+        "Nothing learned is lost when the app closes or updates"
+      ]
+    },
+    {
       "version": "vA1.4.08",
       "date": "2026-11-21",
       "title": "Corner mode",

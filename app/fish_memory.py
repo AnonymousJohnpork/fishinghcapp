@@ -13,9 +13,11 @@ Fishing memory: the fishing loop learns from every cast and every fight, and rem
     - how long fish usually take to bite: sets when to give up and cast again.
   Catches: every species caught, how many, and the biggest one.
 
-Saved in fish_memory.json in the app's data folder (a few KB).
+Saved in a small SQLite database (memory.db) in the app's data folder, after every cast, fight and catch, so
+nothing is lost when the app closes or updates. It's loaded when the app starts.
 """
 import json
+import sqlite3
 import os
 import random
 import re
@@ -28,17 +30,31 @@ AIMS = ["middle", "left", "right", "far"]           # where on the water to aim
 
 class FishMemory:
     def __init__(self, path):
-        self.path = path
         self.lock = threading.Lock()
-        try:
-            with open(path) as f:
-                self.data = json.load(f)
-        except (OSError, ValueError):
-            self.data = {}
+        folder = os.path.dirname(path)
+        self.path = os.path.join(folder, "memory.db")
+        self.db = sqlite3.connect(self.path, check_same_thread=False)
+        self.db.execute("CREATE TABLE IF NOT EXISTS memory (name TEXT PRIMARY KEY, data TEXT, updated REAL)")
+        self.db.commit()
+        row = self.db.execute("SELECT data FROM memory WHERE name='fishing'").fetchone()
+        self.data = {}
+        if row:
+            try:
+                self.data = json.loads(row[0])
+            except ValueError:
+                self.data = {}
+        elif os.path.isfile(os.path.join(folder, "fish_memory.json")):      # move the old file into the database
+            try:
+                with open(os.path.join(folder, "fish_memory.json")) as f:
+                    self.data = json.load(f)
+            except (OSError, ValueError):
+                self.data = {}
         self.data.setdefault("rods", {})
         self.data.setdefault("cast", {"holds": {}, "aims": {}, "waits": []})
         self.data.setdefault("fish", {})
         self.data.setdefault("manual", {"release": None, "press": None, "n": 0})
+        self.data.setdefault("timing", {"inv_open": 0.6, "tip": 0.3})
+        self.save()
 
     # ---------------------------------------------------------------- reeling
     def rod(self, name):
@@ -222,16 +238,35 @@ class FishMemory:
     def reset(self):
         with self.lock:
             self.data = {"rods": {}, "cast": {"holds": {}, "aims": {}, "waits": []}, "fish": {},
-                         "manual": {"release": None, "press": None, "n": 0}}
+                         "manual": {"release": None, "press": None, "n": 0}, "timing": {"inv_open": 0.6, "tip": 0.3}}
         self.save()
 
     def save(self):
         with self.lock:
-            text = json.dumps(self.data, indent=1)
-        tmp = self.path + ".tmp"
-        try:
-            with open(tmp, "w") as f:
-                f.write(text)
-            os.replace(tmp, self.path)
-        except OSError:
-            pass
+            text = json.dumps(self.data)
+            try:
+                self.db.execute("INSERT OR REPLACE INTO memory (name, data, updated) VALUES ('fishing', ?, ?)",
+                                (text, time.time()))
+                self.db.commit()
+            except sqlite3.Error:
+                pass
+
+    # ---------------------------------------------------------------- inventory speed
+    def timing(self, key):
+        return self.data["timing"].get(key, 0.4)
+
+    def learn_timing(self, key, seconds, ok=True):
+        """How long the inventory takes to open / the name pop-up takes to show. Learns the shortest wait that
+        works: a little shorter after a success, clearly longer after a miss."""
+        with self.lock:
+            t = self.data["timing"]
+            old = t.get(key, 0.4)
+            if ok:
+                t[key] = round(max(0.08, min(old, seconds) * 0.7 + old * 0.3 - 0.01), 3)
+            else:
+                t[key] = round(min(1.5, old + 0.15), 3)
+
+    def counts(self):
+        rods = self.data["rods"]
+        return {"catches": sum(r.get("catches", 0) for r in rods.values()),
+                "species": len(self.data["fish"]), "casts": sum(e.get("n", 0) for e in self.data["cast"]["holds"].values())}
