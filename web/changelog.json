@@ -1,6 +1,16 @@
 {
   "app": [
     {
+      "version": "vA1.6.11",
+      "date": "2026-11-22",
+      "title": "New look + one copy only",
+      "changes": [
+        "New look: sidebar with the app name, version and a live status card; a coloured status pill (stopped, casting, reeling, orange, red, manual); the tension bar turns the game's colour (green, orange, red); 'This session' as four number tiles; larger checkboxes; no sideways scrolling",
+        "Corner window: two rows (Start / Stop, then Manual / Full / Hide) so nothing is cut off",
+        "Fixed: clicking CH Fishing in the Dock while it was running opened a second copy - now it brings the running one to the front"
+      ]
+    },
+    {
       "version": "vA1.6.10",
       "date": "2026-11-22",
       "title": "Updates install properly",

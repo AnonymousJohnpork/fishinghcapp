@@ -4,6 +4,11 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.6.11 (2026-11-22): New look + one copy only
+- New look: sidebar with the app name, version and a live status card; a coloured status pill (stopped, casting, reeling, orange, red, manual); the tension bar turns the game's colour (green, orange, red); 'This session' as four number tiles; larger checkboxes; no sideways scrolling
+- Corner window: two rows (Start / Stop, then Manual / Full / Hide) so nothing is cut off
+- Fixed: clicking CH Fishing in the Dock while it was running opened a second copy - now it brings the running one to the front
+
 ### vA1.6.10 (2026-11-22): Updates install properly
 - Fixed: updates didn't install - an old copy left in Applications (owned by the system after the installer package) blocked every update, and the password step meant to clear it had a quoting bug
 - Each update now uses a new backup name, so a stuck old copy can never block it; old copies are removed after a successful update (one password prompt)

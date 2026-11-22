@@ -30,7 +30,7 @@ C = {"bg": "#16181c", "panel": "#1f2228", "well": "#121418", "line": "#2c3038", 
 STYLE = f"""
 * {{ font-family: -apple-system, "SF Pro Text", "Helvetica Neue"; font-size: 13px; color: {C['ink']}; }}
 QMainWindow, #root {{ background: {C['bg']}; }}
-#sidebar {{ background: {C['well']}; border: none; border-right: 1px solid {C['line']}; outline: 0; padding-top: 8px; }}
+#sidebar {{ background: {C['well']}; border: none; outline: 0; padding-top: 4px; }}
 #sidebar::item {{ padding: 10px 14px; margin: 2px 8px; border-radius: 8px; color: {C['dim']}; }}
 #sidebar::item:selected {{ background: {C['panel']}; color: {C['ink']}; }}
 #sidebar::item:hover {{ color: {C['ink']}; }}
@@ -51,10 +51,23 @@ QPushButton#primary {{ background: {C['gps']}; color: #1b1408; border: none; fon
 QPushButton#danger {{ background: {C['red']}; color: white; border: none; font-weight: 700; }}
 QComboBox, QSpinBox {{ background: {C['well']}; border: 1px solid {C['line']}; border-radius: 8px; padding: 5px 10px; }}
 QComboBox QAbstractItemView {{ background: {C['panel']}; selection-background-color: {C['line']}; }}
-QCheckBox {{ spacing: 8px; padding: 3px 0; }}
+QCheckBox {{ spacing: 10px; padding: 4px 0; }}
+QCheckBox::indicator {{ width: 18px; height: 18px; border-radius: 5px; border: 1.5px solid {C['dim']}; background: {C['well']}; }}
+QCheckBox::indicator:hover {{ border-color: {C['ink']}; }}
+QCheckBox::indicator:checked {{ background: {C['gps']}; border: 1.5px solid {C['gps']}; }}
+QFrame#brand {{ background: {C['well']}; border: none; border-right: 1px solid {C['line']}; }}
+QLabel#brandname {{ font-size: 15px; font-weight: 800; }}
+QFrame#statuscard {{ background: {C['panel']}; border: 1px solid {C['line']}; border-radius: 10px; }}
+QFrame#tile {{ background: {C['well']}; border: 1px solid {C['line']}; border-radius: 10px; }}
+QLabel#tilenum {{ font-size: 24px; font-weight: 800; }}
+QLabel#tilecap {{ color: {C['dim']}; font-size: 11px; font-weight: 600; letter-spacing: 0.5px; }}
+QLabel#pill {{ border-radius: 10px; padding: 2px 10px; font-size: 11px; font-weight: 800; color: #12141a; }}
 QProgressBar {{ background: {C['well']}; border: none; border-radius: 5px; height: 10px; text-align: right; }}
 QProgressBar#load::chunk {{ background: {C['blue']}; border-radius: 5px; }}
 QProgressBar#fuel::chunk {{ background: {C['gps']}; border-radius: 5px; }}
+QProgressBar#t_reel::chunk {{ background: {C['green']}; border-radius: 5px; }}
+QProgressBar#t_warn::chunk {{ background: #f0913a; border-radius: 5px; }}
+QProgressBar#t_run::chunk {{ background: {C['red']}; border-radius: 5px; }}
 QSlider::groove:horizontal {{ background: {C['well']}; height: 6px; border-radius: 3px; }}
 QSlider::sub-page:horizontal {{ background: {C['gps']}; border-radius: 3px; }}
 QSlider::handle:horizontal {{ background: {C['ink']}; width: 16px; margin: -6px 0; border-radius: 8px; }}
@@ -309,13 +322,47 @@ class Window(QMainWindow):
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(0)
+        side = QFrame()
+        side.setObjectName("brand")
+        side.setFixedWidth(184)
+        sl_ = QVBoxLayout(side)
+        sl_.setContentsMargins(0, 14, 0, 12)
+        sl_.setSpacing(6)
+        head = QHBoxLayout()
+        head.setContentsMargins(16, 0, 12, 6)
+        icon_lbl = QLabel()
+        icon_path = os.path.join(core.HERE, "AppIcon.png")
+        if os.path.isfile(icon_path):
+            icon_lbl.setPixmap(QPixmap(icon_path).scaled(34, 34, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        head.addWidget(icon_lbl)
+        names_ = QVBoxLayout()
+        names_.setSpacing(0)
+        names_.addWidget(label("CH Fishing", "brandname"))
+        names_.addWidget(label(core.APP_VERSION, "dim"))
+        head.addLayout(names_, 1)
+        sl_.addLayout(head)
         self.nav = QListWidget()
         self.nav.setObjectName("sidebar")
-        self.nav.setFixedWidth(170)
         self.nav.setIconSize(QSize(18, 18))
         self.PAGES = ("Fishing", "Boats", "Stats", "Session", "Learn", "Settings", "Guide")
         for name in self.PAGES:
-            QListWidgetItem(name, self.nav)
+            it = QListWidgetItem(name, self.nav)
+            it.setData(Qt.UserRole, name)
+        sl_.addWidget(self.nav, 1)
+        sc_ = QFrame()
+        sc_.setObjectName("statuscard")
+        scl = QVBoxLayout(sc_)
+        scl.setContentsMargins(12, 10, 12, 10)
+        scl.setSpacing(4)
+        self.side_pill = label("STOPPED", "pill")
+        self.side_pill.setAlignment(Qt.AlignCenter)
+        scl.addWidget(self.side_pill)
+        self.side_info = label("", "dim", wrap=True)
+        scl.addWidget(self.side_info)
+        wrap_ = QHBoxLayout()
+        wrap_.setContentsMargins(10, 0, 10, 0)
+        wrap_.addWidget(sc_)
+        sl_.addLayout(wrap_)
         self.pages = QStackedWidget()
         # trucking pages are no longer shown; they're still built (hidden) so shared code keeps working
         self._hidden = QWidget()
@@ -327,6 +374,7 @@ class Window(QMainWindow):
                       self.page_settings, self.page_guide):
             sc = QScrollArea()
             sc.setWidgetResizable(True)
+            sc.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
             inner = QWidget()
             inner.setObjectName("root")
             lay = QVBoxLayout(inner)
@@ -338,7 +386,7 @@ class Window(QMainWindow):
             self.pages.addWidget(sc)
         self.nav.currentRowChanged.connect(self.pages.setCurrentIndex)
         self.nav.setCurrentRow(0)
-        body.addWidget(self.nav)
+        body.addWidget(side)
         body.addWidget(self.pages, 1)
         outer.addLayout(body, 1)
         # compact view shown in the top-right corner while Roblox is in front
@@ -378,6 +426,7 @@ class Window(QMainWindow):
         self.mini_bar.setMaximumHeight(8)
         lay.addWidget(self.mini_bar)
         row = QHBoxLayout()
+        row.setSpacing(6)
         go = QPushButton("Start (F10)")
         self._key_labels.append((go, "Start ({key})", "start"))
         go.setObjectName("primary")
@@ -388,22 +437,25 @@ class Window(QMainWindow):
         st.setObjectName("danger")
         st.clicked.connect(self.mini_stop)
         row.addWidget(st)
-        ex = QPushButton("⤢")
-        ex.setObjectName("ghost")
-        ex.setToolTip("Full window")
-        ex.clicked.connect(lambda: self.set_compact(False, manual=True))
-        row.addWidget(ex)
+        lay.addLayout(row)
+        row = QHBoxLayout()
+        row.setSpacing(6)
         mm = QPushButton("Manual")
         mm.setObjectName("ghost")
         mm.setToolTip("Manual mode: you play, the app learns (and keeps the session going)")
         mm.clicked.connect(self.toggle_manual)
         self.mini_manual_btn = mm
-        row.addWidget(mm)
+        row.addWidget(mm, 1)
+        ex = QPushButton("⤢  Full")
+        ex.setObjectName("ghost")
+        ex.setToolTip("Full window")
+        ex.clicked.connect(lambda: self.set_compact(False, manual=True))
+        row.addWidget(ex, 1)
         hd = QPushButton("Hide")
         hd.setObjectName("ghost")
-        hd.setToolTip("Hide this window - fishing and your session keep going. F9 or the 🐟 in the menu bar brings it back.")
+        hd.setToolTip("Hide this window - fishing and your session keep going. F9 or the fish icon in the menu bar brings it back.")
         hd.clicked.connect(self.hide_window)
-        row.addWidget(hd)
+        row.addWidget(hd, 1)
         lay.addLayout(row)
         return w
 
@@ -454,6 +506,22 @@ class Window(QMainWindow):
             self.pin_corner()
         self.raise_()
         QTimer.singleShot(60, self.apply_fullscreen_overlay)
+
+    def bring_back(self):
+        """Someone opened CH Fishing again (Dock, Launchpad, Finder): show THIS copy - full window, in front."""
+        if getattr(self, "hidden_mode", False):
+            self.show_window()
+        if self.compact:
+            self.set_compact(False, manual=True)
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        try:
+            from AppKit import NSApplication
+            NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+        except Exception:
+            pass
+        QTimer.singleShot(80, self.apply_fullscreen_overlay)
 
     def toggle_hidden(self):
         if getattr(self, "hidden_mode", False):
@@ -519,7 +587,7 @@ class Window(QMainWindow):
             self.views.setCurrentIndex(1)
             self.set_frameless(True)                 # no title bar (close/minimise buttons) in the corner
             self.setMinimumSize(0, 0)
-            self.resize(330, 128)
+            self.resize(340, 168)
             self.pin_corner()
         else:
             self.compact = False
@@ -540,6 +608,28 @@ class Window(QMainWindow):
             self.show()
         QTimer.singleShot(60, self.apply_fullscreen_overlay)
 
+    def state_pill(self, f):
+        """(text, colour) for the status pills."""
+        if getattr(f, "manual", False):
+            return ("MANUAL · YOU REEL" if f.state == "MANUAL_REEL" else "MANUAL"), C["blue"]
+        if not f.running:
+            return "STOPPED", C["line"]
+        mood = (f.panel or {}).get("mood")
+        if f.state == "REELING":
+            return {"warn": ("REELING · ORANGE", "#f0913a"), "run": ("LETTING GO · RED", C["red"])}.get(
+                mood, ("REELING", C["green"]))
+        return {"CASTING": "CASTING", "WAITING": "WAITING", "CAUGHT": "CAUGHT!"}.get(f.state, "FISHING"), C["gps"]
+
+    def set_pills(self, f):
+        text, col = self.state_pill(f)
+        ink = C["ink"] if col == C["line"] else "#12141a"
+        for p in (self.fish_pill, self.side_pill):
+            if p.text() != text:
+                p.setText(text)
+                p.setStyleSheet(f"background:{col};color:{ink};")
+        code = self.session.code or self.session.saved_code()
+        self.side_info.setText((f"Code {code}\n" if code else "") + f"{f.caught} caught this session")
+
     def refresh_mini(self):
         if self.cfg.get("mode") == "Fishing":
             f = self.fisher
@@ -548,9 +638,14 @@ class Window(QMainWindow):
                      "MANUAL": "Manual mode (you play)", "MANUAL_REEL": "Manual: you're reeling"}
             self.mini_title.setText(names.get(f.state, f.state))
             self.mini_code.setText(self.code_text())
-            self.mini_big.setText(f"{f.caught} 🐟")
+            self.mini_big.setText(f"{f.caught} caught")
             self.mini_status.setText(f.status)
             self.mini_bar.setValue(int(min(1.0, f.panel.get("tension", 0) if f.state in ("REELING", "MANUAL_REEL") else 0) * 100))
+            want = {"warn": "t_warn", "run": "t_run"}.get((f.panel or {}).get("mood"), "t_reel")
+            if self.mini_bar.objectName() != want:
+                self.mini_bar.setObjectName(want)
+                self.mini_bar.style().unpolish(self.mini_bar)
+                self.mini_bar.style().polish(self.mini_bar)
         else:
             d = self.driver
             self.mini_title.setText("Driving" if d.running else "Manual mode")
@@ -597,10 +692,16 @@ class Window(QMainWindow):
         left.addWidget(self.fish_code)
         self.fish_state = label("Fishing", "h1")
         self.fish_status = label("Press Start (or F10) with the fishing rod out, facing the sea.", "dim", wrap=True)
-        left.addWidget(self.fish_state)
+        st_row = QHBoxLayout()
+        st_row.setSpacing(10)
+        st_row.addWidget(self.fish_state)
+        self.fish_pill = label("STOPPED", "pill")
+        st_row.addWidget(self.fish_pill, 0, Qt.AlignVCenter)
+        st_row.addStretch(1)
+        left.addLayout(st_row)
         left.addWidget(self.fish_status)
         row.addLayout(left, 1)
-        self.fish_count = label("0 🐟", "big")
+        self.fish_count = label("0", "big")
         self.fish_count.setAlignment(Qt.AlignRight)
         row.addWidget(self.fish_count)
         tl.addLayout(row)
@@ -610,13 +711,16 @@ class Window(QMainWindow):
         self.fish_prog.setObjectName("load")
         self.fish_prog.setRange(0, 100)
         self.fish_prog.setTextVisible(False)
+        self.fish_prog.setFixedHeight(12)
         bars.addWidget(self.fish_prog, 0, 1)
         bars.addWidget(label("Tension", "dim"), 1, 0)
         self.fish_tens = QProgressBar()
-        self.fish_tens.setObjectName("fuel")
+        self.fish_tens.setObjectName("t_reel")
         self.fish_tens.setRange(0, 100)
         self.fish_tens.setTextVisible(False)
-        self.fish_tens.setToolTip("100% = the red line: the fish escapes there. The app lets go well before it.")
+        self.fish_tens.setToolTip("100% = the red line: the fish escapes there. The app lets go well before it. "
+                                  "Green = normal, orange = about to run, red = running.")
+        self.fish_tens.setFixedHeight(12)
         bars.addWidget(self.fish_tens, 1, 1)
         self.fish_reel = label("", "dim")
         bars.addWidget(self.fish_reel, 0, 2, 2, 1)
@@ -650,9 +754,23 @@ class Window(QMainWindow):
         lay.addWidget(top)
 
         st, sl = card("This session")
-        self.fish_stats = label("", "h2")
+        tiles = QHBoxLayout()
+        tiles.setSpacing(10)
+        self.tile_nums = {}
+        for key, cap in (("caught", "CAUGHT"), ("escaped", "GOT AWAY"), ("dropped", "DROPPED"), ("per_hour", "PER HOUR")):
+            t = QFrame()
+            t.setObjectName("tile")
+            tl_ = QVBoxLayout(t)
+            tl_.setContentsMargins(12, 8, 12, 8)
+            tl_.setSpacing(0)
+            n = label("0", "tilenum")
+            tl_.addWidget(n)
+            tl_.addWidget(label(cap, "tilecap"))
+            self.tile_nums[key] = n
+            tiles.addWidget(t, 1)
+        sl.addLayout(tiles)
+        self.fish_stats = label("", "dim")
         self.fish_last = label("", "dim", wrap=True)
-        sl.addWidget(self.fish_stats)
         sl.addWidget(self.fish_last)
         self.fish_learn = label("", "dim", wrap=True)
         sl.addWidget(self.fish_learn)
@@ -762,7 +880,7 @@ class Window(QMainWindow):
     # ---------------------------------------------------------------- "Looking out for" side panel
     def build_watch_panel(self):
         w, l = card("Looking out for")
-        w.setFixedWidth(270)
+        w.setFixedWidth(252)
         l.addWidget(label("What the app is watching for right now.", "dim", wrap=True))
         self.watch_rows = {}
         for key, title in (("panel", "Fishing panel"), ("catch", "“Caught Fish” pop-up"),
@@ -1329,7 +1447,7 @@ class Window(QMainWindow):
             self._watch_t = now
             self.refresh_watch_panel()
         self.fish_status.setText(f.status)
-        self.fish_count.setText(f"{f.caught} 🐟")
+        self.fish_count.setText(str(f.caught))
         st = f.panel if f.state in ("REELING", "MANUAL_REEL") else {"tension": 0, "progress": 0, "mood": None}
         self.fish_prog.setValue(int(min(1.0, st["progress"]) * 100))
         self.fish_tens.setValue(int(min(1.0, st["tension"]) * 100))
@@ -1338,8 +1456,16 @@ class Window(QMainWindow):
         self.fish_seen.setText("Fishing panel: " + (f"seen - tension {pn['tension'] * 100:.0f}%, progress "
                                                      f"{pn['progress'] * 100:.0f}%" if pn.get("visible") else "not on screen"))
         sm = f.summary()
-        self.fish_stats.setText(f"{sm['caught']} caught · {sm['escaped']} got away · {sm.get('dropped', 0)} dropped · "
-                                f"{sm['per_hour']:.0f} per hour")
+        for k, n in self.tile_nums.items():
+            v = sm.get(k, 0) or 0
+            n.setText(f"{v:.0f}" if k == "per_hour" else str(v))
+        mood = st.get("mood") or "reel"
+        want = {"warn": "t_warn", "run": "t_run"}.get(mood, "t_reel")
+        if self.fish_tens.objectName() != want:              # tension bar colour = the game's colour
+            self.fish_tens.setObjectName(want)
+            self.fish_tens.style().unpolish(self.fish_tens)
+            self.fish_tens.style().polish(self.fish_tens)
+        self.set_pills(f)
         inv = sm.get("inventory")
         self.fish_learn.setText("Learned: " + self.fish_mem.summary(f.rod))
         if now - getattr(self, "_seen_t", 0) > 3 and self.pages.currentIndex() == 0:
@@ -1368,7 +1494,7 @@ class Window(QMainWindow):
         if self.fish_popup:
             t, name = self.fish_popup
             self.fish_popup = None
-            self.show_toast("🎣  Fish caught!", name or "Nice catch.")
+            self.show_toast("Fish caught!", name or "Nice catch.")
         if now - getattr(self, "_stats_t", now - 60) > 300:             # every 5 minutes: everything to the database
             self._stats_t = now
             self.sync_stats()
@@ -2656,6 +2782,27 @@ class Loading(QWidget):
         QApplication.processEvents()
 
 
+INSTANCE_NAME = "ch-fishing-%d" % os.getuid()
+
+
+def single_instance():
+    """Returns a server that listens for 'come to the front' from later copies - or None if a copy is already
+    running (it has just been told to come to the front, so this copy should quit)."""
+    from PySide6.QtNetwork import QLocalServer, QLocalSocket
+    sock = QLocalSocket()
+    sock.connectToServer(INSTANCE_NAME)
+    if sock.waitForConnected(500):
+        sock.write(b"show")
+        sock.flush()
+        sock.waitForBytesWritten(500)
+        sock.disconnectFromServer()
+        return None
+    QLocalServer.removeServer(INSTANCE_NAME)          # left over from a crash
+    server = QLocalServer()
+    server.listen(INSTANCE_NAME)
+    return server
+
+
 def main(core_module):
     global core
     core = core_module
@@ -2663,6 +2810,13 @@ def main(core_module):
     app.setApplicationName("CH Fishing")
     app.setQuitOnLastWindowClosed(False)             # the window can be hidden while fishing keeps going
     smoke = os.environ.get("CH_SMOKE") == "1"
+    # one copy only: if CH Fishing is already running (e.g. you clicked it in the Dock while it was tucked away -
+    # it leaves the Dock to float over fullscreen Roblox), bring that one to the front and close this one
+    server = None
+    if not smoke:
+        server = single_instance()
+        if server is None:
+            return 0
     load = None
     if not smoke:
         load = Loading(os.path.join(core.HERE, "AppIcon.png"), f"{core.APP_LABEL}")
@@ -2681,6 +2835,9 @@ def main(core_module):
     if load:
         load.set(40, "Loading your memory from this Mac…")
     win = Window()                                   # local memory, settings, session
+    if server is not None:
+        win._instance_server = server
+        server.newConnection.connect(lambda: (server.nextPendingConnection(), win.bring_back()))
     if load and not smoke:
         load.set(60, "Syncing your memory from the website…")
         pulled = sync_down(win)
@@ -2719,6 +2876,19 @@ def main(core_module):
                 os._exit(1)
 
         def shoot_inner():
+            srv = single_instance()                     # first copy: listens
+            assert srv is not None, "first copy should start"
+            calls = []
+            srv.newConnection.connect(lambda: (srv.nextPendingConnection(), calls.append(1)))
+            assert single_instance() is None, "a second copy must not start"
+            for _ in range(20):
+                app.processEvents()
+                if calls:
+                    break
+                time.sleep(0.05)
+            assert calls, "the running copy should be told to come to the front"
+            win.bring_back()
+            srv.close()
             b = win.boats.add("Motorboat 558")
             win.boats.update(b["id"], path_there=[[["W"], 1.2], [["W", "A"], 0.4]], kind="Motorboat", used=85,
                              capacity=250, move="click")
