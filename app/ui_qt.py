@@ -130,6 +130,19 @@ def GUIDE_FISHING(guide):
     return out
 
 
+def relayout(w):
+    """Re-flow the layouts from a widget up to its page right away (text that grows must push things down)."""
+    while w is not None:
+        w.updateGeometry()
+        lay = w.layout()
+        if lay is not None:
+            lay.invalidate()
+            lay.activate()
+        if isinstance(w, QScrollArea):
+            break
+        w = w.parentWidget()
+
+
 def json_sig(data):
     import json as _json
     return _json.dumps(data, sort_keys=True, default=str)
@@ -1129,6 +1142,8 @@ class Window(QMainWindow):
                 lines.append(f"{g['group']}: " + ", ".join(
                     f"{k} ×{v}" for k, v in sorted(g["species"].items(), key=lambda kv: -kv[1])[:8]))
         self.stats_species.setText("\n".join(lines) or "Nothing special caught yet.")
+        relayout(self.stats_species)
+        relayout(self.stats_table)
 
     # ---------------------------------------------------------------- Settings page
     def page_settings(self, lay):
@@ -2699,7 +2714,8 @@ def main(core_module):
                 win.nav.setCurrentRow(i)
                 win._fm_t = win._seen_t = win._watch_t = win._stats_page_t = 0
                 win.refresh()
-                app.processEvents()
+                for _ in range(3):
+                    app.processEvents()
                 win.grab().save(f"{out}-{i}.png")
             assert win.kept_list.count() >= 1 and win.drop_list.count() >= 1, "keeping / not keeping lists"
             assert "Session code" in win.fish_code.text()
