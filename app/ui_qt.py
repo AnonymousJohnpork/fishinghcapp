@@ -68,6 +68,17 @@ QToolTip {{ background: {C['panel']}; color: {C['ink']}; border: 1px solid {C['l
 """
 
 
+class Slider(QSlider):
+    """Slider that ignores the scroll wheel (scrolling the page never changes a setting by accident)."""
+    def wheelEvent(self, e):
+        e.ignore()
+
+
+class Combo(QComboBox):
+    def wheelEvent(self, e):
+        e.ignore()
+
+
 def GUIDE_FISHING(guide):
     """The guide without the trucking sections."""
     out, keep = [], True
@@ -259,7 +270,7 @@ class Window(QMainWindow):
         self._full_geo = None
         self.front_timer = QTimer(self)
         self.front_timer.timeout.connect(self.check_front)
-        self.front_timer.start(500)
+        self.front_timer.start(800)
 
     def build_mini(self):
         w = QFrame()
@@ -379,7 +390,7 @@ class Window(QMainWindow):
         return cb
 
     def combo(self, values, current, on_change):
-        c = QComboBox()
+        c = Combo()
         c.addItems(values)
         if current in values:
             c.setCurrentText(current)
@@ -608,12 +619,14 @@ class Window(QMainWindow):
             t, name = self.fish_popup
             self.fish_popup = None
             self.show_toast("🎣  Fish caught!", name or "Nice catch.")
-        if f.running and now - getattr(self, "_stats_t", 0) > 120:      # all-time stats to the website
+        if f.running and now - getattr(self, "_stats_t", 0) > 180:      # stats + memory to the website
             self._stats_t = now
             self.sync_stats()
+            self.sync_memory()
         if getattr(self, "_was_fishing", False) and not f.running:     # stopped: save the session
             self.fish_mem.end_session(f.started or now, now, f.caught, f.escaped)
             self.sync_stats()
+            self.sync_memory()
         self._was_fishing = f.running
         if now - getattr(self, "_fish_live_t", 0) > 1 and f.running:
             self._fish_live_t = now
@@ -745,7 +758,11 @@ class Window(QMainWindow):
                                    "profile's top speed.")
         lr.addWidget(self.limit_mode, 1)
         from PySide6.QtWidgets import QSpinBox
-        self.manual_limit = QSpinBox()
+
+        class Spin(QSpinBox):
+            def wheelEvent(self, e):
+                e.ignore()
+        self.manual_limit = Spin()
         self.manual_limit.setRange(5, 120)
         self.manual_limit.setSingleStep(5)
         self.manual_limit.setSuffix(" mph")
@@ -923,7 +940,7 @@ class Window(QMainWindow):
 
     def slider(self, grid, row, text, lo, hi, step, get, put):
         grid.addWidget(label(text), row, 0)
-        sl = QSlider(Qt.Horizontal)
+        sl = Slider(Qt.Horizontal)
         k = round(1 / step) if step < 1 else 1
         sl.setRange(int(lo * k), int(hi * k))
         sl.setSingleStep(max(1, int(step * k)))
@@ -1269,10 +1286,29 @@ class Window(QMainWindow):
             self.session.stop()
             self.session.start(refresh=True)
             old = getattr(self.session, "previous_code", None)
-            self.sync_stats(now=True)                 # all-time stats under the new code...
+            self.sync_stats(now=True)                 # all-time stats and memory under the new code...
+            self.sync_memory(now=True)
             if old:                                   # ...and gone from the old one
                 self.site.stats("delete", self.session.fingerprint(old), self.session.owner_hash())
+                self.site.stats("delete", self.session.fingerprint(old), self.session.owner_hash(), kind="memory")
         threading.Thread(target=work, daemon=True).start()
+
+    def sync_memory(self, now=False):
+        """Upload everything the app has learned to your website (encrypted with your session code), so it's
+        pulled back in when the app starts - on this Mac or another one."""
+        code = self.session.code or self.session.saved_code()
+        if not code or not getattr(self.site, "base", None):
+            return
+
+        def work():
+            blob = self.session.encrypt_for(code, self.fish_mem.snapshot())
+            if blob:
+                self._mem_ok = self.site.stats("put", self.session.fingerprint(code), self.session.owner_hash(),
+                                               blob, kind="memory")
+        if now:
+            work()
+        else:
+            threading.Thread(target=work, daemon=True).start()
 
     def sync_stats(self, now=False):
         """Upload your all-time fishing stats to the website, encrypted with your session code (only someone
@@ -1488,7 +1524,8 @@ class Window(QMainWindow):
         self.refresh_updates()
         if sess.pub.last_error and sess.active:
             self.code_hint.setText(f"Can't reach the notification service: {sess.pub.last_error[:60]}")
-        self.timer.setInterval(250 if (d.running or self.fisher.running) else 500)
+        visible = self.isVisible() and not self.isMinimized()
+        self.timer.setInterval((350 if (d.running or self.fisher.running) else 800) if visible else 2000)
 
     def show_code(self):
         code = self.session.code
@@ -1520,9 +1557,10 @@ class Window(QMainWindow):
     def closeEvent(self, ev):
         self.timer.stop()
         self.fisher.stop_fishing("Quit")
-        try:                                         # make sure everything learned is on disk
+        try:                                         # make sure everything learned is on disk (and on the website)
             self.fish_mem.save()
             self.driver.learner.save(force=True)
+            self.sync_memory(now=True)
         except Exception:
             pass
         self.driver.stop("Quit")
@@ -1533,40 +1571,92 @@ class Window(QMainWindow):
         ev.accept()
 
 
+class Loading(QWidget):
+    """Start-up screen: icon, name, what's happening, progress."""
+
+    def __init__(self, icon_path, label_text):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setFixedSize(420, 300)
+        box = QFrame(self)
+        box.setGeometry(0, 0, 420, 300)
+        box.setStyleSheet(f"QFrame{{background:{C['bg']};border:1px solid {C['line']};border-radius:18px;}}"
+                          f"QLabel{{color:{C['ink']};border:none;background:transparent;}}"
+                          f"QProgressBar{{background:{C['well']};border:none;border-radius:4px;height:8px;}}"
+                          f"QProgressBar::chunk{{background:{C['gps']};border-radius:4px;}}")
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(28, 26, 28, 22)
+        lay.setSpacing(10)
+        ic = QLabel()
+        ic.setAlignment(Qt.AlignCenter)
+        if os.path.isfile(icon_path):
+            ic.setPixmap(QPixmap(icon_path).scaled(104, 104, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        lay.addWidget(ic)
+        t = QLabel("CH Fishing")
+        t.setAlignment(Qt.AlignCenter)
+        t.setStyleSheet("font-size:22px;font-weight:800;")
+        lay.addWidget(t)
+        v = QLabel(label_text)
+        v.setAlignment(Qt.AlignCenter)
+        v.setStyleSheet(f"color:{C['dim']};font-size:12px;")
+        lay.addWidget(v)
+        lay.addStretch(1)
+        self.step = QLabel("Starting…")
+        self.step.setAlignment(Qt.AlignCenter)
+        self.step.setStyleSheet(f"color:{C['dim']};font-size:12px;")
+        lay.addWidget(self.step)
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 100)
+        self.bar.setTextVisible(False)
+        self.bar.setFixedHeight(8)
+        lay.addWidget(self.bar)
+        geo = QGuiApplication.primaryScreen().availableGeometry()
+        self.move(geo.center().x() - 210, geo.center().y() - 150)
+
+    def set(self, pct, text):
+        self.bar.setValue(pct)
+        self.step.setText(text)
+        QApplication.processEvents()
+
+
 def main(core_module):
     global core
     core = core_module
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("CH Fishing")
-    splash = None
-    icon = os.path.join(core.HERE, "AppIcon.png")
-    if os.path.isfile(icon) and os.environ.get("CH_SMOKE") != "1":
-        pm = QPixmap(icon).scaled(220, 220, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-        splash = QSplashScreen(pm)
-        splash.show()
-        splash.showMessage(f"{core.APP_LABEL} · starting…", Qt.AlignBottom | Qt.AlignHCenter, Qt.white)
-        app.processEvents()
+    smoke = os.environ.get("CH_SMOKE") == "1"
+    load = None
+    if not smoke:
+        load = Loading(os.path.join(core.HERE, "AppIcon.png"), f"{core.APP_LABEL}")
+        load.show()
+        load.set(5, "Starting…")
     try:
+        if load:
+            load.set(15, "Loading screen reading and text recognition…")
         core.load_modules()
     except ImportError as e:
+        if load:
+            load.close()
         QMessageBox.critical(None, "CH Fishing", f"Missing package: {e.name}.\nDelete ~/Library/Application Support/"
                              "CH Trucking/venv and open the app again to reinstall.")
         return 1
-    if splash:
-        splash.showMessage(f"{core.APP_LABEL} · loading your memory…", Qt.AlignBottom | Qt.AlignHCenter, Qt.white)
-        app.processEvents()
-    win = Window()                                   # loads fishing memory, driving memory, routes, references
-    if splash:
+    if load:
+        load.set(40, "Loading your memory from this Mac…")
+    win = Window()                                   # local memory, settings, session
+    if load and not smoke:
+        load.set(60, "Syncing your memory from the website…")
+        pulled = sync_down(win)
         c = win.fish_mem.counts()
-        splash.showMessage(f"Memory loaded: {c['catches']} catches · {c['species']} species · "
-                           f"{len(win.driver.memory.routes())} routes", Qt.AlignBottom | Qt.AlignHCenter, Qt.white)
-        app.processEvents()
-        time.sleep(0.6)
+        load.set(85, ("Memory updated from the website · " if pulled else "Memory loaded · ")
+                 + f"{c['catches']} catches, {c['species']} species")
+        time.sleep(0.4)
+        load.set(100, "Ready")
+        time.sleep(0.2)
     win.show()
+    if load:
+        load.close()
     QTimer.singleShot(300, win.apply_fullscreen_overlay)
-    if splash:
-        splash.finish(win)
-    if os.environ.get("CH_SMOKE") == "1":            # automatic build check: open, render, screenshot, quit
+    if smoke:                                        # automatic build check: open, render, screenshot, quit
         out = os.environ.get("CH_SMOKE_OUT", "ui-preview")
 
         def shoot():
@@ -1578,7 +1668,30 @@ def main(core_module):
             win.refresh()
             app.processEvents()
             win.grab().save(f"{out}-mini.png")
+            ld = Loading(os.path.join(core.HERE, "AppIcon.png"), core.APP_LABEL)
+            ld.set(60, "Syncing your memory from the website…")
+            ld.grab().save(f"{out}-loading.png")
             win.close()
             app.quit()
         QTimer.singleShot(2500, shoot)
     return app.exec()
+
+
+def sync_down(win, timeout=6.0):
+    """Pull the memory saved on your website (if it's newer than this Mac's). Never blocks start-up for long."""
+    code = win.session.saved_code()
+    if not code or not getattr(win.site, "base", None):
+        return False
+    result = {}
+
+    def work():
+        blob = win.site.fetch_store("memory", win.session.fingerprint(code))
+        snap = win.session.decrypt_for(code, blob) if blob else None
+        result["ok"] = win.fish_mem.adopt(snap) if snap else False
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    t0 = time.time()
+    while t.is_alive() and time.time() - t0 < timeout:
+        QApplication.processEvents()
+        time.sleep(0.05)
+    return bool(result.get("ok"))

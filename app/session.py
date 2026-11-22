@@ -269,6 +269,15 @@ class Session:
     def owner_hash(self):
         return hashlib.sha256(self._saved_code()[1].encode()).hexdigest()
 
+    def decrypt_for(self, code, text):
+        try:
+            return decrypt(derive_key(code), text) if (AESGCM and text) else None
+        except Exception:
+            return None
+
+    def saved_code(self):
+        return self._saved_code()[0]
+
     def encrypt_for(self, code, obj):
         return encrypt(derive_key(code), obj) if AESGCM else None
 

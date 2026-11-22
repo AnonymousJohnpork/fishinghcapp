@@ -54,7 +54,7 @@ class FishMemory:
         self.data.setdefault("fish", {})
         self.data.setdefault("manual", {"release": None, "press": None, "n": 0})
         self.data.setdefault("timing", {"inv_open": 0.6, "tip": 0.3})
-        self.save()
+        self.save(touch=False)                       # (a fresh, empty memory never looks newer than the website's)
 
     # ---------------------------------------------------------------- reeling
     def rod(self, name):
@@ -243,8 +243,29 @@ class FishMemory:
                          "manual": {"release": None, "press": None, "n": 0}, "timing": {"inv_open": 0.6, "tip": 0.3}}
         self.save()
 
-    def save(self):
+    def snapshot(self):
+        """Everything learned, for syncing through your website (encrypted before it leaves this Mac)."""
         with self.lock:
+            return {"v": 1, "updated": self.data.get("_updated", 0), "fishing": json.loads(json.dumps(self.data))}
+
+    def adopt(self, snap):
+        """Use memory pulled from the website if it's newer than what's on this Mac. True if adopted."""
+        if not isinstance(snap, dict) or snap.get("v") != 1 or not isinstance(snap.get("fishing"), dict):
+            return False
+        if snap.get("updated", 0) <= self.data.get("_updated", 0):
+            return False
+        with self.lock:
+            self.data = snap["fishing"]
+            for k, v in (("rods", {}), ("cast", {"holds": {}, "aims": {}, "waits": []}), ("fish", {}),
+                         ("manual", {"release": None, "press": None, "n": 0}), ("timing", {"inv_open": 0.6, "tip": 0.3})):
+                self.data.setdefault(k, v)
+        self.save(touch=False)
+        return True
+
+    def save(self, touch=True):
+        with self.lock:
+            if touch:
+                self.data["_updated"] = round(time.time(), 3)
             text = json.dumps(self.data)
             try:
                 self.db.execute("INSERT OR REPLACE INTO memory (name, data, updated) VALUES ('fishing', ?, ?)",

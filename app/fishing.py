@@ -338,9 +338,9 @@ class Fisher(threading.Thread):
                 self.stop_fishing(f"Error: {e}")
             busy = self.running and self.state == "REELING"
             if self.running:
-                idle = 1 / 45 if busy else 0.1            # 45x a second while reeling
+                idle = 1 / 45 if busy else 0.15           # 45x a second while reeling, ~7x while waiting
             else:
-                idle = 0.05 if self.panel.get("visible") else 0.3   # watching you reel by hand
+                idle = 0.05 if self.panel.get("visible") else 0.6   # watching you reel by hand
             time.sleep(max(0.0, idle - (time.time() - t0)))
 
     def tick(self, now):
@@ -349,7 +349,7 @@ class Fisher(threading.Thread):
             # still watch so the Fishing page can show whether the panel is seen - and while YOU reel by hand,
             # learn the tension where you let go and press again
             fast = self.panel.get("visible")
-            if now - getattr(self, "_peek_t", 0) > (0.06 if fast else 0.5):
+            if now - getattr(self, "_peek_t", 0) > (0.06 if fast else 1.2):
                 self._peek_t = now
                 self.panel = read_panel(self.io.grab_panel(), self.cache)
                 if self.panel.get("visible") and self.memory and self.panel.get("mood") in ("reel", None):

@@ -162,3 +162,19 @@ Each update replaces the **whole** site, including `downloads/`, and removes fil
 - The dashboard shows *Web.1.0.01* at the bottom and the changelog loads.
 - The Download page shows the version, size and fingerprint, and the button downloads the file.
 - Start a session in the Mac app, type the code on your phone: it should say **Live**.
+
+## Optional: MySQL storage
+The app syncs its learned memory and all-time stats to your site (encrypted with each user's session code).
+By default they're files in `server/data/`. To keep them in MySQL instead, add to `.env`:
+
+```
+MYSQL_HOST=127.0.0.1
+MYSQL_PORT=3306
+MYSQL_USER=chfishing
+MYSQL_PASSWORD=your-password
+MYSQL_DATABASE=chfishing
+```
+
+and make sure `npm install` has run (the Pterodactyl Node egg does it; it installs the optional `mysql2`
+package from package.json). The server creates its table (`ch_store`) by itself and falls back to files if
+MySQL can't be reached. The database only ever holds encrypted data.

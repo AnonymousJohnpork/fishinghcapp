@@ -197,6 +197,51 @@ const dlFails = new Map();                                   // ip -> {n, until}
 const SESSION_CODE_TTL = 30 * 24 * 3600 * 1000;
 const STATS_DIR = path.join(DATA, "stats");
 fs.mkdirSync(STATS_DIR, {recursive: true, mode: 0o700});
+
+// Encrypted per-code storage (all-time stats + the app's learned memory). Uses MySQL when MYSQL_HOST is set in
+// .env (and the mysql2 package is installed: npm install), otherwise files in server/data/. Either way the
+// server only ever holds data encrypted with the user's session code.
+const store = (() => {
+  const kinds = new Set(["stats", "memory"]);
+  const fileOf = (kind, fp) => path.join(kind === "stats" ? STATS_DIR : path.join(DATA, "memory"), fp + ".txt");
+  fs.mkdirSync(path.join(DATA, "memory"), {recursive: true, mode: 0o700});
+  const files = {
+    name: "files",
+    async get(kind, fp) { try { return await fsp.readFile(fileOf(kind, fp), "utf8"); } catch (e) { return null; } },
+    async put(kind, fp, blob) { await fsp.writeFile(fileOf(kind, fp), blob, {mode: 0o600}); },
+    async del(kind, fp) { await fsp.rm(fileOf(kind, fp), {force: true}); },
+  };
+  if (!process.env.MYSQL_HOST) return {kinds, ...files};
+  let mysql;
+  try { mysql = require("mysql2/promise"); }
+  catch (e) { console.log("MYSQL_HOST is set but the mysql2 package isn't installed (run: npm install) - using files"); return {kinds, ...files}; }
+  const pool = mysql.createPool({host: process.env.MYSQL_HOST, port: Number(process.env.MYSQL_PORT || 3306),
+    user: process.env.MYSQL_USER, password: process.env.MYSQL_PASSWORD, database: process.env.MYSQL_DATABASE,
+    connectionLimit: 4, ssl: process.env.MYSQL_SSL === "1" ? {} : undefined});
+  const ready = pool.query(`CREATE TABLE IF NOT EXISTS ch_store (kind VARCHAR(16) NOT NULL, fp CHAR(64) NOT NULL,
+      data MEDIUMTEXT NOT NULL, updated BIGINT NOT NULL, PRIMARY KEY (kind, fp))`)
+    .then(() => console.log("Storage: MySQL"))
+    .catch(e => { console.log("MySQL not reachable (" + e.code + ") - using files"); throw e; });
+  let ok = true;
+  ready.catch(() => { ok = false; });
+  return {
+    kinds, name: "mysql",
+    async get(kind, fp) {
+      if (!ok) return files.get(kind, fp);
+      try { await ready; const [r] = await pool.query("SELECT data FROM ch_store WHERE kind=? AND fp=?", [kind, fp]); return r.length ? r[0].data : null; }
+      catch (e) { return files.get(kind, fp); }
+    },
+    async put(kind, fp, blob) {
+      if (!ok) return files.put(kind, fp, blob);
+      try { await ready; await pool.query("REPLACE INTO ch_store (kind, fp, data, updated) VALUES (?,?,?,?)", [kind, fp, blob, now()]); }
+      catch (e) { return files.put(kind, fp, blob); }
+    },
+    async del(kind, fp) {
+      await files.del(kind, fp);
+      if (ok) try { await ready; await pool.query("DELETE FROM ch_store WHERE kind=? AND fp=?", [kind, fp]); } catch (e) {}
+    },
+  };
+})();
 let sessionCodes = readJSON(F.sessionCodes, {}) || {};
 let sessionCodesDirty = false;
 const claimHits = new Map();                                 // in memory only, cleared every few minutes
@@ -706,17 +751,18 @@ const server = http.createServer(async (req, res) => {
     }
     // All-time stats per session code, stored ENCRYPTED with that code (the server can't read them; the
     // dashboard decrypts them in your browser). Only the code's owner (the app that registered it) can write.
-    if (route.startsWith("/api/stats/")) {
+    const sm = route.match(/^\/api\/(stats|memory)\/(get|put|delete)$/);
+    if (sm) {
+      const kind = sm[1], action = sm[2];
       const ip = clientIp(req);
       if (claimThrottled(ip)) return sendErr(res, 429, "too many requests, wait a few minutes");
-      const isGet = route === "/api/stats/get" && req.method === "GET";
+      const isGet = action === "get" && req.method === "GET";
       const b = isGet ? {fp: url.searchParams.get("fp")} : await readJsonBody(req).catch(() => ({}));
       const fp = String(b.fp || "");
       if (!/^[a-f0-9]{64}$/.test(fp)) return sendErr(res, 400, "bad request");
-      const file = path.join(STATS_DIR, fp + ".txt");
       if (isGet) {
-        try { return send(res, 200, {blob: await fsp.readFile(file, "utf8")}); }
-        catch (e) { return sendErr(res, 404, "no stats yet"); }
+        const blob = await store.get(kind, fp);
+        return blob ? send(res, 200, {blob}) : sendErr(res, 404, "nothing saved yet");
       }
       if (req.method !== "POST") return sendErr(res, 405, "method not allowed");
       const owner = String(b.owner || "");
@@ -724,18 +770,13 @@ const server = http.createServer(async (req, res) => {
       const o = sha256("owner|" + owner);
       const e = sessionCodes[fp];
       if (e && e.owner !== o && now() - e.seen < SESSION_CODE_TTL) { claimFailed(ip); return sendErr(res, 403, "not your code"); }
-      if (route === "/api/stats/delete") {
-        await fsp.rm(file, {force: true});
-        return send(res, 200, {ok: true});
-      }
-      if (route === "/api/stats/put") {
-        const blob = String(b.blob || "");
-        if (!/^hc1\.[A-Za-z0-9+/=]{20,131072}$/.test(blob)) return sendErr(res, 400, "bad data");
-        sessionCodes[fp] = {owner: o, seen: now()}; sessionCodesDirty = true;   // using it keeps the code reserved
-        await fsp.writeFile(file, blob, {mode: 0o600});
-        return send(res, 200, {ok: true});
-      }
-      return sendErr(res, 404, "not found");
+      if (action === "delete") { await store.del(kind, fp); return send(res, 200, {ok: true}); }
+      const blob = String(b.blob || "");
+      const max = kind === "memory" ? 180000 : 131072;
+      if (blob.length > max + 8 || !/^hc1\.[A-Za-z0-9+/=]{20,}$/.test(blob)) return sendErr(res, 400, "bad data");
+      sessionCodes[fp] = {owner: o, seen: now()}; sessionCodesDirty = true;   // using it keeps the code reserved
+      await store.put(kind, fp, blob);
+      return send(res, 200, {ok: true});
     }
     if (route === "/api/ping" && req.method === "POST") {
       const b = await readJsonBody(req).catch(() => ({}));

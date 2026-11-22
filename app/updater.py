@@ -295,12 +295,22 @@ class SiteLink:
         except Exception:
             return None
 
-    def stats(self, action, fp, owner=None, blob=None):
-        """Your encrypted all-time stats on the website: action 'put' / 'delete'. True if it worked."""
+    def fetch_store(self, kind, fp):
+        """Encrypted blob saved for your code ('stats' or 'memory'), or None."""
+        if not self.base:
+            return None
+        try:
+            data, _ = _fetch(self.base + f"api/{kind}/get?fp={fp}", 512 * 1024)
+            return json.loads(data).get("blob")
+        except Exception:
+            return None
+
+    def stats(self, action, fp, owner=None, blob=None, kind="stats"):
+        """Your encrypted data on the website (kind 'stats' or 'memory'): action 'put' / 'delete'."""
         if not self.base:
             return False
         body = json.dumps({k: v for k, v in (("fp", fp), ("owner", owner), ("blob", blob)) if v is not None}).encode()
-        req = urllib.request.Request(self.base + f"api/stats/{action}", data=body, method="POST",
+        req = urllib.request.Request(self.base + f"api/{kind}/{action}", data=body, method="POST",
                                      headers={"Content-Type": "application/json", "User-Agent": "hc-driver"})
         try:
             net.urlopen(req, timeout=10).read(256)

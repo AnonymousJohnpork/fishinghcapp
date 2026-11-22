@@ -1,11 +1,14 @@
 {
-  "name": "ch-trucking-site",
-  "version": "1.2.0",
+  "name": "ch-fishing-site",
+  "version": "1.2.1",
   "private": true,
-  "description": "CH Trucking website + admin (no dependencies)",
+  "description": "CH Fishing website + admin (no required dependencies; mysql2 is optional for MySQL storage)",
   "main": "server/server.js",
   "scripts": {
     "start": "node server/server.js"
+  },
+  "optionalDependencies": {
+    "mysql2": "^3.11.0"
   },
   "engines": {
     "node": ">=18"

@@ -4,6 +4,12 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.5.01 (2026-11-21): Loading screen + memory sync
+- New loading screen: shows what it's doing (loading your memory, syncing from the website) with a progress bar
+- Everything the app learns is saved to your website too (encrypted with your session code) and pulled back in when the app starts - on this Mac or another one; the newer memory wins
+- Sliders and dropdowns no longer change when you scroll the page with the mouse wheel
+- Uses less CPU while idle or waiting for a bite, and refreshes the window less often when it's in the background
+
 ### vA1.5.00 (2026-11-21): CH Fishing
 - Renamed to CH Fishing with a new icon; the app is fishing-only now (trucking removed)
 - All-time stats: total fish, every species with its biggest catch, time spent fishing and your sessions - saved to your website for your session code, encrypted so only someone with the code can read them
@@ -190,6 +196,10 @@ The website shows this from `changelog.json`, which is the source of truth.
 - Finds the HUD in fullscreen or windowed mode; route profiles with per-route tuning
 
 ## Website
+
+### Web.1.2.01 (2026-11-21): Memory sync + MySQL
+- Stores the app's learned memory for each session code (encrypted - the server can't read it), so the app pulls it back in when it starts
+- Optional MySQL storage: set MYSQL_* in .env (see SETUP); otherwise files in server/data
 
 ### Web.1.2.00 (2026-11-21): CH Fishing website
 - The website is now CH Fishing: new name, icon and favicon; trucking removed
