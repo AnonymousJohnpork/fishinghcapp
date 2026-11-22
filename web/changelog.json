@@ -485,6 +485,14 @@
   ],
   "web": [
     {
+      "version": "Web.1.3.01",
+      "date": "2026-11-22",
+      "title": "Never served stale",
+      "changes": [
+        "The version list, changelog, live data, every API answer and the app downloads are marked 'never store' for Cloudflare and other caches (Cache-Control, CDN-Cache-Control, Cloudflare-CDN-Cache-Control), so the app can't be offered an old version again"
+      ]
+    },
+    {
       "version": "Web.1.3.00",
       "date": "2026-11-22",
       "title": "Live sessions through your website",

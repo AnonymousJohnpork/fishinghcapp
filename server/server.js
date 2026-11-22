@@ -87,9 +87,14 @@ const SEC_HEADERS = {
   "Cross-Origin-Resource-Policy": "same-origin",
   "Strict-Transport-Security": "max-age=31536000",
 };
+// never kept by a cache in between (Cloudflare): the version list, changelog, downloads and every JSON/API answer
+// must be fresh - a cached downloads.json kept offering apps an old version
+const NO_STORE = {"Cache-Control": "no-store, max-age=0", "CDN-Cache-Control": "no-store", "Cloudflare-CDN-Cache-Control": "no-store"};
+
 function send(res, status, body, type = "application/json; charset=utf-8", extra = {}) {
   const buf = Buffer.isBuffer(body) ? body : Buffer.from(typeof body === "string" ? body : JSON.stringify(body));
-  res.writeHead(status, {...SEC_HEADERS, "Content-Type": type, "Content-Length": buf.length, "Cache-Control": "no-cache", ...extra});
+  const fresh = String(type).startsWith("application/json") ? NO_STORE : {"Cache-Control": "no-cache"};
+  res.writeHead(status, {...SEC_HEADERS, "Content-Type": type, "Content-Length": buf.length, ...fresh, ...extra});
   res.end(buf);
 }
 const sendErr = (res, status, msg) => send(res, status, {error: msg});
@@ -410,7 +415,8 @@ async function serveFile(req, res, file, extra = {}) {
     const st = await fsp.stat(file);
     if (!st.isFile()) return sendErr(res, 404, "not found");
     const type = TYPES[path.extname(file)] || "application/octet-stream";
-    res.writeHead(200, {...SEC_HEADERS, "Content-Type": type, "Content-Length": st.size, "Cache-Control": "no-cache", ...extra});
+    const fresh = /\.(json|zip|dmg|pkg)$/.test(file) ? NO_STORE : {"Cache-Control": "no-cache"};   // never a stale copy
+    res.writeHead(200, {...SEC_HEADERS, "Content-Type": type, "Content-Length": st.size, ...fresh, ...extra});
     if (req.method === "HEAD") return res.end();
     fs.createReadStream(file).pipe(res);
   } catch (e) { sendErr(res, 404, "not found"); }
@@ -828,9 +834,9 @@ const server = http.createServer(async (req, res) => {
       const dl = effective("downloads").obj;
       if (!dl) return sendErr(res, 404, "not found");
       if (String(req.headers["user-agent"] || "").startsWith("hc-driver-updater")) { day().checks += 1; statsDirty = true; }
-      return send(res, 200, site.maintenance.on ? {...dl, paused: true} : dl);
+      return send(res, 200, site.maintenance.on ? {...dl, paused: true} : dl, undefined, NO_STORE);
     }
-    if (route === "/changelog.json") { const c = effective("changelog").obj; return c ? send(res, 200, c) : sendErr(res, 404, "not found"); }
+    if (route === "/changelog.json") { const c = effective("changelog").obj; return c ? send(res, 200, c, undefined, NO_STORE) : sendErr(res, 404, "not found"); }
 
     const dm = route.match(/^\/downloads\/(CH_Fishing_mac\.zip|CH_Fishing\.dmg|CH_Trucking_mac\.zip|CH_Trucking\.dmg)$/);
     if (dm) {

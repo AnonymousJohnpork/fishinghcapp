@@ -4,7 +4,7 @@
 (() => {
 "use strict";
 const $ = id => document.getElementById(id);
-const WEB_VERSION = "Web.1.3.00";
+const WEB_VERSION = "Web.1.3.01";
 const STAGE = "Alpha";                    // release stage shown next to versions (versions themselves stay plain)
 const RELAY = String((window.HC_CONFIG || {}).relay || "https://ntfy.sh").replace(/\/+$/, "");
 const ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";

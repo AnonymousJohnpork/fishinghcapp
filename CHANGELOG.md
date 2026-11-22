@@ -278,6 +278,9 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Website
 
+### Web.1.3.01 (2026-11-22): Never served stale
+- The version list, changelog, live data, every API answer and the app downloads are marked 'never store' for Cloudflare and other caches (Cache-Control, CDN-Cache-Control, Cloudflare-CDN-Cache-Control), so the app can't be offered an old version again
+
 ### Web.1.3.00 (2026-11-22): Live sessions through your website
 - The dashboard now gets your live session straight from your website (the app sends it every few seconds, encrypted with your code) - no longer depends on the ntfy.sh relay, which stays as a fallback
 - Clear status: 'Connected - waiting for the app' until data arrives, and a message if nothing comes from the app
