@@ -1,0 +1,13 @@
+{
+  "name": "ch-trucking-site",
+  "version": "1.1.4",
+  "private": true,
+  "description": "CH Trucking website + admin (no dependencies)",
+  "main": "server/server.js",
+  "scripts": {
+    "start": "node server/server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

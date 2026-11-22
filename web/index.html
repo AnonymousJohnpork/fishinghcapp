@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- Strict security policy: only this site's own files may run; the only outside
+     connection allowed is the relay. If you self-host ntfy, change https://ntfy.sh
+     here AND in config.js. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://ntfy.sh; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#16181c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="CH Trucking">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+<title>CH Trucking</title>
+</head>
+<body>
+<div class="wrap">
+<nav class="nav"><a class="brand" href="./"><img src="icon.svg" alt="" width="28" height="28">CH Trucking</a>
+  <span class="links"><a href="./" aria-current="page">Dashboard</a><a href="download.html">Download</a><a class="admin-link" href="admin">Admin</a></span></nav>
+
+<div class="announce hide" id="announce" role="status"></div>
+
+<section id="join">
+  <h1>CH Trucking</h1>
+  <div class="road"></div>
+  <div class="home-grid">
+  <div class="panel join-panel">
+    <h2>Enter session code</h2>
+    <p class="dim small">Shown in the CH Trucking app on your Mac when a session starts. Each code stops working when that session ends.</p>
+    <form id="joinForm" autocomplete="off">
+      <input id="codeIn" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXXX-XXXXX" maxlength="11" aria-label="Session code" inputmode="text">
+      <label class="check"><input type="checkbox" id="remember"> Remember on this device</label>
+      <div class="row"><button type="submit">Connect</button></div>
+      <div class="err" id="joinErr" role="alert"></div>
+    </form>
+  </div>
+  <div class="panel join-panel get-app">
+    <h2>Get the Mac app</h2>
+    <p class="dim small">Drives the contract for you, logs every delivery, and shows your session code for this page.</p>
+    <img class="get-icon" src="icon.svg" alt="" width="96" height="96">
+    <a class="btn" id="homeDl" href="download.html">Get the app</a>
+    <div class="dim small dl-sub" id="homeDlInfo">Access code required · macOS 11 or later</div>
+    <a class="small" href="download.html">Install steps &amp; requirements</a>
+  </div>
+  </div>
+  <p class="dim small privacy">Private by design: no accounts, no tracking, no IP logging. Session data is end-to-end encrypted with your code.</p>
+</section>
+
+<section id="dash" class="hide">
+  <div class="top">
+    <span class="code" id="codeOut"></span>
+    <span class="pill"><span class="dot" id="dot"></span><span id="conn">Connecting…</span></span>
+  </div>
+
+  <div class="grid">
+    <div class="col">
+      <div class="panel">
+        <div class="hero">
+          <div>
+            <div class="dim small">Earned this session</div>
+            <div class="big num" id="earned">$0</div>
+          </div>
+          <div class="right">
+            <div class="dim small">Per hour</div>
+            <div class="num mid" id="perHour">$0</div>
+          </div>
+        </div>
+        <div class="kpis">
+          <div class="kpi"><div class="num" id="trips">0</div><div class="lab">Trips</div></div>
+          <div class="kpi"><div class="num" id="mins">0m</div><div class="lab">Session time</div></div>
+          <div class="kpi"><div class="num" id="dist">0</div><div class="lab">Distance</div></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="dim small">Right now</div>
+        <div class="state" id="state">Waiting for data</div>
+        <div class="dim small" id="detail"></div>
+        <div class="gauge"><div class="lab"><span>Trailer load</span><span id="loadPct">–</span></div><div class="bar load"><i id="loadBar"></i></div></div>
+        <div class="gauge"><div class="lab"><span>Fuel</span><span id="fuelPct">–</span></div><div class="bar fuel" id="fuelWrap"><i id="fuelBar"></i></div></div>
+        <div class="dim small offer" id="offer"></div>
+      </div>
+
+      <div class="panel">
+        <h2>Alerts</h2>
+        <p class="dim small">For alerts with your phone locked, install the free <b>ntfy</b> app and subscribe to this topic:</p>
+        <div class="code topic" id="topicOut">–</div>
+        <div class="row">
+          <a class="btn" id="ntfyLink" href="#" rel="noopener noreferrer" target="_blank">Open in ntfy</a>
+          <button class="ghost" id="notifyBtn" type="button">Alerts in this page</button>
+        </div>
+        <div class="dim small" id="notifyMsg"></div>
+      </div>
+    </div>
+
+    <div class="col">
+      <div class="panel">
+        <h2>Trips</h2>
+        <table><thead><tr><th>Time</th><th>Distance</th><th class="r">Min</th><th class="r">Earned</th></tr></thead>
+        <tbody id="tripRows"></tbody></table>
+        <div class="empty" id="noTrips">No deliveries yet this session.</div>
+      </div>
+      <div class="panel">
+        <h2>Activity</h2>
+        <ul class="feed" id="feed"></ul>
+      </div>
+      <div class="panel">
+        <div class="cl-head"><h2>Changelog</h2><span class="tag" id="appTag"></span></div>
+        <div class="dim small" id="appStatus"></div>
+        <div id="changelogDash" class="changelog"></div>
+      </div>
+      <div class="row foot"><button class="ghost" id="leave" type="button">Use a different code</button></div>
+    </div>
+  </div>
+</section>
+<footer class="ver dim small"><span id="webVer"></span> · <span id="appVerFoot">Latest app: –</span></footer>
+</div>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

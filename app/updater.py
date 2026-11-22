@@ -1,0 +1,244 @@
+"""
+In-app updates.
+
+  1. Reads downloads.json from the update URL (your website or the GitHub repo), over HTTPS only.
+  2. If it lists a newer vA version, the app offers to install it.
+  3. Downloads the update zip, then checks:
+       - its size and SHA-256 fingerprint match downloads.json
+       - its Ed25519 signature, if the app has a public key (update_key.pub; see macos/make_signing_key.py)
+       - every file is inside "CH Trucking.app/" (no path tricks, no symlinks)
+       - the new app's APP_VERSION matches what was offered
+  4. Swaps the app bundle after this app quits, keeps a backup until the new one is in place,
+     and reopens CH Trucking. Nothing is sent to any server; it only downloads.
+"""
+import base64
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import tempfile
+import urllib.parse
+import urllib.request
+
+import net
+import zipfile
+
+VERSION_RE = re.compile(r"^vA(\d{1,3})\.(\d{1,3})\.(\d{2})$")
+MAX_MANIFEST = 64 * 1024
+MAX_ZIP = 300 * 1024 * 1024
+TRUSTED_EXTRA_HOSTS = {"raw.githubusercontent.com", "github.com", "objects.githubusercontent.com"}
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def parse(v):
+    m = VERSION_RE.match(v or "")
+    return tuple(int(x) for x in m.groups()) if m else None
+
+
+def is_newer(candidate, current):
+    a, b = parse(candidate), parse(current)
+    return bool(a and b and a > b)
+
+
+def public_key():
+    """Base64 Ed25519 public key shipped with the app, or None."""
+    try:
+        with open(os.path.join(HERE, "update_key.pub")) as f:
+            k = f.read().strip()
+        return k or None
+    except OSError:
+        return None
+
+
+def _fetch(url, limit):
+    req = urllib.request.Request(url, headers={"User-Agent": "hc-driver-updater", "Cache-Control": "no-cache"})
+    with net.urlopen(req, timeout=20) as r:
+        final = r.geturl()
+        if not final.startswith("https://"):
+            raise ValueError("update must come over https")
+        data = r.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("download too large")
+    return data, final
+
+
+class UpdateError(Exception):
+    pass
+
+
+class Updater:
+    def __init__(self, current_version, manifest_url):
+        self.current = current_version
+        self.manifest_url = manifest_url
+        self.pubkey = public_key()
+
+    def _allowed(self, url):
+        u = urllib.parse.urlsplit(url)
+        manifest_host = urllib.parse.urlsplit(self.manifest_url).hostname
+        return u.scheme == "https" and (u.hostname == manifest_host or u.hostname in TRUSTED_EXTRA_HOSTS)
+
+    # ------------------------------------------------------------ check
+    def check(self):
+        """Returns info dict if a newer version is available, else None. Raises on network errors."""
+        if not self.manifest_url.startswith("https://"):
+            raise UpdateError("update URL must start with https://")
+        data, final = _fetch(self.manifest_url, MAX_MANIFEST)
+        m = json.loads(data.decode("utf-8"))
+        if m.get("paused"):                       # site is in maintenance mode: no update offers
+            return None
+        version = m.get("version")
+        if not parse(version) or not is_newer(version, self.current):
+            return None
+        rel = m.get("update_file") or m.get("file") or ""
+        sha = m.get("update_sha256") or m.get("sha256") or ""
+        if not re.fullmatch(r"[\w.\-/]+\.zip", rel) or not re.fullmatch(r"[a-f0-9]{64}", sha):
+            raise UpdateError("update listing is incomplete")
+        url = urllib.parse.urljoin(final, rel)
+        if not self._allowed(url):
+            raise UpdateError("update file is on an untrusted server")
+        return {"version": version, "url": url, "sha256": sha, "size": int(m.get("update_size") or m.get("size") or 0),
+                "signature": m.get("signature") or "", "date": str(m.get("date", ""))[:10]}
+
+    # ------------------------------------------------------------ install
+    def bundle_path(self):
+        """…/CH Trucking.app if running from the packaged app, else None."""
+        p = os.path.abspath(os.path.join(HERE, "..", ".."))
+        return p if p.endswith(".app") and os.path.isdir(os.path.join(p, "Contents", "MacOS")) else None
+
+    def update_key(self):
+        try:
+            with open(os.path.join(HERE, "site.json")) as f:
+                return str(json.load(f).get("update_key", ""))[:100]
+        except (OSError, ValueError):
+            return ""
+
+    def download_and_prepare(self, info, progress=lambda pct: None):
+        """Download + verify + extract. Returns path of the new .app (in a temp folder)."""
+        bundle = self.bundle_path()
+        if not bundle:
+            raise UpdateError("updates install into the packaged app only (you're running from source)")
+        req = urllib.request.Request(info["url"], headers={"User-Agent": "hc-driver-updater",
+                                                           "X-CH-Update-Key": self.update_key()})
+        h = hashlib.sha256()
+        tmp = tempfile.mkdtemp(prefix="hcd-update-")
+        zpath = os.path.join(tmp, "update.zip")
+        got = 0
+        with net.urlopen(req, timeout=60) as r, open(zpath, "wb") as out:
+            if not r.geturl().startswith("https://") or not self._allowed(r.geturl()):
+                raise UpdateError("download was redirected to an untrusted server")
+            total = info["size"] or int(r.headers.get("Content-Length") or 0)
+            while True:
+                chunk = r.read(256 * 1024)
+                if not chunk:
+                    break
+                got += len(chunk)
+                if got > MAX_ZIP:
+                    raise UpdateError("download too large")
+                h.update(chunk)
+                out.write(chunk)
+                if total:
+                    progress(min(99, int(got * 100 / total)))
+        if info["size"] and got != info["size"]:
+            raise UpdateError("download size doesn't match")
+        if h.hexdigest() != info["sha256"]:
+            raise UpdateError("download fingerprint doesn't match - not installed")
+        if self.pubkey:
+            self._verify_signature(zpath, info.get("signature", ""))
+
+        dest = os.path.join(tmp, "new")
+        os.makedirs(dest)
+        with zipfile.ZipFile(zpath) as z:
+            for zi in z.infolist():
+                name = zi.filename
+                mode = (zi.external_attr >> 16) & 0o170000
+                if (not name.startswith("CH Trucking.app/") or name.startswith("/") or ".." in name.split("/")
+                        or "\\" in name or mode == stat.S_IFLNK):
+                    raise UpdateError(f"unsafe file in update: {name[:60]}")
+            z.extractall(dest)
+            for zi in z.infolist():   # keep executable bits (zipfile drops them)
+                perm = (zi.external_attr >> 16) & 0o777
+                if perm and not zi.is_dir():
+                    os.chmod(os.path.join(dest, zi.filename), perm)
+        new_app = os.path.join(dest, "CH Trucking.app")
+        src = os.path.join(new_app, "Contents", "Resources", "hc_driver.py")
+        try:
+            with open(src) as f:
+                m = re.search(r'APP_VERSION = "([^"]+)"', f.read())
+        except OSError:
+            m = None
+        if not m or m.group(1) != info["version"]:
+            raise UpdateError("the downloaded app isn't the version that was offered")
+        progress(100)
+        return new_app
+
+    def _verify_signature(self, zpath, sig_b64):
+        try:
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+            key = Ed25519PublicKey.from_public_bytes(base64.b64decode(self.pubkey))
+            with open(zpath, "rb") as f:
+                key.verify(base64.b64decode(sig_b64), f.read())
+        except Exception:
+            raise UpdateError("update signature is missing or invalid - not installed")
+
+    def install_and_relaunch(self, new_app):
+        """Starts a helper that waits for this app to quit, swaps the bundle and reopens it."""
+        bundle = self.bundle_path()
+        target = os.path.join(os.path.dirname(bundle), "CH Trucking.app")   # renamed apps move to the new name
+        script = os.path.join(os.path.dirname(new_app), "swap.sh")
+        with open(script, "w") as f:
+            f.write('''#!/bin/bash
+PID="$1"; OLD="$2"; NEW="$3"; TARGET="$4"; BACKUP="$OLD.previous"
+for i in $(seq 1 100); do kill -0 "$PID" 2>/dev/null || break; sleep 0.2; done
+rm -rf "$BACKUP"
+if mv "$OLD" "$BACKUP" && mv "$NEW" "$TARGET"; then
+  /usr/bin/xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null
+  rm -rf "$BACKUP"
+else
+  [ -d "$BACKUP" ] && [ ! -d "$OLD" ] && mv "$BACKUP" "$OLD"
+  TARGET="$OLD"
+fi
+/usr/bin/open "$TARGET"
+''')
+        os.chmod(script, 0o700)
+        subprocess.Popen(["/bin/bash", script, str(os.getpid()), bundle, new_app, target],
+                         start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+class SiteLink:
+    """
+    Talks to your CH Trucking website (only when update_url points at your own domain, not GitHub):
+      status()  -> {"announcement": {...}|None, "maintenance": {...}|None}
+      ping(...) -> anonymous counts: app version + a random per-session id (not the session code).
+    """
+
+    def __init__(self, update_url):
+        u = urllib.parse.urlsplit(update_url or "")
+        self.base = None
+        if u.scheme == "https" and u.path.endswith("/downloads.json") and u.hostname not in TRUSTED_EXTRA_HOSTS:
+            self.base = update_url[: -len("downloads.json")]
+
+    def status(self):
+        if not self.base:
+            return None
+        data, _ = _fetch(self.base + "api/status", 16 * 1024)
+        st = json.loads(data.decode("utf-8"))
+        a = st.get("announcement") if isinstance(st, dict) else None
+        if a and isinstance(a.get("text"), str):
+            a = {"text": a["text"][:280], "level": "warning" if a.get("level") == "warning" else "info"}
+        else:
+            a = None
+        return {"announcement": a, "maintenance": bool(st.get("maintenance"))}
+
+    def ping(self, payload):
+        if not self.base:
+            return
+        body = json.dumps({k: payload[k] for k in ("e", "v", "s") if k in payload}).encode()
+        req = urllib.request.Request(self.base + "api/ping", data=body, method="POST",
+                                     headers={"Content-Type": "application/json", "User-Agent": "hc-driver"})
+        try:
+            net.urlopen(req, timeout=10).read(64)
+        except Exception:
+            pass

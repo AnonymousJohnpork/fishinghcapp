@@ -1,0 +1,8 @@
+mss
+numpy
+pillow
+pyobjc-framework-Quartz
+pyobjc-framework-Vision
+qrcode
+cryptography
+certifi

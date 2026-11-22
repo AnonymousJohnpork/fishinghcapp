@@ -1,0 +1,2152 @@
+#!/usr/bin/env python3
+"""
+CH Trucking - GPS-line follower for Roblox driving games (macOS).
+
+How it works:
+  * You set a GPS route in-game as usual (any contract, any route).
+  * The app watches the minimap, finds the GPS route line, and steers the
+    vehicle so the line stays straight ahead of your player arrow.
+  * Because it follows whatever line the game draws, it adapts to new or
+    re-routed paths automatically - nothing is pre-programmed per route.
+  * Route profiles store per-route tuning (speed cap, steering, look-ahead).
+
+Hotkeys (on Mac laptops you may need to hold fn):
+  F1 / F2 / F3 = hover the fuel bar / wallet+bank money / trailer icon to re-locate it
+  F4  = read the contract offer on screen now
+  F5  = sample road colour (hover over a plain road on the minimap)
+  F6  = set player-arrow position (hover over your arrow on the minimap)
+  F7  = sample GPS line colour (hover over the route line)
+  F8  = minimap top-left corner      F9 = minimap bottom-right corner
+  F10 = start / pause                F12 = emergency stop
+  Fail-safe: move the mouse into the top-left corner of the screen to stop.
+"""
+import json
+import math
+import os
+import subprocess
+import threading
+import time
+try:                                   # classic window (fallback); the main interface is Qt (ui_qt.py)
+    import tkinter as tk
+    from tkinter import ttk, messagebox, simpledialog
+except ImportError:
+    tk = ttk = messagebox = simpledialog = None
+
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # our own modules only (run with python -I)
+
+# Heavy libraries are imported after the window is on screen (see load_modules), so the
+# app appears instantly instead of showing an empty window while numpy/Vision load.
+np = mss = Quartz = Image = ImageTk = hud = Session = qrcode = updater = learn = None
+
+
+def load_modules():
+    global np, mss, Quartz, Image, ImageTk, hud, Session, qrcode, updater
+    import numpy as _np
+    import mss as _mss
+    import Quartz as _Quartz
+    from PIL import Image as _Image
+    try:
+        from PIL import ImageTk as _ImageTk        # only the classic window needs it
+    except ImportError:
+        _ImageTk = None
+    import hud as _hud
+    import updater as _updater
+    from session import Session as _Session
+    try:
+        import qrcode as _qrcode
+    except ImportError:
+        _qrcode = None
+    np, mss, Quartz, Image, ImageTk = _np, _mss, _Quartz, _Image, _ImageTk
+    hud, Session, qrcode, updater = _hud, _Session, _qrcode, _updater
+    global learn
+    import learn as _learn
+    learn = _learn
+
+APP_VERSION = "vA1.2.00"
+RELEASE_STAGE = "Alpha"          # shown next to the version; APP_VERSION itself stays plain for update checks
+APP_LABEL = f"{APP_VERSION} {RELEASE_STAGE}"
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.environ.get("HC_DATA_DIR", HERE)
+os.makedirs(DATA_DIR, exist_ok=True)
+CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
+# website files: bundled next to the app, or ../web in the GitHub repo
+WEB_DIR = next((d for d in (os.path.join(HERE, "web"), os.path.join(HERE, "..", "web"))
+                if os.path.isfile(os.path.join(d, "index.html"))), os.path.join(HERE, "web"))
+ROUTES_PATH = os.path.join(DATA_DIR, "routes.json")
+# Website address built into the app at packaging time (macos/site.json -> site.json next to this file)
+try:
+    with open(os.path.join(HERE, "site.json")) as _f:
+        SITE_DEFAULTS = json.load(_f)
+except (OSError, ValueError):
+    SITE_DEFAULTS = {}
+DEFAULT_UPDATE_URL = SITE_DEFAULTS.get("update_url",
+                                       "https://raw.githubusercontent.com/sAqua23/truckinghc/main/downloads.json")
+
+# macOS virtual key codes
+K_W, K_A, K_S, K_D = 13, 0, 1, 2
+K_SHIFT_UP, K_SHIFT_DOWN = 15, 3          # R = shift up, F = shift down (towards N / R)
+K_HAZARDS = 11                             # B = hazard lights
+HOTKEYS = {"F1": 122, "F2": 120, "F3": 99, "F4": 118, "F5": 96, "F6": 97, "F7": 98, "F8": 100, "F9": 101, "F10": 109, "F12": 111}
+
+TICK_HZ = 30
+
+DEFAULT_CONFIG = {
+    "player_frac": [0.5, 0.5],        # player arrow position inside minimap (fractions)
+    "colors": {
+        "Orange (contract GPS)": [247, 183, 99],
+        "Purple (my waypoint)": [160, 90, 220],   # sample yours with F7
+    },
+    "follow": "Orange (contract GPS)",  # or a colour name above, or "Both"
+    "color_tol": 50,                  # colour distance tolerance
+    "stick_to_road": True,            # use GPS for direction, steer by the real road
+    "road_color": [109, 109, 108],    # flat grey road on the minimap
+    "road_tol": 14,
+    "trip_mode": True,                # wait for load, take over, log deliveries
+    "auto_read_contract": True,       # read price/distance from the contract window
+    "fuel_warn": 0.20,                # notify below this
+    "fuel_stop": 0.08,                # stop driving below this
+    "anchors": {},                    # HUD positions, from window bottom (defaults filled in at start)
+    "obey_stop_signs": True,
+    "slow_for_warnings": True,
+    "traffic_lights": "Obey",         # or "Run red lights"
+    "obey_railroad": True,            # stop while crossing lights flash
+    "follow_posted_limits": True,     # read SPEED LIMIT signs + react to the red speedometer
+    "avoid_trees": True,              # nudge away from trees next to the path
+    "prefer_roads": True,
+    "watch_road": True,
+    "gearbox": "Manual",              # Manual: the app shifts with R (up) / F (down). Automatic: game shifts
+    "police_check": True,             # glance back every few seconds for police lights; pull over + phone alert
+    "look_back_px": 700,              # how far to drag the camera (right mouse) to look behind
+    "police_every": 5,                # seconds between glances
+    "wide_turns": True,               # truck technique: swing wide, turn in late on sharp turns
+    "learn": True,                    # learn corner speeds, steering, braking and shift points             # prefer grey roads; avoid brown dirt paths (slow down if unavoidable)
+    "auto_turnaround": True,          # reverse/turn around when the route is behind
+    "auto_unstick": True,             # back up and retry if stuck
+    "last_profile": "Default",
+    "relay": "https://ntfy.sh",       # or your self-hosted ntfy (must be https://)
+    "push_alerts": True,              # short plain-text alerts to the ntfy phone app
+    "check_updates": True,            # look for a new version at start and every 6 hours
+    "anonymous_stats": True,          # tell your website "an app is running vA…": counts only, no personal data
+    # "update_url": set this only to override the website address built into the app (site.json)
+}
+BEHIND_ANGLE = 100
+TRIP_LABELS = {"IDLE": "Waiting for a contract", "LOADING": "Loading", "HANDOVER": "Loaded - waiting to take over",
+               "DRIVING": "Driving", "PAUSED": "Paused", "WAIT_UNLOAD": "At destination",
+               "UNLOADING": "Unloading"}  # route further round than this = behind the truck
+
+PROFILE_FIELDS = {
+    # key: (label, min, max, step)
+    "max_throttle": ("Throttle cap % (if speed can't be read)", 10, 100, 5),
+    "turn_slow":    ("Slow down in turns (%)", 0, 100, 5),
+    "steer_gain":   ("Steering strength", 0.2, 3.0, 0.1),
+    "steer_damp":   ("Steering damping", 0.0, 2.0, 0.1),
+    "look_min":     ("Look-ahead min (% of map)", 2, 40, 1),
+    "look_max":     ("Look-ahead max (% of map)", 5, 50, 1),
+    "brake_angle":  ("Brake if turn sharper than (deg)", 30, 120, 5),
+    "lost_time":    ("Stop if line lost for (s)", 0.5, 10, 0.5),
+    "lane":         ("Lane: 0 = road centre, 0.5 = keep right", -0.8, 0.8, 0.05),
+    "speed_limit":  ("Speed limit (MPH)", 10, 80, 5),
+    "curve_mph":    ("Speed in sharp curves (MPH)", 10, 50, 5),
+    "dirt_mph":     ("Speed on dirt paths (MPH)", 5, 40, 5),
+}
+
+DEFAULT_ROUTES = {
+    "Default":       {"max_throttle": 60, "turn_slow": 50, "steer_gain": 1.0, "steer_damp": 0.4,
+                      "look_min": 8, "look_max": 22, "brake_angle": 75, "lost_time": 2.5},
+    "Highway":       {"max_throttle": 80, "turn_slow": 40, "steer_gain": 0.8, "steer_damp": 0.6,
+                      "look_min": 12, "look_max": 30, "brake_angle": 80, "lost_time": 3.0},
+    "Town (slow)":   {"max_throttle": 40, "turn_slow": 60, "steer_gain": 1.3, "steer_damp": 0.3,
+                      "look_min": 6, "look_max": 16, "brake_angle": 60, "lost_time": 2.0},
+    "Mountain":      {"max_throttle": 45, "turn_slow": 70, "steer_gain": 1.4, "steer_damp": 0.4,
+                      "look_min": 6, "look_max": 18, "brake_angle": 55, "lost_time": 2.0},
+}
+_SPEEDS = {"Default": (35, 20), "Highway": (55, 30), "Town (slow)": (25, 15), "Mountain": (35, 20)}
+for _n, _p in DEFAULT_ROUTES.items():
+    _p["lane"] = 0.45                       # traffic drives on the right
+    _p["speed_limit"], _p["curve_mph"] = _SPEEDS[_n]
+    _p["dirt_mph"] = 20
+
+
+# ---------------------------------------------------------------- persistence
+def load_json(path, default):
+    try:
+        with open(path) as f:
+            data = json.load(f)
+        if isinstance(default, dict):
+            merged = dict(default)
+            merged.update(data)
+            return merged
+        return data
+    except (OSError, ValueError):
+        return json.loads(json.dumps(default))
+
+
+def save_json(path, data):
+    with open(path, "w") as f:
+        json.dump(data, f, indent=2)
+
+
+# ---------------------------------------------------------------- input / OS
+def key_is_down(code):
+    return bool(Quartz.CGEventSourceKeyState(Quartz.kCGEventSourceStateHIDSystemState, code))
+
+
+def mouse_pos():
+    loc = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
+    return int(loc.x), int(loc.y)
+
+
+def drag_camera(x, y, dx, steps=8):
+    """Right-mouse drag at (x, y) by dx points: rotates the Roblox camera. Puts the cursor back afterwards."""
+    old = mouse_pos()
+    Quartz.CGWarpMouseCursorPosition((x, y))
+    post = lambda t, px, d=0: (lambda ev: (Quartz.CGEventSetIntegerValueField(ev, Quartz.kCGMouseEventDeltaX, d),
+                                           Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)))(
+        Quartz.CGEventCreateMouseEvent(None, t, (px, y), Quartz.kCGMouseButtonRight))
+    post(Quartz.kCGEventRightMouseDown, x)
+    time.sleep(0.02)
+    for i in range(1, steps + 1):
+        post(Quartz.kCGEventRightMouseDragged, x + dx * i / steps, int(dx / steps))
+        time.sleep(0.012)
+    post(Quartz.kCGEventRightMouseUp, x + dx)
+    Quartz.CGWarpMouseCursorPosition(old)
+
+
+def beep(sound="Glass"):
+    subprocess.Popen(["afplay", f"/System/Library/Sounds/{sound}.aiff"])
+
+
+class Keys:
+    """Sends key down/up only when the state changes."""
+
+    def __init__(self):
+        self.held = {}
+
+    def set(self, code, down):
+        if self.held.get(code, False) != down:
+            ev = Quartz.CGEventCreateKeyboardEvent(None, code, down)
+            Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+            self.held[code] = down
+
+    def release_all(self):
+        for code in list(self.held):
+            self.set(code, False)
+
+
+class Pulse:
+    """
+    Smooth key modulation. Each press lasts at least `min_on` and each release at least `min_off`,
+    spread evenly over `period`. This gives steady, even inputs instead of rapid flicker.
+    """
+
+    def __init__(self, min_on=0.09, min_off=0.07, period=0.30):
+        self.min_on, self.min_off, self.period = min_on, min_off, period
+        self.on, self.t = False, 0.0
+
+    def step(self, duty, now):
+        duty = max(0.0, min(1.0, duty))
+        if duty < 0.04:
+            want = False
+        elif duty > 0.96:
+            want = True
+        else:
+            on_time = max(self.min_on, duty * self.period)
+            off_time = max(self.min_off, (1 - duty) * self.period)
+            want = (now - self.t < on_time) if self.on else (now - self.t >= off_time)
+        if want != self.on:
+            if self.on and now - self.t < self.min_on:      # never cut a press short
+                return True
+            self.on, self.t = want, now
+        return self.on
+
+    def reset(self):
+        self.on, self.t = False, 0.0
+
+
+class PWM:
+    """Turns a 0..1 value into on/off ticks with that duty cycle."""
+
+    def __init__(self):
+        self.acc = 0.0
+
+    def step(self, duty):
+        duty = max(0.0, min(1.0, duty))
+        self.acc += duty
+        if self.acc >= 1.0:
+            self.acc -= 1.0
+            return True
+        return False
+
+
+# ---------------------------------------------------------------- vision
+def line_mask(img, color, tol):
+    diff = img.astype(np.int32) - np.array(color, dtype=np.int32)
+    return (diff * diff).sum(axis=2) < tol * tol
+
+
+def road_mask(img, cfg):
+    m = line_mask(img, cfg["road_color"], cfg["road_tol"])
+    e = m.copy()  # erode: roads are flat colour, textured terrain is not
+    e[1:] &= m[:-1]; e[:-1] &= m[1:]; e[:, 1:] &= m[:, :-1]; e[:, :-1] &= m[:, 1:]
+    return e
+
+
+def route_mask(img, cfg):
+    names = list(cfg["colors"]) if cfg["follow"] == "Both" else [cfg["follow"]]
+    mask = np.zeros(img.shape[:2], bool)
+    for n in names:
+        if n in cfg["colors"]:
+            mask |= line_mask(img, cfg["colors"][n], cfg["color_tol"])
+    return mask
+
+
+def find_target(mask, player_frac, look_min, look_max, prev_angle, road=None, lane=0.0, dirt=None, info=None):
+    """
+    Return (angle_deg, target_xy, n_pixels). angle 0 = straight up (forward),
+    positive = to the right. None if no route line in the look-ahead ring.
+    look_min/look_max are fractions of the minimap's smaller side.
+    """
+    h, w = mask.shape
+    px, py = player_frac[0] * w, player_frac[1] * h
+    ys, xs = np.nonzero(mask)
+    if xs.size == 0:
+        return None, None, 0
+    dx, dy = xs - px, ys - py
+    dist = np.hypot(dx, dy)
+    side = min(w, h)
+    ring = (dist >= look_min * side) & (dist <= look_max * side)
+    if not ring.any():
+        return None, None, int(xs.size)
+    ang = np.degrees(np.arctan2(dx[ring], -dy[ring]))
+    rx, ry = xs[ring], ys[ring]
+
+    # Histogram of directions, biased toward last heading and straight ahead,
+    # so at junctions / overlapping lines we keep following the same branch.
+    bins = np.arange(-180, 185, 5)
+    hist, _ = np.histogram(ang, bins=bins)
+    centers = (bins[:-1] + bins[1:]) / 2
+    ref = prev_angle if prev_angle is not None else 0.0
+    weight = np.exp(-((centers - ref) / 45.0) ** 2) * 0.8 + np.exp(-(centers / 90.0) ** 2) * 0.2
+    score = np.convolve(hist * weight, [0.25, 0.5, 0.25], mode="same")
+    peak = centers[int(np.argmax(score))]
+    sel = np.abs(ang - peak) <= 12
+    a = float(np.mean(ang[sel]))
+    tx, ty = float(np.mean(rx[sel])), float(np.mean(ry[sel]))
+
+    on_dirt = False
+    if dirt is not None:
+        # what's under the GPS line ahead? (the line covers the path, so look at its edges)
+        r_mid = (look_min + look_max) / 2 * side
+        dyx = np.nonzero(dirt)
+        dx2, dy2 = dyx[1] - px, dyx[0] - py
+        d2 = np.hypot(dx2, dy2)
+        near = (d2 >= look_min * side) & (d2 <= look_max * side)
+        if near.any():
+            ang2 = np.degrees(np.arctan2(dx2[near], -dy2[near]))
+            dirt_n = int((np.abs(ang2 - a) < 14).sum())
+        else:
+            dirt_n = 0
+        road_n = 0
+        if road is not None:
+            ry2, rx2 = np.nonzero(road)
+            rd = np.hypot(rx2 - px, ry2 - py)
+            rn = (rd >= look_min * side) & (rd <= look_max * side)
+            if rn.any():
+                road_n = int((np.abs(np.degrees(np.arctan2(rx2[rn] - px, -(ry2[rn] - py))) - a) < 14).sum())
+        on_dirt = dirt_n >= 3 and dirt_n > road_n
+    if road is not None:
+        # on dirt: accept a grey road up to 60 deg away from the GPS direction (prefer paved roads)
+        snapped = snap_to_road(road | (mask if not on_dirt else np.zeros_like(mask)), px, py,
+                               look_min * side, look_max * side, a, lane, max_off=60 if on_dirt else 30)
+        if snapped is not None:
+            # GPS decides the direction; the road only fine-tunes it (stops it veering into lots/side roads)
+            a = snapped if on_dirt else a + max(-20.0, min(20.0, snapped - a))
+            on_dirt = False
+            r = (look_min + look_max) / 2 * side
+            tx, ty = px + r * math.sin(math.radians(a)), py - r * math.cos(math.radians(a))
+    if info is not None:
+        info["surface"] = "dirt" if on_dirt else "road"
+    return a, (tx, ty), int(xs.size)
+
+
+def snap_to_road(road, px, py, r_min, r_max, gps_angle, lane, max_off=30):
+    """
+    The GPS line can be imprecise, so use it only to choose WHICH road to take,
+    then aim at the middle (or right lane) of that road in the look-ahead ring.
+    Returns the corrected angle, or None to keep the raw GPS angle.
+    """
+    ys, xs = np.nonzero(road)
+    if xs.size == 0:
+        return None
+    dx, dy = xs - px, ys - py
+    dist = np.hypot(dx, dy)
+    ring = (dist >= (r_min + r_max) / 2) & (dist <= r_max)   # outer half: truer road direction
+    if ring.sum() < 3:
+        return None
+    ang = np.degrees(np.arctan2(dx[ring], -dy[ring]))
+    bw = 4
+    edges = np.arange(-180, 180 + bw, bw)
+    hist, _ = np.histogram(ang, bins=edges)
+    occ = hist > 0
+    occ = occ | np.roll(occ, 1) | np.roll(occ, -1)   # close 1-bin gaps
+    # contiguous runs of occupied bins = separate roads crossing the ring
+    runs, start = [], None
+    for i, o in enumerate(list(occ) + [False]):
+        if o and start is None:
+            start = i
+        elif not o and start is not None:
+            runs.append((edges[start], edges[i]))
+            start = None
+    best, best_d = None, 1e9
+    for lo, hi in runs:
+        if max_off > 30:                  # swapping off a dirt path: judge by the road's centre line
+            d = abs((lo + hi) / 2 - gps_angle)
+        else:
+            d = 0 if lo <= gps_angle <= hi else min(abs(gps_angle - lo), abs(gps_angle - hi))
+        if d < best_d:
+            best, best_d = (lo, hi), d
+    if best is None or best_d > max_off:
+        return None                       # no road near the GPS direction
+    lo, hi = best
+    width = hi - lo
+    if width > 80:
+        return None                       # open area (lot, junction, wide yard): trust GPS
+    center = (lo + hi) / 2
+    # aim `lane` x half-road-width to the side of the centre line
+    offset = math.degrees(math.atan(lane * math.tan(math.radians(width / 2))))
+    return float(center + offset)
+
+
+def road_ends_ahead(road, player_frac, look):
+    """True when the road straight ahead stops within the look-ahead (dead end, cut-off, T-junction)."""
+    h, w = road.shape
+    px, py = player_frac[0] * w, player_frac[1] * h
+    ys, xs = np.nonzero(road)
+    if xs.size == 0:
+        return False
+    d = np.hypot(xs - px, ys - py)
+    a = np.abs(np.degrees(np.arctan2(xs - px, -(ys - py))))
+    ahead = a < 12
+    near = (ahead & (d > look * h * 0.3) & (d < look * h * 0.6)).sum()
+    far = (ahead & (d > look * h * 0.9) & (d < min(look * 1.3, 0.45) * h)).sum()
+    return near >= 3 and far == 0
+
+
+def tree_nudge(trees, player_frac, angle, look):
+    """
+    Degrees to add to the steering angle to keep trees out of the truck's path.
+    Looks along the planned direction; a tree within the truck's half-width
+    (plus clearance) pushes the aim away from it, up to 8 degrees.
+    """
+    ys, xs = np.nonzero(trees)
+    if xs.size == 0:
+        return 0.0
+    h, w = trees.shape
+    side = min(h, w)
+    px, py = player_frac[0] * w, player_frac[1] * h
+    a = math.radians(angle)
+    fx, fy = math.sin(a), -math.cos(a)                 # forward unit vector (screen coords)
+    dx, dy = xs - px, ys - py
+    fwd = dx * fx + dy * fy                            # distance ahead
+    lat = dx * (-fy) + dy * fx                         # + = right of path
+    corridor = 0.045 * side
+    near = (fwd > 0.02 * side) & (fwd < look * side) & (np.abs(lat) < corridor)
+    if not near.any():
+        return 0.0
+    push = np.sum(-np.sign(lat[near]) * (corridor - np.abs(lat[near])) / (fwd[near] / side + 0.05))
+    return float(max(-8.0, min(8.0, push * 0.05)))
+
+
+# ---------------------------------------------------------------- sensors
+class Sensors(threading.Thread):
+    """
+    Reads the speedometer, gear, road signs and lights.
+    Low-CPU design: only while driving does it look for signs/lights (5x a second, on a small
+    half-size capture of the roadside); the speedometer is only read again when its digits
+    change; when idle it checks once a second; when Roblox isn't open it sleeps.
+    """
+
+    def __init__(self, app):
+        super().__init__(daemon=True)
+        self.app = app
+        self.speed, self.speed_t = None, 0
+        self.signs, self.signs_t = {"stop": 0.0, "warning": 0.0}, 0
+        self.lights = {"red": 0.0, "green": 0.0, "yellow": 0.0, "rail_pair": False}
+        self.gear, self.gear_t = None, 0
+        self.over_limit = False
+        self.posted_limit, self.posted_t = None, 0
+        self.rail_seen_t = 0
+        self.road, self.road_t = {"lane": 0.0, "conf": 0, "hazard_l": 0.0, "hazard_r": 0.0,
+                                  "stop_line": 0.0, "cones": 0.0}, 0
+        self.gear_top = self.gear_lowest = False
+        self.stop_seen_t = 0
+        self._sign_t = self._roadside_t = 0
+        self._limit_votes = []
+        self.red_seen_t = 0          # last time a lit red lamp was seen ahead
+        self._speed_sig = None
+        self._gear_t = self._text_t = 0
+
+    def run(self):
+        with mss.mss() as sct:
+            while True:
+                t0 = time.time()
+                try:
+                    period = self.step(sct)
+                except Exception:
+                    period = 1.0
+                time.sleep(max(0.05, period - (time.time() - t0)))
+
+    def active(self):
+        d = getattr(self.app, "driver", None)
+        return bool(d and (d.running or d.maneuver or
+                           (self.app.cfg["trip_mode"] and d.trip_state in ("HANDOVER", "DRIVING", "UNLOADING"))))
+
+    def step(self, sct):
+        if not hud.roblox_found():
+            return 2.0                                   # Roblox not open: nothing to read
+        a = self.app.cfg["anchors"]
+        win = hud.window_bounds()
+        now = time.time()
+        active = self.active()
+        d = self.app.driver
+
+        # Speedometer: tiny capture; text recognition only when the digits actually change
+        sp = hud.grab(sct, hud.resolve(a["speed"], win))
+        sig = sp[::3, ::3, 0].tobytes()
+        if sig != self._speed_sig or now - self.speed_t > 5:
+            self._speed_sig = sig
+            v = hud.read_speed_fast(sp)          # shape matching (~1 ms); text recognition only if unsure
+            if v is not None:
+                self.speed = v
+        self.speed_t = now
+        self.over_limit = hud.speeding_img(sp)
+        if not active:
+            return 1.0                                   # idle: once a second
+
+        # Gear strip (scrolls; current gear in the middle): 5x a second, any number of gears
+        if now - self._gear_t > 0.2:
+            self._gear_t = now
+            gs = hud.read_gear_strip(hud.grab_pts(sct, hud.resolve(a["gear"], win), 1.0))
+            self.gear_top, self.gear_lowest = bool(gs["top"]), bool(gs["lowest"])
+            if gs["gear"] is not None:
+                self.gear, self.gear_t = gs["gear"], now
+
+        # Road ahead in the game view (lane lines, guardrails/concrete): whole window at half size
+        if self.app.cfg.get("watch_road", True):
+            view = hud.grab_pts(sct, hud.frame_region(win, hud.ROAD_BAND), 0.5)   # just the road ahead
+            self.road, self.road_t = hud.road_view(view, (hud.ROAD_BAND[1], hud.ROAD_BAND[3])), now
+
+        if now - self._roadside_t < 0.2:                   # road view 10x a second, signs/lights 5x
+            return 0.1
+        self._roadside_t = now
+        # Roadside only: signs + lights
+        zone = hud.grab_pts(sct, hud.frame_region(win, hud.SIGN_FRAME), 1.0)   # 1 px per point
+        self.signs, self.signs_t = hud.detect_signs(zone, hud.SIGN_FRAME), now
+        if self.signs.get("stop", 0) > 0.008:
+            self.stop_seen_t = now
+        # Speed limit signs: find white signs, read the number from a sharp full-resolution crop (1x a second)
+        if self.app.cfg["follow_posted_limits"] and now - self._sign_t > 1.0:
+            self._sign_t = now
+            reg = hud.frame_region(win, hud.SIGN_FRAME)
+            sx, sy = reg[2] / max(1, zone.shape[1]), reg[3] / max(1, zone.shape[0])
+            for x0, y0, x1, y1 in hud.find_limit_signs(zone, hud.SIGN_FRAME)[:2]:
+                pad = 2
+                crop_reg = [int(reg[0] + (x0 - pad) * sx), int(reg[1] + (y0 - pad) * sy),
+                            int((x1 - x0 + 2 * pad) * sx), int((y1 - y0 + 2 * pad) * sy)]
+                n = hud.read_limit_sign(hud.grab(sct, crop_reg))
+                if n:
+                    self._limit_votes = [v for v in self._limit_votes if now - v[1] < 8] + [(n, now)]
+                    same = sum(1 for v in self._limit_votes if v[0] == n)
+                    if same >= 2 or self.posted_limit is None or now - self.posted_t > 60:
+                        self.posted_limit, self.posted_t = n, now
+                    break
+        self.lights = hud.detect_lights(zone, hud.SIGN_FRAME)
+        if self.lights["red"] > 0:
+            self.red_seen_t = now
+        if self.lights["rail_pair"]:
+            self.rail_seen_t = now
+        if self.app.cfg["follow_posted_limits"] and now - self._text_t > 2.5:   # sign text every 2.5 s
+            self._text_t = now
+            txt = hud.read_road_text(zone, hud.SIGN_FRAME)
+            if txt["speed_limit"]:
+                self.posted_limit, self.posted_t = txt["speed_limit"], now
+            if txt["railroad"]:
+                self.rail_seen_t = now
+        return 0.1
+
+    def fresh_gear(self):
+        return self.gear if time.time() - self.gear_t < 2 else None
+
+    def fresh_speed(self):
+        return self.speed if time.time() - self.speed_t < 2.5 else None
+
+
+# ---------------------------------------------------------------- driver
+class Driver(threading.Thread):
+    def __init__(self, app):
+        super().__init__(daemon=True)
+        self.app = app
+        self.keys = Keys()
+        self.running = False
+        self.status = "Idle"
+        self.preview = None
+        self.angle = None
+        self._hot_prev = {}
+        self.lock = threading.Lock()
+        # trip mode
+        self.trip_state = "IDLE"
+        self.trip = None
+        self.level = self.fuel = None
+        self.offer, self.offer_t = None, 0
+        self.full_since = self.empty_since = self.hands_off = None
+        self.unload_since = self.wait_since = 0
+        self.brake_until = 0
+        self.last_scan = self.last_live = 0
+        self.fuel_warned = self.stuck_sent = False
+        self.far_angle = None
+        self.stop_phase, self.stop_t, self.stop_cooldown = None, 0, 0
+        self.warn_until = 0
+        self.light_phase, self.light_t = None, 0
+        self.learned_limit, self.learned_t = None, 0
+        self.maneuver = None
+        self.unstick_tries, self.stuck_since = 0, None
+        self.last_u = 0.0
+        self.sensors = Sensors(app)
+        self.sensors.start()
+        self.learner = learn.Learner(os.path.join(DATA_DIR, "learned.json"))
+        self.shift_t = 0
+        self.spd_hist = []                 # (time, mph) for acceleration
+        self.look_t = 0
+        self.police_hits = []
+        self.pullover = None               # time the pull-over started
+        self.cur_target = None
+        self.block_sent = 0
+        self._user_keys = {}
+
+    def region(self, name):
+        return hud.resolve(self.app.cfg["anchors"][name], hud.window_bounds())
+
+    def locate_minimap(self, sct, why=""):
+        """Find the minimap on screen and remember where it is. Returns True if found."""
+        self._last_locate = time.time()
+        win = hud.window_bounds()
+        mm = hud.find_minimap(sct, win)
+        if not mm:
+            return False
+        old = self.region("minimap")
+        if max(abs(a - b) for a, b in zip(mm, old)) > 2:
+            self.app.cfg["anchors"]["minimap"] = hud.to_spec("left", mm[0], mm[1], mm[2], mm[3], win)
+            self.app.save_config()
+            self.status = f"Minimap found{(' (' + why + ')') if why else ''}"
+        return True
+
+    def map_health(self, sct, img):
+        """Why the map can't be read right now (None = fine). Also re-finds the minimap when it's lost."""
+        now = time.time()
+        if not hud.roblox_found():
+            return "no-roblox"
+        if hud.looks_blank(img):
+            return "no-permission"
+        lost = getattr(self, "route_px", 0) == 0 and getattr(self, "road_px", 0) < 15
+        if lost:
+            self._lost_since = getattr(self, "_lost_since", None) or now
+            if now - self._lost_since > 4 and now - getattr(self, "_last_locate", 0) > 10:
+                if not self.locate_minimap(sct, "map moved"):
+                    return "no-minimap"
+        else:
+            self._lost_since = None
+        return None
+
+    # -- control
+    def start_driving(self):
+        cfg = self.app.cfg
+        self.running = True
+        self._want_locate = True                      # find the minimap again when driving starts
+        self.stop_phase = self.light_phase = self.maneuver = None
+        self.unstick_tries, self.stuck_since = 0, None
+        self.prev_err = 0.0
+        self.angle = None
+        self.lost_since = None
+        self.steer_pwm, self.gas_pwm = PWM(), PWM()
+        self.steer_pulse = Pulse(0.07, 0.05, 0.25)        # short taps for small corrections
+        self.gas_pulse = Pulse(0.10, 0.08, 0.35)
+        self.brake_pulse = Pulse(0.12, 0.10, 0.45)
+        self.ang_f, self.u, self.target_s, self.braking = None, 0.0, None, False
+        self.pullover, self.police_hits, self.look_t = None, [], time.time()
+        self.status = "Driving"
+        beep("Tink")
+
+    def tap(self, code):
+        """Short key press (gear shifts)."""
+        self.keys.set(code, True)
+        time.sleep(0.06)
+        self.keys.set(code, False)
+
+    def stop(self, reason="Stopped", sound="auto"):
+        was = self.running
+        self.running = False
+        self.maneuver = None
+        self.keys.release_all()
+        self.status = reason
+        if was and sound:
+            beep(("Basso" if reason != "Paused" else "Pop") if sound == "auto" else sound)
+
+    # -- hotkeys
+    def pressed(self, name):
+        down = key_is_down(HOTKEYS[name])
+        fired = down and not self._hot_prev.get(name, False)
+        self._hot_prev[name] = down
+        return fired
+
+    def handle_hotkeys(self, sct):
+        cfg = self.app.cfg
+        x, y = mouse_pos()
+        if self.running and x <= 2 and y <= 2:
+            self.stop("Fail-safe: mouse in corner")
+        if self.pressed("F12"):
+            self.stop("Emergency stop (F12)")
+        if self.pressed("F10"):
+            if self.running:
+                self.stop("Paused")
+            else:
+                self.start_driving()
+        if self.pressed("F8"):
+            self.app.corner1 = (x, y)
+            self.status = f"Top-left set at {x},{y}. Now hover bottom-right and press F9"
+        if self.pressed("F9"):
+            c1 = getattr(self.app, "corner1", None)
+            if c1 and x > c1[0] + 10 and y > c1[1] + 10:
+                cfg["anchors"]["minimap"] = hud.to_spec("left", c1[0], c1[1], x - c1[0], y - c1[1],
+                                                        hud.window_bounds())
+                self.app.save_config()
+                self.status = "Minimap area saved"
+            else:
+                self.status = "Press F8 on the top-left corner first"
+        if self.pressed("F7"):
+            shot = np.array(sct.grab({"left": x - 1, "top": y - 1, "width": 3, "height": 3}))
+            rgb = [int(v) for v in shot[:, :, :3][:, :, ::-1].reshape(-1, 3).mean(axis=0)]
+            name = cfg["follow"] if cfg["follow"] in cfg["colors"] else "Purple (my waypoint)"
+            cfg["colors"][name] = rgb
+            self.app.save_config()
+            self.status = f"{name} colour set to RGB{tuple(rgb)}"
+        if self.pressed("F5"):
+            shot = np.array(sct.grab({"left": x - 1, "top": y - 1, "width": 3, "height": 3}))
+            cfg["road_color"] = [int(v) for v in shot[:, :, :3][:, :, ::-1].reshape(-1, 3).mean(axis=0)]
+            self.app.save_config()
+            self.status = f"Road colour set to RGB{tuple(cfg['road_color'])}"
+        for key, name, anchor, (w, h) in (("F1", "fuel", "center", (90, 33)), ("F2", "money", "left", (85, 65)),
+                                          ("F3", "trailer", "center", (70, 34))):
+            if self.pressed(key):
+                cfg["anchors"][name] = hud.to_spec(anchor, x - w // 2, y - h // 2, w, h, hud.window_bounds())
+                self.app.save_config()
+                self.status = f"{name.capitalize()} display located at {x},{y}"
+        if self.pressed("F4"):
+            offer = hud.scan_for_offer(sct, self.region("money"), hud.window_bounds()) if hud.HAVE_OCR else None
+            if offer:
+                self.offer, self.offer_t = offer, time.time()
+                self.status = f"Contract: ${offer['price']:,.0f} for {offer['distance']} {offer['unit']}"
+            else:
+                self.status = "No contract offer found on screen" if hud.HAVE_OCR else "Text reading unavailable"
+        if self.pressed("F6"):
+            mm = self.region("minimap")
+            if mm[0] <= x <= mm[0] + mm[2] and mm[1] <= y <= mm[1] + mm[3]:
+                cfg["player_frac"] = [(x - mm[0]) / mm[2], (y - mm[1]) / mm[3]]
+                self.app.save_config()
+                self.status = "Player arrow position saved"
+            else:
+                self.status = "Hover over your arrow inside the minimap, then F6"
+
+    # -- main loop
+    def run(self):
+        with mss.mss() as sct:
+            while True:
+                t0 = time.time()
+                try:
+                    self.handle_hotkeys(sct)
+                    self.tick(sct)
+                except Exception as e:  # keep the thread alive, never leave keys held
+                    self.stop(f"Error: {e}")
+                # 20x a second while driving; 5x a second otherwise (hotkeys still feel instant)
+                busy = self.running or self.maneuver or self.trip_state == "HANDOVER"
+                time.sleep(max(0.0, (1.0 / TICK_HZ if busy else 0.2) - (time.time() - t0)))
+
+    def tick(self, sct):
+        cfg = self.app.cfg
+        if not self.running and not hud.roblox_found():
+            self.status = self.status if self.status != "Idle" else "Waiting for Roblox…"
+            self.map_problem = "no-roblox"
+            return
+        if getattr(self, "_want_locate", True) and hud.roblox_found():
+            self._want_locate = False
+            self.locate_minimap(sct, "auto")
+        mm = self.region("minimap")
+        img = hud.grab(sct, mm, step=max(1, round(hud.screen_scale(sct) * mm[2] / 150)))   # ~150 px wide
+        mask = route_mask(img, cfg)
+        p = self.app.profile()
+        road = road_mask(img, cfg) if cfg["stick_to_road"] else None
+        dirt = hud.dirt_mask(img) if cfg["prefer_roads"] else None
+        info = {}
+        angle, target, npx = find_target(mask, cfg["player_frac"], p["look_min"] / 100,
+                                         p["look_max"] / 100, self.angle,
+                                         road=road, lane=p.get("lane", 0.3), dirt=dirt, info=info)
+        self.surface = info.get("surface", "road")
+        self.route_px = npx
+        self.road_px = int(road.sum()) if road is not None else int(hud.road_mask(img, cfg).sum())
+        self.map_problem = self.map_health(sct, img)
+        if angle is not None and cfg["avoid_trees"] and abs(angle) < BEHIND_ANGLE:
+            angle += tree_nudge(hud.tree_mask(img), cfg["player_frac"], angle, p["look_max"] / 100)
+        far_min = min(p["look_max"] / 100, 0.40)
+        self.far_angle = find_target(mask, cfg["player_frac"], far_min, min(far_min * 1.8, 0.49),
+                                     self.angle, road=road, lane=0.0)[0]
+        now = time.time()
+        if self.app.preview_visible and now - getattr(self, "_prev_t", 0) > 0.25:   # 4 fps, only if you can see it
+            self._prev_t = now
+            self.make_preview(img, mask, target, cfg["player_frac"], road)
+        self.road_ends = road is not None and road_ends_ahead(road, cfg["player_frac"], p["look_max"] / 100)
+        spd = self.sensors.fresh_speed()
+        if spd is not None:
+            self.spd_hist = [h for h in self.spd_hist if now - h[0] < 1.5] + [(now, spd)]
+        if self.running:
+            self.drive(angle, p, now)
+            if cfg["police_check"] and not self.maneuver and self.running:
+                self.maybe_look_back(sct, angle, now)
+        elif cfg["learn"] and not self.maneuver and hud.roblox_found():
+            self.watch_manual(angle, spd, now)
+        self.learner.save()
+        self.trip_step(sct, angle, now)
+
+    def watch_manual(self, angle, spd, now):
+        """You're driving: learn corner speeds, steering, braking and your shift points."""
+        down = {k: key_is_down(k) for k in (K_A, K_D, K_W, K_S, K_SHIFT_UP, K_SHIFT_DOWN)}
+        name = self.app.cfg["last_profile"]
+        if angle is not None:
+            curve = max(angle, self.far_angle or 0.0, key=abs)
+            steer = 1 if down[K_D] else (-1 if down[K_A] else 0)
+            self.learner.observe_manual(name, curve, spd, steer, down[K_S], down[K_W], now)
+        g = self.sensors.fresh_gear()
+        if down[K_SHIFT_UP] and not self._user_keys.get(K_SHIFT_UP) and g and g.isdigit() and spd:
+            self.learner.learn_shift(self.vehicle_key(), int(g), spd)
+        self._user_keys = down
+
+    def vehicle_key(self):
+        """Shift points are remembered per car; cars are told apart by their gear count (when known)."""
+        return f"{self.app.cfg['last_profile']}:{getattr(self, 'top_gear', None) or '?'}"
+
+    def accel(self):
+        """mph per second over the last second (None if not enough readings)."""
+        h = self.spd_hist
+        if len(h) < 3 or h[-1][0] - h[0][0] < 0.6:
+            return None
+        return (h[-1][1] - h[0][1]) / (h[-1][0] - h[0][0])
+
+    def shift(self, target, speed, gas_on, now):
+        """Manual gearbox: shift up / down by speed, learned shift points and engine pull."""
+        sn = self.sensors
+        g = sn.fresh_gear()
+        if self.app.cfg.get("gearbox") != "Manual" or speed is None or g is None or now - self.shift_t < 0.9:
+            return
+        if sn.gear_top and g.isdigit():
+            self.top_gear = int(g)
+        if g in ("R", "N"):
+            if target > 0:
+                self.shift_t = now
+                self.tap(K_SHIFT_UP)              # out of reverse / neutral, towards 1st
+            return
+        g = int(g)
+        vk = self.vehicle_key()
+        up = self.learner.shift_speed(vk, g)
+        prev_up = self.learner.shift_speed(vk, g - 1) if g > 1 else 0
+        a = self.accel()
+        pulling = gas_on and self._gas_since and now - self._gas_since > 1.0
+        if not sn.gear_top and gas_on and (speed >= up or (pulling and speed > 8 and a is not None and a < 0.8)):
+            if speed < up:
+                self.learner.learn_shift(vk, g, speed, rate=0.5)   # engine ran out of pull: shift point found
+            self.shift_t = now
+            self.tap(K_SHIFT_UP)
+        elif g > 1 and (speed < prev_up * 0.55 or (target <= 0 and speed < 5 and g > 1)
+                        or (speed < 3 and g > 1)):
+            self.shift_t = now
+            self.tap(K_SHIFT_DOWN)
+
+    def maybe_look_back(self, sct, angle, now):
+        """Every few seconds on a straight bit: glance behind for police lights (red + blue flashing)."""
+        cfg = self.app.cfg
+        if (self.pullover or now - self.look_t < cfg["police_every"] or angle is None or abs(angle) > 10
+                or abs(self.far_angle or 0) > 15 or self.stop_phase or self.light_phase):
+            return
+        self.look_t = now
+        win = hud.window_bounds()
+        if not win:
+            return
+        cx, cy = win[0] + win[2] / 2, win[1] + win[3] * 0.45
+        self.keys.set(K_A, False)
+        self.keys.set(K_D, False)
+        dx = cfg["look_back_px"]
+        frames = []
+        try:
+            drag_camera(cx, cy, dx)
+            time.sleep(0.18)
+            for _ in range(2):
+                frames.append(hud.grab_pts(sct, hud.frame_region(win, (0.05, 0.06, 0.85, 0.75)), 0.25))
+                time.sleep(0.12)
+        finally:
+            drag_camera(cx, cy, -dx)
+        reds, blues = zip(*(hud.police_lights(f) for f in frames))
+        hit = max(blues) > 0.0008 and (max(reds) > 0.0008 or abs(blues[0] - blues[1]) > 0.0005)
+        self.last_look = {"t": now, "red": max(reds), "blue": max(blues), "hit": hit}
+        if hit:
+            self.police_hits = [t for t in self.police_hits if now - t < 15] + [now]
+            if len(self.police_hits) >= 2:
+                self.start_pullover(now)
+
+    def start_pullover(self, now):
+        self.pullover = now
+        self.status = "Police lights behind - pulling over"
+        beep("Sosumi")
+        self.app.session.event("Traffic stop", "Police lights behind your truck. CH Trucking is pulling over to "
+                               "the right and stopping. Take over in Roblox.", tags=["rotating_light"], priority=5)
+
+    def drive(self, angle, p, now):
+        trip = self.app.cfg["trip_mode"]
+        if self.maneuver:
+            self.run_maneuver(angle, now)
+            return
+        if angle is None:
+            self.keys.set(K_W, False)
+            self.keys.set(K_A, False)
+            self.keys.set(K_D, False)
+            self.lost_since = self.lost_since or now
+            lost_for = now - self.lost_since
+            self.status = f"Route line not visible ({lost_for:.1f}s)"
+            moving = (self.sensors.fresh_speed() or 1) > 0
+            self.keys.set(K_S, lost_for > 0.6 and moving)  # brake if it lasts (not at 0: S = reverse)
+            if lost_for > p["lost_time"]:
+                if trip:
+                    self.stop("Route line ended - holding still", sound=None)
+                    self.brake_until = now + 2
+                    self.trip_state, self.wait_since, self.stuck_sent = "WAIT_UNLOAD", now, False
+                else:
+                    self.stop("Stopped: line lost (arrived, or off route)")
+            return
+        self.lost_since = None
+        if abs(angle) > BEHIND_ANGLE:
+            self.keys.set(K_W, False)
+            if self.app.cfg["auto_turnaround"]:
+                self.begin_maneuver("turnaround", 1 if angle > 0 else -1, now)
+            elif trip:
+                self.stop("Route is behind you - turn the truck along the route and let go", sound="Pop")
+                self.trip_state, self.hands_off = "HANDOVER", None
+            else:
+                self.stop("Route is behind you - drive onto the route facing the right way, then F10")
+            return
+        self.angle = angle
+
+        # Steering: filtered heading -> speed-aware PD + look-ahead -> rate-limited -> even key pulses
+        dt = max(0.02, min(0.2, now - getattr(self, "_last_drive_t", now - 0.05)))
+        self._last_drive_t = now
+        # Game view: keep inside our lane (yellow line left, white edge right) and away from rails/concrete
+        rv = self.sensors.road if now - self.sensors.road_t < 0.6 else None
+        self.hazard_side = 0
+        self.lane_seen = rv["lane"] if rv and rv["conf"] >= 3 else None
+        if rv and rv["conf"] >= 3 and getattr(self, "surface", "road") == "road" and not self.pullover:
+            if abs(angle) < 15:                                   # straight-ish: the lane lines decide the fine aim
+                angle += max(-9.0, min(9.0, rv["lane"] * 80))
+            elif abs(angle) < 35:                                 # in bends too, a bit gentler
+                angle += max(-5.0, min(5.0, rv["lane"] * 45))
+            hl, hr = rv["hazard_l"], rv["hazard_r"]
+            if max(hl, hr) > 0.05 and abs(hl - hr) > 0.04:
+                self.hazard_side = 1 if hr > hl else -1           # barrier on that side: ease away, slow down
+                angle -= self.hazard_side * min(5.0, abs(hr - hl) * 40)
+        # Truck technique for sharp turns: swing a little wide first, turn in late, then turn tight
+        far = self.far_angle or 0.0
+        self.turn_phase = None
+        cfg0 = self.app.cfg
+        if cfg0.get("wide_turns") and abs(far) > 35 and not self.pullover:
+            if abs(angle) < 22:
+                self.turn_phase = "setup"
+                angle = angle * 0.5 - (4.0 if far > 0 else -4.0)
+            else:
+                self.turn_phase = "turn"
+        if self.pullover:                                         # ease over to the right while stopping
+            angle += 10.0
+        self.ang_f = angle if self.ang_f is None else self.ang_f + (angle - self.ang_f) * min(1.0, dt / 0.08)
+        err = self.ang_f / 45.0
+        derr = (err - self.prev_err) / dt
+        self.prev_err = err
+        spd_now = self.sensors.fresh_speed() or 20
+        gain = p["steer_gain"] / (1.0 + spd_now / 45.0)          # gentler at speed
+        if self.app.cfg.get("learn"):
+            gain *= self.learner.steer_scale(self.app.cfg["last_profile"])
+        ff = 0.25 * (self.far_angle or 0.0) / 45.0                # ease into bends early
+        if self.turn_phase == "setup":
+            ff = 0.0                                              # truck: don't cut the corner
+        elif self.turn_phase == "turn":
+            gain *= 1.25
+        u_cmd = max(-1.0, min(1.0, gain * err + p["steer_damp"] * 0.08 * derr + ff * gain))
+        max_step = 4.0 * dt                                       # full lock in ~0.25 s: quick but not jerky
+        self.u += max(-max_step, min(max_step, u_cmd - self.u))
+        u = self.u
+        dead = 0.035 if (self.keys.held.get(K_A) or self.keys.held.get(K_D)) else 0.07   # hysteresis
+        mag = abs(u) if abs(u) > dead else 0.0
+        side = K_D if u > 0 else K_A
+        other = K_A if side == K_D else K_D
+        if self.keys.held.get(other):                             # changing direction: let go first
+            self.keys.set(other, False)
+            self.steer_pulse.reset()
+        if mag >= 0.55:                                           # real turn: hold the key
+            on = True
+            self.steer_pulse.on, self.steer_pulse.t = True, now
+        else:                                                     # slight bend / correction: taps
+            on = self.steer_pulse.step(mag * 1.6, now)
+        self.keys.set(side, on and mag > 0)
+        self.steer_held = mag >= 0.55
+
+        cfg = self.app.cfg
+        speed = self.sensors.fresh_speed()
+        signs = self.sensors.signs if time.time() - self.sensors.signs_t < 1.0 else {}
+        curve = max(abs(angle), abs(self.far_angle or 0))   # look further ahead for bends
+        note = ""
+
+        sn = self.sensors
+        # Target speed: posted limit if we've read one, else the profile's limit
+        target = p["speed_limit"]
+        if cfg["follow_posted_limits"]:
+            if sn.posted_limit and now - sn.posted_t < 300:
+                target = sn.posted_limit - 2
+            if sn.over_limit and speed:                    # speedometer turned red
+                self.learned_limit, self.learned_t = max(10, speed - 6), now
+            if self.learned_limit and now - self.learned_t < 30:
+                target = min(target, self.learned_limit)
+        if curve > 5:                                     # slight bends slow a little, sharp ones a lot
+            k = (min((curve - 5) / 55, 1.0) ** 1.3) * (p["turn_slow"] / 100 + 0.5)
+            target -= (p["speed_limit"] - p["curve_mph"]) * min(k, 1.0)
+        if self.app.cfg.get("learn") and curve >= 5:
+            target = min(target, self.learner.corner_speed(self.app.cfg["last_profile"], curve, target))
+        if self.turn_phase:
+            target = min(target, p["curve_mph"])
+            note = "wide turn"
+        if getattr(self, "steer_held", False):
+            target = min(target, p["curve_mph"] + 8)
+        if getattr(self, "road_ends", False) and abs(self.far_angle or 0) < 25:
+            target = min(target, max(12, p["curve_mph"] - 5))
+            note = "road ends ahead - slowing"
+        rv = self.sensors.road if now - self.sensors.road_t < 0.6 else {}
+        if rv.get("cones", 0) > 0.004:
+            target = min(target, 10)
+            note = "cones / checkpoint ahead - slowing"
+            if rv["cones"] > 0.03:
+                target = 0
+                note = "road blocked / checkpoint - stopped"
+                if now - self.block_sent > 60 and (speed or 0) <= 1:
+                    self.block_sent = now
+                    self.app.session.event("Road blocked", "Cones or a checkpoint are blocking the road. "
+                                           "CH Trucking stopped - take a look.", tags=["construction"], priority=4)
+        if getattr(self, "hazard_side", 0):
+            target = min(target, max(p["curve_mph"], target * 0.85))
+            note = "barrier close - easing away"
+        if cfg["slow_for_warnings"] and signs.get("warning", 0) > 0.015:
+            self.warn_until = now + 5
+        if now < self.warn_until:
+            target = min(target, p["curve_mph"] + 5)
+            note = "warning sign - slowing"
+        if getattr(self, "surface", "road") == "dirt":
+            target = min(target, p.get("dirt_mph", 20))
+            note = "dirt path - slowing"
+
+        # Stop signs: come to a full stop, wait, then go. Stop lines on the road start the stop early.
+        if cfg["obey_stop_signs"]:
+            trigger = 0.035 - min(speed or 20, 40) / 40 * 0.015   # react earlier when faster
+            if cfg.get("learn"):
+                trigger /= self.learner.brake_lead(cfg["last_profile"])
+            stop_line = rv.get("stop_line", 0)
+            if stop_line and now > self.stop_cooldown and self.stop_phase is None:
+                if now - sn.stop_seen_t < 5 and stop_line >= 0.38:
+                    self.stop_phase, self.stop_t = "braking", now   # stop sign + line close: stop now
+                else:
+                    target = min(target, 15)
+                    note = "stop line ahead - ready to stop"
+            elif now - sn.stop_seen_t < 3 and self.stop_phase is None and now > self.stop_cooldown:
+                target = min(target, max(12, (speed or 20) * 0.7))    # stop sign spotted: start slowing
+            if self.stop_phase is None and now > self.stop_cooldown and signs.get("stop", 0) > trigger:
+                self.stop_phase, self.stop_t = "braking", now
+            if self.stop_phase == "braking":
+                target, note = 0, "stop sign - stopping"
+                if (speed is not None and speed <= 1) or (speed is None and now - self.stop_t > 3):
+                    self.stop_phase, self.stop_t = "waiting", now
+            elif self.stop_phase == "waiting":
+                target, note = 0, "stop sign - waiting"
+                if now - self.stop_t > 2.5:
+                    self.stop_phase, self.stop_cooldown = None, now + 12
+
+        # Traffic lights and railroad crossings
+        lights = sn.lights if time.time() - sn.signs_t < 1.0 else {}
+        rail = cfg["obey_railroad"] and (lights.get("rail_pair") or now - sn.rail_seen_t < 20)
+        obey_lights = cfg["traffic_lights"] == "Obey"
+        if now - sn.rail_seen_t < 20:
+            target = min(target, p["curve_mph"] + 5)        # slow approaching a crossing
+        red_near = lights.get("red", 0) > 0.006
+        if self.light_phase is None and red_near and (rail or obey_lights):
+            self.light_phase, self.light_t = ("rail" if rail else "red"), now
+        if self.light_phase:
+            hold = 4.0 if self.light_phase == "rail" else 2.0     # flashing lamps blink on/off
+            clear = (now - sn.red_seen_t > hold) or (self.light_phase == "red" and lights.get("green", 0) > 0.004)
+            if clear:
+                self.light_phase = None
+            else:
+                target = 0
+                note = "railroad lights flashing - waiting" if self.light_phase == "rail" else "red light - waiting"
+
+        if self.pullover:
+            target, note = 0, "police behind - pulling over"
+            if speed is not None and speed <= 0:
+                self.keys.release_all()
+                self.tap(K_HAZARDS)
+                self.stop("Pulled over - police behind you. Take over in Roblox.", sound=None)
+                return
+
+        # Never let the brake key engage reverse: release it once stopped
+        gear = sn.fresh_gear()
+        if (gear in ("R", "N") and not self.maneuver and cfg.get("gearbox") != "Manual"
+                and now - getattr(self, "_fix_gear_t", 0) > 0.8):
+            self._fix_gear_t = now
+            self.keys.set(K_S, False)
+            self.tap(K_SHIFT_UP)
+
+        self.cur_target = target
+        steer_brake = abs(angle) > p["brake_angle"]
+        # Target speed ramps smoothly (stops still happen in time)
+        if self.target_s is None:
+            self.target_s = float(speed or 0)
+        up, down = 5.0 * dt, (16.0 if target <= 0 else 8.0) * dt
+        self.target_s += max(-down, min(up, target - self.target_s))
+        tgt = 0.0 if target <= 0 and self.target_s < 3 else self.target_s
+        if speed is not None:
+            err = tgt - speed
+            if target <= 0 and speed <= 0:
+                gas_on, brake = False, False         # stopped: never hold S at 0 (that's reverse)
+            else:
+                if target <= 0 and speed > 0:        # stopping: brake until stopped, no gas at all
+                    self.braking = True
+                elif self.braking and err > -1.5:    # hysteresis: no gas/brake flapping
+                    self.braking = False
+                elif not self.braking and err < -4:
+                    self.braking = True
+                if self.braking:
+                    self.gas_pulse.reset()
+                    bduty = 1.0 if target <= 0 and speed > 8 else min(1.0, 0.35 + (-err) * 0.06)
+                    gas_on, brake = False, self.brake_pulse.step(bduty, now)
+                else:
+                    # throttle = learned cruise level + correction: holds speed steadily, eases in
+                    rate = 0.04 if err > 0 else 0.10                  # learn "too much" faster than "too little"
+                    self.gas_bias = max(0.1, min(0.85, getattr(self, "gas_bias", 0.3) + rate * err * dt))
+                    gduty = max(0.0, min(1.0, self.gas_bias + err * 0.07))
+                    if target - speed > 4:                            # well below target: hold W
+                        gduty = 1.0
+                    if speed >= target - 0.5:                         # at the limit: no gas, coast down
+                        gduty = 0.0
+                    gas_on, brake = self.gas_pulse.step(gduty, now), False
+            spd_txt = f"{speed} / {target:.0f} mph"
+        else:   # speedometer not readable: throttle-only fallback
+            sharp = min(curve / 60.0, 1.0)
+            gas = (p["max_throttle"] / 100) * (1 - (p["turn_slow"] / 100) * sharp)
+            if target <= 0:
+                gas_on, brake = False, True
+            else:
+                gas_on, brake = self.gas_pwm.step(gas), False
+            spd_txt = f"gas {gas * 100:.0f}%"
+        if steer_brake and (speed is None or speed > 8):
+            brake, gas_on = self.brake_pulse.step(0.6, now), False   # firm, even braking for sharp turns
+        self.keys.set(K_S, brake)
+        self.keys.set(K_W, gas_on and not brake)
+        w_on = gas_on and not brake
+        self._gas_since = (getattr(self, "_gas_since", None) or now) if w_on else None
+        self.shift(target, speed, w_on, now)
+        if cfg.get("learn"):
+            self.learner.observe_auto(cfg["last_profile"], curve if angle >= 0 else -curve, speed, abs(u), angle,
+                                      getattr(self, "lane_seen", None), now)
+        self.last_u = u
+
+        # Stuck: pressing gas but not moving (hit a tree/wall) -> back up and retry
+        if cfg["auto_unstick"] and speed is not None and target > 0:
+            if gas_on and speed <= 1:
+                self.stuck_since = self.stuck_since or now
+                if now - self.stuck_since > 4:
+                    self.stuck_since = None
+                    self.unstick_tries += 1
+                    if self.unstick_tries > 3:
+                        self.stop("Stuck - gave up after 3 tries", sound="Basso")
+                        self.app.session.event("Stuck", "The truck is stuck and needs help.", tags=["warning"], priority=5)
+                        return
+                    self.begin_maneuver("unstick", 1 if self.last_u >= 0 else -1, now)
+                    return
+            elif speed > 5:
+                self.stuck_since = None
+                self.unstick_tries = 0
+        self.status = f"Driving | {spd_txt} | heading {angle:+.0f}°" + (f" | {note}" if note else "")
+
+    # -- reversing manoeuvres -------------------------------------------
+    def begin_maneuver(self, kind, side, now):
+        """kind: 'turnaround' (route is behind) or 'unstick'. side: +1 turn right, -1 left."""
+        self.maneuver = {"kind": kind, "side": side, "phase": "to_reverse", "t": now,
+                         "tries": 0, "shift_t": 0, "presses": 0}
+        self.keys.release_all()
+
+    def _shift_until(self, m, want_reverse, now):
+        """Press F (down) or R (up) until the gear display shows what we want."""
+        gear = self.sensors.fresh_gear()
+        speed = self.sensors.fresh_speed()
+        self.keys.set(K_W, False)
+        if speed and speed > 1:                      # stop before changing direction
+            self.keys.set(K_S, not want_reverse)
+            return False
+        self.keys.set(K_S, False)
+        done = (gear == "R") if want_reverse else (gear is not None and gear.isdigit())
+        if done or (gear is None and m["presses"] >= 2) or now - m["t"] > 5:
+            return True
+        if now - m["shift_t"] > 0.45:
+            self.tap(K_SHIFT_DOWN if want_reverse else K_SHIFT_UP)
+            m["shift_t"], m["presses"] = now, m["presses"] + 1
+        return False
+
+    def run_maneuver(self, angle, now):
+        m = self.maneuver
+        k = self.keys
+        speed = self.sensors.fresh_speed()
+        if m["phase"] == "to_reverse":
+            self.status = "Shifting into reverse (F)…"
+            if self._shift_until(m, True, now):
+                m.update(phase="reverse", t=now)
+        elif m["phase"] == "reverse":
+            # reversing with the wheels turned the OTHER way swings the nose toward `side`
+            k.set(K_A if m["side"] > 0 else K_D, True)
+            k.set(K_D if m["side"] > 0 else K_A, False)
+            moving = speed is None or speed > 0 or now - m["t"] < 1.5
+            k.set(K_W, moving)
+            k.set(K_S, not moving)                   # some vehicles reverse on S instead
+            dur = 2.0 if m["kind"] == "unstick" else 3.0
+            self.status = f"Reversing ({m['kind']})…"
+            if now - m["t"] > dur:
+                k.release_all()
+                m.update(phase="to_forward", t=now, presses=0)
+        elif m["phase"] == "to_forward":
+            self.status = "Shifting back to drive (R)…"
+            if self._shift_until(m, False, now):
+                m.update(phase="forward", t=now)
+        elif m["phase"] == "forward":
+            if m["kind"] == "unstick" or (angle is not None and abs(angle) < 40):
+                self.maneuver = None                 # back to normal driving
+                self.status = "Back on route"
+                return
+            k.set(K_D if m["side"] > 0 else K_A, True)    # full lock toward the route
+            k.set(K_A if m["side"] > 0 else K_D, False)
+            k.set(K_W, self.gas_pwm.step(0.45))
+            self.status = "Turning around…"
+            if now - m["t"] > 4:
+                m["tries"] += 1
+                if m["tries"] >= 4:
+                    self.stop("Couldn't turn around - please help", sound="Basso")
+                    self.app.session.event("Stuck", "Couldn't turn the truck around.", tags=["warning"], priority=5)
+                    return
+                k.release_all()
+                m.update(phase="to_reverse", t=now, presses=0)
+
+    # -- trip mode -------------------------------------------------------
+    def trip_step(self, sct, angle, now):
+        cfg, sess = self.app.cfg, self.app.session
+        if now - getattr(self, "_hud_t", 0) > 0.25:      # trailer + fuel: 4x a second is plenty
+            self._hud_t = now
+            self.level = hud.trailer_level(hud.grab(sct, self.region("trailer")))
+            self.fuel = hud.fuel_level(hud.grab(sct, self.region("fuel")))
+        level, fuel = self.level, self.fuel
+
+        if fuel is not None:
+            if fuel < cfg["fuel_warn"] and not self.fuel_warned:
+                self.fuel_warned = True
+                beep("Sosumi")
+                sess.event("Fuel low", f"Fuel at {fuel * 100:.0f}%.", tags=["fuelpump"], priority=4)
+            elif fuel > cfg["fuel_warn"] + 0.05:
+                self.fuel_warned = False
+            if self.running and fuel < cfg["fuel_stop"]:
+                self.stop("Stopped: fuel almost empty - please refuel", sound="Basso")
+                self.brake_until = now + 2
+                sess.event("Stopped - fuel", f"Fuel at {fuel * 100:.0f}%. Truck stopped, please refuel.",
+                           tags=["warning"], priority=5)
+
+        if not self.running:   # hold the brake briefly after stopping, but never at 0 mph (S = reverse)
+            spd = self.sensors.fresh_speed()
+            self.keys.set(K_S, now < self.brake_until and (spd is None or spd > 0))
+
+        if cfg["trip_mode"]:
+            self.trip_logic(sct, angle, level, now)
+
+        if now - self.last_live > 1.0:
+            self.last_live = now
+            label = TRIP_LABELS.get(self.trip_state) if cfg["trip_mode"] else ("Driving" if self.running else "Idle")
+            sess.update_live(state=label, detail=self.status, load=level, fuel=fuel,
+                             speed=self.sensors.fresh_speed(),
+                             offer=self.offer, driving=self.running)
+
+    def trip_logic(self, sct, angle, level, now):
+        sess, cfg = self.app.session, self.app.cfg
+        st = self.trip_state
+        full = level is not None and level >= 0.9
+        empty = level is not None and level <= 0.05
+        draining = level is not None and level < 0.85
+
+        if st == "IDLE":
+            if cfg["auto_read_contract"] and hud.HAVE_OCR and now - self.last_scan > 6:
+                self.last_scan = now
+                offer = hud.scan_for_offer(sct, self.region("money"), hud.window_bounds())
+                if offer and offer != self.offer:
+                    self.offer, self.offer_t = offer, now
+                    sess.event("Contract offer", f"${offer['price']:,.0f} for {offer['distance']} {offer['unit']}",
+                               tags=["clipboard"], priority=2)
+            if level is not None and 0.05 < level < 0.9:
+                self.trip_state = "LOADING"
+            elif full:
+                self.loaded(sct, now)
+            elif not self.running:
+                self.status = "Trip mode: waiting for the trailer to load"
+        elif st == "LOADING":
+            if full:
+                self.full_since = self.full_since or now
+                if now - self.full_since > 1.0:
+                    self.loaded(sct, now)
+            else:
+                self.full_since = None
+                if empty:
+                    self.trip_state = "IDLE"
+            self.status = f"Loading… {level * 100:.0f}%" if level is not None else "Loading…"
+        elif st == "HANDOVER":
+            user_keys = any(key_is_down(k) for k in (K_W, K_A, K_S, K_D))
+            behind = angle is not None and abs(angle) > BEHIND_ANGLE
+            if behind and cfg["auto_turnaround"] and not user_keys:
+                self.hands_off = self.hands_off or now
+                if now - self.hands_off > 2.0:
+                    self.start_driving()
+                    self.begin_maneuver("turnaround", 1 if angle > 0 else -1, now)
+                    self.trip_state = "DRIVING"
+                else:
+                    self.status = "Route is behind - turning around in a moment (press any key to cancel)"
+            elif angle is not None and abs(angle) < 40 and not user_keys:
+                self.hands_off = self.hands_off or now
+                left = 1.5 - (now - self.hands_off)
+                self.status = f"Taking over in {max(left, 0):.1f}s…"
+                if left <= 0:
+                    self.start_driving()
+                    self.trip_state = "DRIVING"
+            else:
+                self.hands_off = None
+                self.status = "Loaded ✓ Drive onto the road facing along the route, then let go - I'll take over"
+            if draining:
+                self.unloading(now)
+        elif st == "DRIVING":
+            if not self.running:
+                self.trip_state = "PAUSED"
+            elif draining:
+                self.stop("Unloading - holding still", sound=None)
+                self.brake_until = now + 2
+                self.unloading(now)
+        elif st == "PAUSED":
+            if self.running:
+                self.trip_state = "DRIVING"
+            elif draining:
+                self.unloading(now)
+        elif st == "WAIT_UNLOAD":
+            if self.running:
+                self.trip_state = "DRIVING"
+            elif draining:
+                self.unloading(now)
+            else:
+                self.status = "Route ended. Park in the unload spot if needed - I'll log it when the trailer is empty"
+                if now - self.wait_since > 60 and not self.stuck_sent:
+                    self.stuck_sent = True
+                    sess.event("Waiting at stop", "Route ended but unloading hasn't started. Park in the unload spot.",
+                               tags=["warning"], priority=4)
+        elif st == "UNLOADING":
+            if self.running:
+                self.stop("Unloading - holding still", sound=None)
+            if empty:
+                self.empty_since = self.empty_since or now
+                if now - self.empty_since > 3.0:
+                    self.delivered(sct, now)
+                    return
+            else:
+                self.empty_since = None
+            if level is not None and level >= 0.95 and now - self.unload_since > 5:
+                self.trip_state = "WAIT_UNLOAD"   # false alarm
+            self.status = f"Unloading… {level * 100:.0f}% left" if level is not None else "Unloading…"
+
+    def loaded(self, sct, now):
+        sess = self.app.session
+        if not sess.active:
+            sess.start()
+        self.full_since, self.hands_off = None, None
+        offer = self.offer if self.offer and now - self.offer_t < 900 else None
+        self.trip = {"start": now, "offer": offer, "profile": self.app.cfg["last_profile"],
+                     "money_before": hud.read_money(sct, self.region("money"))}
+        self.trip_state = "HANDOVER"
+        beep("Hero")
+        extra = f" - ${offer['price']:,.0f}, {offer['distance']} {offer['unit']}" if offer else ""
+        sess.event("Loaded", f"Trailer loaded{extra}. Pull onto the route and let go to start.", tags=["truck"])
+
+    def unloading(self, now):
+        self.trip_state, self.unload_since, self.empty_since = "UNLOADING", now, None
+        self.app.session.event("Unloading", "Arrived - unloading the trailer.", tags=["package"], priority=2)
+
+    def delivered(self, sct, now):
+        t = self.trip or {"start": self.unload_since, "offer": None, "profile": self.app.cfg["last_profile"],
+                          "money_before": None}
+        after = hud.read_money(sct, self.region("money"))
+        before = t.get("money_before")
+        offer = t.get("offer") or {}
+        earned = (after - before) if (after is not None and before is not None) else offer.get("price")
+        rec = {
+            "date": time.strftime("%Y-%m-%d %H:%M"),
+            "start": t["start"], "end": now,
+            "minutes": round((now - t["start"]) / 60, 1),
+            "earned": earned,
+            "offer_price": offer.get("price"),
+            "distance": offer.get("distance"), "unit": offer.get("unit", ""),
+            "profile": t.get("profile"),
+        }
+        self.app.session.add_trip(rec)
+        self.trip, self.offer = None, None
+        self.trip_state = "IDLE"
+        self.status = "Delivered ✓ " + (f"+${earned:,.0f}" if earned is not None else "")
+        beep("Glass")
+
+    def make_preview(self, img, mask, target, pf, road=None):
+        view = (img * 0.55).astype(np.uint8)
+        if self.app.cfg.get("prefer_roads"):
+            view[hud.dirt_mask(img)] = [150, 95, 40]
+        if road is not None:
+            view[road] = [205, 205, 205]
+        view[mask] = [255, 60, 220]
+        im = Image.fromarray(view)
+        h, w = mask.shape
+        from PIL import ImageDraw
+        d = ImageDraw.Draw(im)
+        px, py = pf[0] * w, pf[1] * h
+        d.ellipse([px - 3, py - 3, px + 3, py + 3], outline=(255, 255, 0))
+        if target:
+            d.line([px, py, target[0], target[1]], fill=(0, 255, 0), width=2)
+        with self.lock:
+            self.preview = im
+
+
+# ---------------------------------------------------------------- GUI
+class Tip:
+    """Small hover tooltip."""
+
+    def __init__(self, widget, text):
+        self.w, self.text, self.top = widget, text, None
+        widget.bind("<Enter>", self.show)
+        widget.bind("<Leave>", self.hide)
+
+    def show(self, _e=None):
+        if self.top:
+            return
+        x, y = self.w.winfo_rootx() + 12, self.w.winfo_rooty() + self.w.winfo_height() + 4
+        self.top = tk.Toplevel(self.w)
+        self.top.wm_overrideredirect(True)
+        self.top.wm_geometry(f"+{x}+{y}")
+        tk.Label(self.top, text=self.text, background="#ffffe0", foreground="#222", relief="solid", borderwidth=1,
+                 wraplength=300, justify="left", padx=6, pady=3).pack()
+
+    def hide(self, _e=None):
+        if self.top:
+            self.top.destroy()
+            self.top = None
+
+
+FEATURE_TIPS = {
+    "obey_stop_signs": "Stops fully at stop signs and stop lines, waits, then goes",
+    "obey_railroad": "Waits while railroad crossing lights flash",
+    "slow_for_warnings": "Slows down for yellow warning and curve signs",
+    "follow_posted_limits": "Reads speed-limit signs and stays under them",
+    "avoid_trees": "Steers slightly around trees next to the route",
+    "auto_turnaround": "Turns around (with reverse) when the route is behind you",
+    "auto_unstick": "Backs up and tries again if it hits something",
+    "prefer_roads": "Takes grey roads over brown dirt paths",
+    "watch_road": "Reads the lane lines in the game view to stay in your lane, and eases away from rails/concrete",
+    "wide_turns": "Truck-style sharp turns: swings a little wide, turns in late, then turns tight",
+    "police_check": "Every few seconds on straight road, glances back for police lights. If seen: pulls over, "
+                    "stops and alerts your phone",
+    "learn": "Learns corner speeds, steering, braking and shift points from you and from itself",
+}
+
+GUIDE = [
+    ("h", "Getting started"),
+    ("i", ("1. Open Roblox", "Join Harrison County and get in your truck. Keep the minimap showing.")),
+    ("i", ("2. Pick a route", "Set the GPS in game (purple waypoints work too). The pink line in the preview is the route it follows.")),
+    ("i", ("3. Drive", "Press F10 (or Start) to drive, F10 again to pause. F12 is the emergency stop.")),
+    ("i", ("Trip mode", "Turn on Trip mode: it waits for the trailer to load, drives, and logs the delivery and pay.")),
+    ("h", "Driving"),
+    ("i", ("Speed", "The big number shows your speed / the posted limit, e.g. 30 / 60 mph. It holds W to speed up and eases off near the limit.")),
+    ("i", ("Bends", "Slows a little for slight bends and a lot for sharp ones. Taps A/D for small corrections, holds for real turns.")),
+    ("i", ("Lanes", "Watch the road reads the yellow centre line and white edge line to keep you in the right lane.")),
+    ("i", ("Rails and concrete", "Eases away from guardrails and barriers close to the truck.")),
+    ("i", ("Wide truck turns", "On sharp turns it swings out a little, waits, then turns tight, like a real truck with a trailer.")),
+    ("i", ("Gears", "Manual gearbox: shifts up with R and down with F, works with any number of gears, and goes back to 1st when stopping. R and N are at the far left of the gear strip.")),
+    ("i", ("Stops", "Brakes early for stop signs and stop lines, red lights and flashing railroad lights.")),
+    ("i", ("Checkpoints and road changes", "Slows for cones, stops (and alerts your phone) if the road is blocked, and slows when the road ahead ends or turns.")),
+    ("i", ("Dirt", "Prefers grey roads and slows down on brown dirt paths.")),
+    ("h", "Safety and alerts"),
+    ("i", ("Police check", "Every 5 s on straight road it glances back (right-mouse camera drag). If it sees red and blue lights twice, it pulls over to the right, stops, puts the hazards on and sends a phone alert. Use Test look-back in Tuning to set the drag distance.")),
+    ("i", ("Phone alerts", "Session & stats shows a code. Open the website on your phone with it for live stats and alerts (fuel, traffic stop, road blocked, deliveries).")),
+    ("i", ("Fuel", "Alerts when fuel is low and stops before it runs out.")),
+    ("h", "Learning"),
+    ("i", ("From you", "Drive yourself with the app open: it learns how fast you take bends, how hard you steer, how early you brake, and where you shift.")),
+    ("i", ("From itself", "Slows down for bends it struggled with and speeds back up on clean ones. A few bends are enough.")),
+    ("i", ("Reset", "Tuning -> Reset learning forgets it for the current profile.")),
+    ("h", "Preview colours"),
+    ("i", ("Grey", "road")), ("i", ("Pink", "GPS route")), ("i", ("Brown", "dirt")), ("i", ("Green", "where it's steering")),
+    ("h", "Fixing problems"),
+    ("i", ("Map not found", "Press Find minimap, or hover the minimap corners and press F8 / F9.")),
+    ("i", ("Can't see the screen", "Allow Screen Recording for CH Trucking in System Settings -> Privacy & Security, then reopen the app.")),
+    ("i", ("Keys don't work", "Allow Accessibility for CH Trucking in the same place.")),
+    ("i", ("Updates", "The app checks for updates and installs them with one click.")),
+]
+
+
+class App:
+    def __init__(self, root):
+        self.cfg = load_json(CONFIG_PATH, DEFAULT_CONFIG)
+        for k, v in hud.DEFAULT_ANCHORS.items():
+            self.cfg["anchors"].setdefault(k, v)
+        self.routes = load_json(ROUTES_PATH, DEFAULT_ROUTES)
+        if self.cfg["last_profile"] not in self.routes:
+            self.cfg["last_profile"] = next(iter(self.routes))
+        self.session = Session(DATA_DIR, WEB_DIR, relay=self.cfg["relay"], push=self.cfg["push_alerts"],
+                               app_version=APP_VERSION)
+        self.web_url = self.session.serve()
+        self._shown_code = "unset"
+
+        self.root = root
+        self.preview_visible = True
+        self._last_prev = None
+        self.root.title(f"CH Trucking {APP_LABEL}")
+        try:
+            self._icon = tk.PhotoImage(file=os.path.join(HERE, "AppIcon.png"))
+            self.root.iconphoto(True, self._icon)
+        except (tk.TclError, OSError):
+            pass
+        self.root.attributes("-topmost", True)
+        self.vars = {}
+        self.build_ui()
+        self.driver = Driver(self)
+        self.driver.start()
+        self.root.after(100, self.refresh)
+        self.root.protocol("WM_DELETE_WINDOW", self.quit)
+        # updates
+        self.update_url = self.cfg.get("update_url") or DEFAULT_UPDATE_URL
+        self.upd = updater.Updater(APP_VERSION, self.update_url)
+        self.site = updater.SiteLink(self.update_url)
+        self.site_status = None
+        self.ping_sid = None
+        self.root.after(2500, self.site_loop)
+        self.upd_info = self.upd_msg = self.upd_ready = None
+        self.upd_busy = False
+        self.upd_pct = 0
+        if self.cfg["check_updates"]:
+            self.root.after(4000, self.check_updates)
+
+    def profile(self):
+        p = self.routes[self.cfg["last_profile"]]
+        for k, v in DEFAULT_ROUTES["Default"].items():
+            p.setdefault(k, v)
+        return p
+
+    def save_config(self):
+        save_json(CONFIG_PATH, self.cfg)
+
+    def save_routes(self):
+        save_json(ROUTES_PATH, self.routes)
+
+    # ------------------------------------------------------------ layout
+    def build_ui(self):
+        self.upd_bar = tk.Frame(self.root, bg="#f7b763", padx=10, pady=6)
+        self.upd_bar.grid(row=0, column=0, sticky="we")
+        self.upd_lbl = tk.Label(self.upd_bar, text="", bg="#f7b763", fg="#1b1408", font=("Helvetica", 13, "bold"))
+        self.upd_lbl.pack(side="left")
+        self.upd_later = ttk.Button(self.upd_bar, text="Later", command=lambda: self.upd_bar.grid_remove())
+        self.upd_later.pack(side="right")
+        self.upd_btn = ttk.Button(self.upd_bar, text="Install update", command=self.install_update)
+        self.upd_btn.pack(side="right", padx=4)
+        self.upd_bar.grid_remove()
+        nb = ttk.Notebook(self.root, padding=6)
+        nb.grid(row=1, column=0, sticky="nsew")
+        self.nb = nb
+        drive, sess, tune, guide = (ttk.Frame(nb, padding=8) for _ in range(4))
+        nb.add(drive, text="Drive")
+        nb.add(sess, text="Session & stats")
+        nb.add(tune, text="Tuning")
+        nb.add(guide, text="Guide")
+        self.build_drive(drive)
+        self.build_session(sess)
+        self.build_tuning(tune)
+        self.build_guide(guide)
+
+    def build_drive(self, f):
+        self.state_lbl = ttk.Label(f, text="", font=("Helvetica", 15, "bold"))
+        self.state_lbl.grid(row=0, column=0, columnspan=2, sticky="w")
+        self.status = ttk.Label(f, text="", wraplength=380)
+        self.status.grid(row=1, column=0, columnspan=2, sticky="w")
+        srow = ttk.Frame(f)
+        srow.grid(row=2, column=0, columnspan=2, sticky="w", pady=(2, 2))
+        self.speed_big = ttk.Label(srow, text="– / – mph", font=("Helvetica", 18, "bold"))
+        self.speed_big.pack(side="left")
+        Tip(self.speed_big, "Your speed / the posted speed limit (or the speed it's aiming for)")
+        self.gauges = ttk.Label(srow, text="Load –   Fuel –", foreground="#666")
+        self.gauges.pack(side="left", padx=10)
+        hrow = ttk.Frame(f)
+        hrow.grid(row=12, column=0, columnspan=2, sticky="we")
+        self.health = tk.Label(hrow, text="", fg="#b33", wraplength=360, justify="left", anchor="w")
+        self.health.pack(side="left", fill="x", expand=True)
+        self.health_btn = ttk.Button(hrow, text="Find minimap", command=self.find_minimap_now)
+        self.health_btn.pack(side="right")
+
+        btns = ttk.Frame(f)
+        btns.grid(row=3, column=0, columnspan=2, pady=4, sticky="w")
+        ttk.Button(btns, text="Start in 3s (F10)", command=self.delayed_start).pack(side="left")
+        ttk.Button(btns, text="STOP (F12)", command=lambda: self.driver.stop("Stopped")).pack(side="left")
+
+        self.trip_var = tk.BooleanVar(value=self.cfg["trip_mode"])
+        ttk.Checkbutton(f, text="Trip mode: wait for load, take over, log the delivery",
+                        variable=self.trip_var, command=self.on_trip).grid(row=4, column=0, columnspan=2, sticky="w")
+
+        ttk.Label(f, text="Route profile").grid(row=5, column=0, sticky="w")
+        self.combo = ttk.Combobox(f, state="readonly", values=list(self.routes), width=22)
+        self.combo.set(self.cfg["last_profile"])
+        self.combo.grid(row=5, column=1, sticky="we")
+        self.combo.bind("<<ComboboxSelected>>", self.on_profile)
+        bar = ttk.Frame(f)
+        bar.grid(row=6, column=0, columnspan=2, pady=2, sticky="w")
+        ttk.Button(bar, text="New route", command=self.new_route).pack(side="left")
+        ttk.Button(bar, text="Delete", command=self.delete_route).pack(side="left")
+        ttk.Button(bar, text="Import routes…", command=self.import_routes).pack(side="left")
+
+        ttk.Label(f, text="Follow route colour").grid(row=7, column=0, sticky="w")
+        self.follow = ttk.Combobox(f, state="readonly", width=22, values=list(self.cfg["colors"]) + ["Both"])
+        self.follow.set(self.cfg["follow"])
+        self.follow.grid(row=7, column=1, sticky="we")
+        self.follow.bind("<<ComboboxSelected>>", self.on_follow)
+        self.road = tk.BooleanVar(value=self.cfg["stick_to_road"])
+        ttk.Checkbutton(f, text="Stick to road (GPS picks the way, road picks the line)",
+                        variable=self.road, command=self.on_road).grid(row=8, column=0, columnspan=2, sticky="w")
+        ttk.Label(f, text="Traffic lights").grid(row=9, column=0, sticky="w")
+        tl = ttk.Combobox(f, state="readonly", width=22, values=["Obey", "Run red lights"])
+        tl.set(self.cfg["traffic_lights"])
+        tl.grid(row=9, column=1, sticky="we")
+
+        def tl_changed(_e=None):
+            self.cfg["traffic_lights"] = tl.get()
+            self.save_config()
+        tl.bind("<<ComboboxSelected>>", tl_changed)
+        opts = ttk.Frame(f)
+        opts.grid(row=10, column=0, columnspan=2, sticky="w")
+        for i, (text, key) in enumerate((
+                ("Stop signs", "obey_stop_signs"), ("Railroad crossings", "obey_railroad"),
+                ("Warning signs", "slow_for_warnings"), ("Posted speed limits", "follow_posted_limits"),
+                ("Avoid trees", "avoid_trees"), ("Turn around / reverse", "auto_turnaround"),
+                ("Unstick (back up)", "auto_unstick"), ("Prefer grey roads, avoid dirt", "prefer_roads"),
+                ("Watch the road (lanes, rails)", "watch_road"), ("Wide truck turns", "wide_turns"),
+                ("Police check (look back)", "police_check"), ("Learn from driving", "learn"))):
+            self.flag(opts, i // 2, text, key, col=i % 2)
+
+        self.canvas = tk.Label(f, text="Minimap preview", width=40, height=12, relief="sunken")
+        self.canvas.grid(row=11, column=0, columnspan=2, pady=6)
+        tk.Label(f, text="Preview: grey = road   pink = GPS route   brown = dirt   green = where it steers",
+                 fg="#777", font=("Helvetica", 10)).grid(row=13, column=0, columnspan=2)
+
+    def find_minimap_now(self):
+        problem = getattr(self.driver, "map_problem", None)
+        if problem == "no-permission":
+            hud.request_screen_capture()
+            subprocess.Popen(["open", "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"])
+            return
+
+        def work():
+            with mss.mss() as sct:
+                ok = self.driver.locate_minimap(sct, "manual")
+            self.driver.status = "Minimap found" if ok else "Couldn't find the minimap: is Roblox visible on this screen?"
+        threading.Thread(target=work, daemon=True).start()
+
+    def flag(self, f, row, text, key, col=None):
+        v = tk.BooleanVar(value=self.cfg[key])
+
+        def changed():
+            self.cfg[key] = bool(v.get())
+            self.save_config()
+        cb = ttk.Checkbutton(f, text=text, variable=v, command=changed)
+        if key in FEATURE_TIPS:
+            Tip(cb, FEATURE_TIPS[key])
+        if col is None:
+            cb.grid(row=row, column=0, columnspan=2, sticky="w")
+        else:
+            cb.grid(row=row, column=col, sticky="w", padx=(0, 12))
+
+    def build_session(self, f):
+        self.code_lbl = ttk.Label(f, text="No session", font=("Helvetica", 30, "bold"))
+        self.code_lbl.grid(row=0, column=0, columnspan=2, sticky="w")
+        self.code_hint = ttk.Label(f, text="Start a session to get a code for the phone dashboard.", wraplength=380)
+        self.code_hint.grid(row=1, column=0, columnspan=2, sticky="w")
+        b = ttk.Frame(f)
+        b.grid(row=2, column=0, columnspan=2, sticky="w", pady=4)
+        self.sess_btn = ttk.Button(b, text="Start session", command=self.toggle_session)
+        self.sess_btn.pack(side="left")
+        ttk.Button(b, text="Copy code", command=self.copy_code).pack(side="left")
+        ttk.Button(b, text="Test alert", command=lambda: self.session.event(
+            "Test", "Notifications are working.", tags=["bell"])).pack(side="left")
+
+        self.qr = tk.Label(f)
+        self.qr.grid(row=3, column=0, rowspan=2, sticky="nw", pady=4)
+        self.url_lbl = ttk.Label(f, text="", wraplength=200, justify="left")
+        self.url_lbl.grid(row=3, column=1, sticky="nw", padx=8, pady=4)
+
+        ttk.Separator(f).grid(row=5, column=0, columnspan=2, sticky="we", pady=6)
+        self.sess_stats = ttk.Label(f, text="", font=("Helvetica", 14, "bold"))
+        self.sess_stats.grid(row=6, column=0, columnspan=2, sticky="w")
+        self.today_stats = ttk.Label(f, text="")
+        self.today_stats.grid(row=7, column=0, columnspan=2, sticky="w")
+        self.last_trip = ttk.Label(f, text="", wraplength=380)
+        self.last_trip.grid(row=8, column=0, columnspan=2, sticky="w")
+        self.offer_lbl = ttk.Label(f, text="", wraplength=380)
+        self.offer_lbl.grid(row=9, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        b2 = ttk.Frame(f)
+        b2.grid(row=10, column=0, columnspan=2, sticky="w", pady=6)
+        ttk.Button(b2, text="Open trips spreadsheet",
+                   command=lambda: subprocess.Popen(["open", self.session.csv_path])).pack(side="left")
+        if not hud.HAVE_OCR:
+            ttk.Label(f, text="Text reading unavailable: earnings use the contract price.",
+                      foreground="#b55").grid(row=11, column=0, columnspan=2, sticky="w")
+        vrow = ttk.Frame(f)
+        vrow.grid(row=12, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        ttk.Label(vrow, text=f"App version {APP_LABEL}", foreground="#777").pack(side="left")
+        ttk.Button(vrow, text="Check for updates", command=lambda: self.check_updates(manual=True)).pack(side="left", padx=8)
+        self.upd_status = ttk.Label(f, text="", foreground="#777", wraplength=380)
+        self.upd_status.grid(row=13, column=0, columnspan=2, sticky="w")
+
+    def build_tuning(self, f):
+        row = 0
+        for key, (label, lo, hi, step) in PROFILE_FIELDS.items():
+            ttk.Label(f, text=label).grid(row=row, column=0, sticky="w")
+            v = tk.DoubleVar(value=self.profile()[key])
+            tk.Scale(f, from_=lo, to=hi, resolution=step, orient="horizontal", variable=v, length=200,
+                     command=lambda _v, k=key: self.on_slider(k)).grid(row=row, column=1)
+            self.vars[key] = v
+            row += 1
+        self.cfg_scale(f, row, "Line colour tolerance", "color_tol", 10, 150, 1); row += 1
+        self.cfg_scale(f, row, "Fuel alert below (%)", "fuel_warn", 5, 50, 1, pct=True); row += 1
+        self.cfg_scale(f, row, "Stop driving below fuel (%)", "fuel_stop", 0, 30, 1, pct=True); row += 1
+        ttk.Label(f, text="Gearbox").grid(row=row, column=0, sticky="w")
+        gb = ttk.Combobox(f, state="readonly", width=12, values=["Manual", "Automatic"])
+        gb.set(self.cfg.get("gearbox", "Manual"))
+        gb.grid(row=row, column=1, sticky="w")
+        Tip(gb, "Manual: the app shifts with R (up) and F (down) and learns each car's shift points")
+
+        def gb_changed(_e=None):
+            self.cfg["gearbox"] = gb.get()
+            self.save_config()
+        gb.bind("<<ComboboxSelected>>", gb_changed)
+        row += 1
+        self.cfg_scale(f, row, "Look-back drag (points)", "look_back_px", 200, 1500, 50); row += 1
+        self.cfg_scale(f, row, "Police check every (s)", "police_every", 3, 30, 1); row += 1
+        brow = ttk.Frame(f)
+        brow.grid(row=row, column=0, columnspan=2, sticky="w", pady=(4, 0)); row += 1
+        ttk.Button(brow, text="Test look-back", command=self.test_look_back).pack(side="left")
+        ttk.Button(brow, text="Reset learning", command=self.reset_learning).pack(side="left", padx=6)
+        self.learn_lbl = ttk.Label(f, text="", foreground="#777")
+        self.learn_lbl.grid(row=row, column=0, columnspan=2, sticky="w"); row += 1
+        ttk.Label(f, text="Profile sliders are saved per route profile.", foreground="#777").grid(
+            row=row, column=0, columnspan=2, sticky="w", pady=4)
+
+    def cfg_scale(self, f, row, label, key, lo, hi, step, pct=False):
+        ttk.Label(f, text=label).grid(row=row, column=0, sticky="w")
+        v = tk.DoubleVar(value=self.cfg[key] * (100 if pct else 1))
+
+        def changed(_v):
+            self.cfg[key] = v.get() / 100 if pct else int(v.get())
+            self.save_config()
+        tk.Scale(f, from_=lo, to=hi, resolution=step, orient="horizontal", variable=v, length=200,
+                 command=changed).grid(row=row, column=1)
+
+    def build_guide(self, f):
+        txt = tk.Text(f, width=56, height=30, wrap="word", relief="flat", padx=6, pady=4,
+                      font=("Helvetica", 12), background=self.root.cget("background"))
+        sb = ttk.Scrollbar(f, orient="vertical", command=txt.yview)
+        txt.configure(yscrollcommand=sb.set)
+        txt.grid(row=0, column=0, sticky="nsew")
+        sb.grid(row=0, column=1, sticky="ns")
+        f.rowconfigure(0, weight=1)
+        f.columnconfigure(0, weight=1)
+        txt.tag_configure("h", font=("Helvetica", 14, "bold"), spacing1=8, spacing3=2)
+        txt.tag_configure("b", font=("Helvetica", 12, "bold"))
+        for kind, body in GUIDE:
+            if kind == "h":
+                txt.insert("end", body + "\n", "h")
+            else:
+                name, desc = body
+                txt.insert("end", "• " + name + ": ", "b")
+                txt.insert("end", desc + "\n")
+        txt.configure(state="disabled")
+
+    def test_look_back(self):
+        def work():
+            with mss.mss() as sct:
+                d = self.driver
+                d.look_t = 0
+                d.maybe_look_back(sct, 0.0, time.time())
+                r = getattr(d, "last_look", None)
+                d.status = ("Look-back done: " + ("POLICE LIGHTS SEEN" if r and r["hit"] else "no police lights")
+                            + " (check the camera came back to normal)") if r else "Look-back skipped"
+        threading.Thread(target=work, daemon=True).start()
+
+    def reset_learning(self):
+        if messagebox.askyesno("CH Trucking", "Forget everything learned for this profile "
+                               "(corner speeds, steering, braking, shift points)?"):
+            self.driver.learner.reset(self.cfg["last_profile"])
+
+    # ------------------------------------------------------------ handlers
+    def on_trip(self):
+        self.cfg["trip_mode"] = bool(self.trip_var.get())
+        self.save_config()
+
+    def on_profile(self, _e=None):
+        self.cfg["last_profile"] = self.combo.get()
+        self.save_config()
+        for k, v in self.vars.items():
+            v.set(self.profile()[k])
+
+    def on_slider(self, key):
+        self.profile()[key] = float(self.vars[key].get())
+        p = self.profile()
+        if p["look_max"] <= p["look_min"]:
+            p["look_max"] = p["look_min"] + 2
+            self.vars["look_max"].set(p["look_max"])
+        self.save_routes()
+
+    def on_road(self):
+        self.cfg["stick_to_road"] = bool(self.road.get())
+        self.save_config()
+
+    def on_follow(self, _e=None):
+        self.cfg["follow"] = self.follow.get()
+        self.save_config()
+
+    def toggle_session(self):
+        if self.session.active:
+            if messagebox.askyesno("End session", "End this session? The code will stop working."):
+                self.session.stop()
+        else:
+            self.session.start()
+
+    def copy_code(self):
+        if self.session.code:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(self.session.code)
+
+    def new_route(self):
+        name = simpledialog.askstring("New route", "Name (e.g. Jamestown → Rockdale):", parent=self.root)
+        if name:
+            self.routes[name] = dict(self.profile())
+            self.save_routes()
+            self.combo["values"] = list(self.routes)
+            self.combo.set(name)
+            self.on_profile()
+
+    def delete_route(self):
+        if len(self.routes) <= 1:
+            return
+        name = self.cfg["last_profile"]
+        if messagebox.askyesno("Delete", f"Delete route '{name}'?"):
+            del self.routes[name]
+            self.save_routes()
+            self.combo["values"] = list(self.routes)
+            self.combo.set(next(iter(self.routes)))
+            self.on_profile()
+
+    def import_routes(self):
+        from tkinter import filedialog
+        path = filedialog.askopenfilename(filetypes=[("Route JSON", "*.json")])
+        if not path:
+            return
+        try:
+            new = load_json(path, {})
+            base = DEFAULT_ROUTES["Default"]
+            for name, vals in new.items():
+                self.routes[name] = {k: float(vals.get(k, base[k])) for k in base}
+            self.save_routes()
+            self.combo["values"] = list(self.routes)
+            messagebox.showinfo("Imported", f"Imported {len(new)} route(s).")
+        except Exception as e:
+            messagebox.showerror("Import failed", str(e))
+
+    def delayed_start(self):
+        self.driver.status = "Starting in 3s - click into Roblox now"
+        self.root.after(3000, self.driver.start_driving)
+
+    # ------------------------------------------------------------ updates
+    def check_updates(self, manual=False):
+        """Runs in the background; results are picked up by refresh() on the UI thread."""
+        if self.upd_busy:
+            return
+        if manual:
+            self.upd_status.config(text="Checking for updates…")
+
+        def work():
+            try:
+                info = self.upd.check()
+                self.upd_info = info
+                self.upd_msg = (f"Update {info['version']} is available." if info
+                                else f"You're up to date ({APP_VERSION}).")
+            except Exception as e:
+                import net
+                self.upd_msg = f"Couldn't check for updates ({net.describe(e)})."
+        threading.Thread(target=work, daemon=True).start()
+        if self.cfg["check_updates"] and not manual:
+            self.root.after(6 * 3600 * 1000, self.check_updates)
+
+    def site_loop(self):
+        """Every 10 min (background): website announcement + anonymous 'app running' ping."""
+        sess = self.session
+
+        def work():
+            try:
+                self.site_status = self.site.status()
+            except Exception:
+                pass
+            if not self.cfg["anonymous_stats"]:
+                return
+            import secrets
+            if not getattr(self, "_pinged_start", False):
+                self._pinged_start = True
+                self.site.ping({"e": "start", "v": APP_VERSION})
+            if sess.active:
+                if not self.ping_sid:
+                    self.ping_sid = secrets.token_hex(16)     # random; unrelated to the session code
+                self.site.ping({"e": "session", "v": APP_VERSION, "s": self.ping_sid})
+            elif self.ping_sid:
+                self.site.ping({"e": "end", "v": APP_VERSION, "s": self.ping_sid})
+                self.ping_sid = None
+        threading.Thread(target=work, daemon=True).start()
+        self.root.after(10 * 60 * 1000 if not self.session.active else 5 * 60 * 1000, self.site_loop)
+
+    def install_update(self):
+        info = self.upd_info
+        if not info or self.upd_busy:
+            return
+        if not messagebox.askyesno("Install update", f"Install CH Trucking {info['version']}?\n\n"
+                                   "Driving stops, the update is downloaded and checked, then the app "
+                                   "restarts by itself."):
+            return
+        self.driver.stop("Updating", sound=None)
+        self.upd_busy, self.upd_pct, self.upd_ready = True, 0, None
+        self.upd_btn.state(["disabled"])
+        self.upd_later.state(["disabled"])
+
+        def progress(p):
+            self.upd_pct = p
+
+        def work():
+            try:
+                self.upd_ready = self.upd.download_and_prepare(info, progress)
+            except Exception as e:
+                self.upd_msg = f"Update failed: {e}"
+                self.upd_busy = False
+        threading.Thread(target=work, daemon=True).start()
+
+    def refresh_updates(self):
+        if self.upd_ready:
+            path, self.upd_ready = self.upd_ready, None
+            self.upd_lbl.config(text="Restarting into the new version…")
+            self.upd.install_and_relaunch(path)
+            self.root.after(300, self.quit)
+            return
+        if self.upd_busy:
+            self.upd_lbl.config(text=f"Downloading update… {self.upd_pct}%")
+        elif self.upd_info and self.upd_msg and self.upd_msg.startswith("Update failed"):
+            self.upd_lbl.config(text=self.upd_msg[:80])
+            self.upd_btn.state(["!disabled"])
+            self.upd_later.state(["!disabled"])
+        elif self.upd_info:
+            if not self.upd_btn.winfo_ismapped():
+                self.upd_btn.pack(side="right", padx=4, before=self.upd_later)
+            self.upd_lbl.config(text=f"Update {self.upd_info['version']} is available")
+            if not self.upd_bar.winfo_ismapped() and not getattr(self, "_upd_shown", False):
+                self._upd_shown = True
+                self.upd_bar.grid()
+        if self.upd_msg:
+            self.upd_status.config(text=self.upd_msg)
+        st = self.site_status
+        a = st and st.get("announcement")
+        if a and not self.upd_busy and not self.upd_info:
+            self.upd_lbl.config(text=a["text"][:120])
+            self.upd_btn.pack_forget()
+            if not getattr(self, "_ann_shown", None) == a["text"]:
+                self._ann_shown = a["text"]
+                self.upd_bar.grid()
+
+    # ------------------------------------------------------------ refresh
+    def refresh(self):
+        d, sess = self.driver, self.session
+        self.status.config(text=d.status)
+        label = TRIP_LABELS.get(d.trip_state, "") if self.cfg["trip_mode"] else ("Driving" if d.running else "Manual mode")
+        self.state_lbl.config(text=label)
+        pct = lambda v: "–" if v is None else f"{v * 100:.0f}%"
+        sn = d.sensors
+        spd = sn.fresh_speed()
+        sg, lt = sn.signs, sn.lights
+        seen = [n for n, v in (("stop sign", sg.get("stop", 0) > 0.012), ("warning sign", sg.get("warning", 0) > 0.012),
+                               ("red light", lt.get("red", 0) > 0), ("green light", lt.get("green", 0) > 0),
+                               ("railroad", time.time() - sn.rail_seen_t < 20)) if v]
+        limit = f"limit {sn.posted_limit}" if sn.posted_limit and time.time() - sn.posted_t < 300 else ""
+        prob = getattr(d, "map_problem", None)
+        msgs = {"no-permission": "Can't see the screen: allow Screen Recording for CH Trucking in System Settings → "
+                                 "Privacy & Security, then quit and reopen the app.",
+                "no-roblox": "Roblox isn't visible on this screen. Bring Roblox to the front (a fullscreen Roblox in "
+                             "another Space can't be seen while you're on this one).",
+                "no-minimap": "Can't find the minimap. Make sure it's showing in Roblox, then press Find minimap "
+                              "(or mark its corners with F8 / F9)."}
+        self.health.config(text=msgs.get(prob, ""))
+        self.health_btn.config(text="Open settings" if prob == "no-permission" else "Find minimap")
+        if not hasattr(self, "_perm_asked"):
+            self._perm_asked = True
+            if hud.screen_capture_allowed() is False:
+                hud.request_screen_capture()
+        posted = sn.posted_limit if sn.posted_limit and time.time() - sn.posted_t < 300 else None
+        lim = posted or (round(d.cur_target) if d.running and d.cur_target else None)
+        speed_txt = f"{'–' if spd is None else spd} / {lim if lim is not None else '–'} mph"
+        self.speed_big.config(text=speed_txt, foreground="#c33" if sn.over_limit else "")
+        self.gauges.config(text=f"{'posted limit' if posted else 'target'}{' - SPEEDING' if sn.over_limit else ''}   "
+                                f"gear {sn.fresh_gear() or '–'}{' (top)' if sn.gear_top else ''}   "
+                                f"Load {pct(d.level)}   Fuel {pct(d.fuel)}"
+                                + (f"\nSeeing: {', '.join(seen)}" if seen else ""))
+
+        if self.nb.index("current") == 2 and time.time() - getattr(self, "_learn_lbl_t", 0) > 2:
+            self._learn_lbl_t = time.time()
+            self.learn_lbl.config(text="Learned: " + d.learner.summary(self.cfg["last_profile"]))
+        try:   # draw the minimap preview only when the Drive tab is showing and the window isn't minimised
+            self.preview_visible = self.nb.index("current") == 0 and self.root.state() != "iconic"
+        except tk.TclError:
+            self.preview_visible = False
+        with d.lock:
+            im = d.preview
+        if im is not None and im is not self._last_prev and self.preview_visible:
+            self._last_prev = im
+            im = im.copy()
+            im.thumbnail((300, 300))
+            self._tkimg = ImageTk.PhotoImage(im)
+            self.canvas.config(image=self._tkimg, width=im.width, height=im.height, text="")
+
+        if sess.code != self._shown_code:
+            self._shown_code = sess.code
+            self.show_code()
+        s = sess.summary() if sess.active else None
+        self.sess_stats.config(text=(f"This session: {s['trips']} trips · ${s['earned']:,.0f} · "
+                                     f"${s['per_hour']:,.0f}/hr") if s else "")
+        today = time.strftime("%Y-%m-%d")
+        tt = [t for t in sess.history if str(t.get("date", "")).startswith(today)]
+        self.today_stats.config(text=f"Today: {len(tt)} trips · ${sum(t.get('earned') or 0 for t in tt):,.0f}")
+        if sess.history:
+            t = sess.history[-1]
+            e = "–" if t.get("earned") is None else f"${t['earned']:,.0f}"
+            self.last_trip.config(text=f"Last delivery {t['date'][11:]}: {e} in {t['minutes']:.0f} min")
+        o = d.offer
+        self.offer_lbl.config(text=f"Contract on screen: ${o['price']:,.0f} for {o['distance']} {o['unit']}" if o else "")
+        self.refresh_updates()
+        if sess.pub.last_error and sess.active:
+            self.code_hint.config(text=f"Can't reach the notification service: {sess.pub.last_error[:60]}")
+        self.root.after(250 if self.driver.running else 500, self.refresh)
+
+    def show_code(self):
+        code = self.session.code
+        if not code:
+            self.code_lbl.config(text="No session")
+            self.sess_btn.config(text="Start session")
+            self.code_hint.config(text="Start a session to get a code for the phone dashboard. "
+                                       "Trip mode starts one automatically when the trailer loads.")
+            self.qr.config(image="", text="")
+            self.url_lbl.config(text="")
+            return
+        self.code_lbl.config(text=code)
+        self.sess_btn.config(text="End session")
+        self.code_hint.config(text="Enter this code in the dashboard on your phone. It works until you end the session.")
+        from session import push_topic
+        url = f"{self.web_url}?code={code}" if self.web_url else None
+        txt = (f"On the same Wi-Fi, scan or open:\n{self.web_url}\n\n" if url else "") + \
+              (f"Push alerts: ntfy app → subscribe to\n{push_topic(code)}" if self.cfg["push_alerts"]
+               else "Push alerts are off (config.json)")
+        self.url_lbl.config(text=txt)
+        if qrcode and url:
+            q = qrcode.QRCode(box_size=4, border=2)
+            q.add_data(url)
+            q.make(fit=True)
+            img = q.make_image(fill_color="black", back_color="white")
+            img = img.get_image() if hasattr(img, "get_image") else img._img
+            self._qrimg = ImageTk.PhotoImage(img.convert("RGB"))
+            self.qr.config(image=self._qrimg)
+
+    def quit(self):
+        self.driver.stop("Quit")
+        self.session.stop()
+        t0 = time.time()  # let the "session ended" message go out
+        while not self.session.pub.q.empty() and time.time() - t0 < 3:
+            time.sleep(0.1)
+        self.root.destroy()
+
+    def run(self):
+        self.root.mainloop()
+
+
+def main():
+    try:
+        os.nice(5)          # run below the game's priority: Roblox always gets the CPU first
+    except OSError:
+        pass
+    if os.environ.get("CH_UI") != "classic":
+        try:
+            import PySide6  # noqa: F401  (new interface available?)
+            have_qt = True
+        except ImportError:
+            have_qt = False
+        if have_qt:
+            try:
+                import ui_qt
+                return ui_qt.main(sys.modules[__name__])
+            except Exception:                       # never leave you without a window: use the classic one
+                import traceback
+                traceback.print_exc()
+                if os.environ.get("CH_SMOKE") == "1":
+                    raise
+                print("New interface failed to start - opening the classic window instead")
+    root = tk.Tk()
+    root.title(f"CH Trucking {APP_LABEL}")
+    if tk.TkVersion < 8.6:
+        messagebox.showerror("CH Trucking", "This Python uses an old Tk (%.1f) that shows a blank window on "
+                             "current macOS.\n\nInstall Python from python.org, then open CH Trucking again." % tk.TkVersion)
+        return
+    splash = ttk.Frame(root, padding=40)
+    splash.grid()
+    ttk.Label(splash, text="CH Trucking", font=("Helvetica", 22, "bold")).grid()
+    ttk.Label(splash, text=f"{APP_LABEL} · starting…").grid(pady=(6, 12))
+    bar = ttk.Progressbar(splash, mode="indeterminate", length=220)
+    bar.grid()
+    bar.start(12)
+    root.update()
+    try:
+        load_modules()
+    except ImportError as e:
+        messagebox.showerror("CH Trucking", f"Missing package: {e.name}.\nDelete ~/Library/Application Support/"
+                             "CH Trucking/venv and open the app again to reinstall.")
+        return
+    splash.destroy()
+    App(root).run()
+
+
+if __name__ == "__main__":
+    main()

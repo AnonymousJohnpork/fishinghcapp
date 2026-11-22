@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#16181c">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+<title>Download CH Trucking</title>
+</head>
+<body>
+<div class="wrap">
+<nav class="nav"><a class="brand" href="./"><img src="icon.svg" alt="" width="28" height="28">CH Trucking</a>
+  <span class="links"><a href="./">Dashboard</a><a href="download.html" aria-current="page">Download</a><a class="admin-link" href="admin">Admin</a></span></nav>
+
+<div class="announce hide" id="announce" role="status"></div>
+
+<section id="unlock" class="panel unlock hide">
+  <img src="icon.svg" alt="" width="84" height="84">
+  <h1>Download CH Trucking</h1>
+  <p class="dim">Downloads need an access code. Ask the CH Trucking team for one.</p>
+  <form id="unlockForm" autocomplete="off">
+    <input id="accessIn" placeholder="ACCESS CODE" maxlength="40" autocapitalize="characters" spellcheck="false" aria-label="Access code">
+    <div class="row"><button type="submit">Unlock download</button></div>
+    <div class="err" id="unlockErr" role="alert"></div>
+  </form>
+</section>
+<div class="notice hide" id="dlUnavailable"></div>
+
+<div id="dlContent" class="hide">
+<section class="dl-hero panel">
+  <div>
+    <div class="dim small">Mac app</div>
+    <h1>Download CH Trucking for Mac</h1>
+    <p class="dim">Auto-drives trucking contracts in Harrison County, logs your earnings, and sends live stats to this website.</p>
+    <div class="row dl-actions">
+      <a class="btn" id="dlBtn" href="#">Download for macOS</a>
+    </div>
+    <div class="dl-meta dim small"><span id="dlVer">–</span><span id="dlDate"></span><span id="dlSize"></span><span>macOS 11 or later</span></div>
+    <div class="note hide" id="notMac">You're not on a Mac. CH Trucking runs on macOS only. On your phone, use the <a href="./">dashboard</a> instead.</div>
+  </div>
+  <img class="dl-icon" src="icon.svg" alt="CH Trucking app icon" width="180" height="180">
+</section>
+
+<div class="grid">
+  <div class="col">
+    <div class="panel">
+      <h2>Install</h2>
+      <ol class="steps">
+        <li id="step1"><b>Open the download</b> and drag <b>CH Trucking</b> onto the Applications folder.</li>
+        <li>The first time you open it, macOS asks because it isn't from the App Store:
+          <b>macOS 15 or later:</b> try to open it once, then go to System Settings → Privacy &amp; Security and click <b>Open Anyway</b>.
+          <b>macOS 14 or earlier:</b> right-click the app → <b>Open</b> → Open.</li>
+        <li>The first launch sets itself up in about a minute. It needs internet once, and Python 3 from <a href="https://www.python.org/downloads/macos/" rel="noopener noreferrer" target="_blank">python.org</a>.</li>
+        <li>When macOS asks, allow <b>Screen Recording</b> and <b>Accessibility</b> in System Settings → Privacy &amp; Security, then reopen the app.</li>
+        <li>In Roblox, set the camera to follow the vehicle, load a contract, and let trip mode take over.</li>
+      </ol>
+      <p class="dim small">After this, updates install from inside the app. You only download once.</p>
+    </div>
+    <div class="panel">
+      <h2>Requirements</h2>
+      <ul class="plain">
+        <li>macOS 11 Big Sur or later (Apple silicon or Intel)</li>
+        <li>Python 3 from python.org (the app tells you if it's missing)</li>
+        <li>Roblox: Harrison County, fullscreen or windowed</li>
+      </ul>
+    </div>
+    <div class="panel">
+      <h2>Check your download</h2>
+      <p class="dim small">Compare this fingerprint with your file to make sure it's genuine and wasn't changed. In Terminal:</p>
+      <pre class="cmd" id="cmd">shasum -a 256 ~/Downloads/CH_Trucking_mac.zip</pre>
+      <div class="sha" id="sha">–</div>
+      <div class="row"><button class="ghost" id="copySha" type="button">Copy fingerprint</button></div>
+      <div class="dim small" id="copyMsg" role="status"></div>
+    </div>
+  </div>
+  <div class="col">
+    <div class="panel">
+      <div class="cl-head"><h2>What's new</h2><span class="tag" id="newTag"></span></div>
+      <div id="whatsNew" class="changelog"><p class="dim small">Loading…</p></div>
+      <p class="dim small">The full changelog is shown on the dashboard once you're in a session.</p>
+    </div>
+    <div class="panel warnbox">
+      <h2>Before you use it</h2>
+      <p class="small">Automating gameplay may break the Harrison County server rules and Roblox's Terms of Use. You use it at your own risk, and your account could be banned.</p>
+      <p class="small dim">Privacy: no accounts, no tracking, no IP logging. Session data is end-to-end encrypted. See PRIVACY.md in the project.</p>
+    </div>
+  </div>
+</div>
+</div>
+<footer class="ver dim small"><span id="webVer"></span> · <span id="appVerFoot"></span></footer>
+</div>
+<script src="config.js"></script>
+<script src="download.js"></script>
+</body>
+</html>

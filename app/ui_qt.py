@@ -1,0 +1,823 @@
+"""
+CH Trucking: the Qt (PySide6) interface. The driving core (Driver, Sensors, Session, updater) lives in
+hc_driver.py and is shared with the classic Tk window; this file is only the window.
+
+Layout: a sidebar (Drive / Session / Tuning / Guide) and one page per section, styled to match the website.
+Everything updates from a light timer (4x a second while driving, 2x otherwise); the driving thread never
+touches the window.
+"""
+import os
+import secrets
+import subprocess
+import sys
+import threading
+import time
+
+from PySide6.QtCore import Qt, QTimer, QSize
+from PySide6.QtGui import QIcon, QImage, QPixmap, QGuiApplication, QFont
+from PySide6.QtWidgets import (
+    QApplication, QWidget, QMainWindow, QLabel, QPushButton, QVBoxLayout, QHBoxLayout, QGridLayout, QFrame,
+    QListWidget, QListWidgetItem, QStackedWidget, QComboBox, QCheckBox, QSlider, QProgressBar, QScrollArea,
+    QMessageBox, QInputDialog, QFileDialog, QSizePolicy, QTextBrowser, QSplashScreen,
+)
+
+core = None          # hc_driver module, set by main()
+
+C = {"bg": "#16181c", "panel": "#1f2228", "well": "#121418", "line": "#2c3038", "ink": "#eceef2",
+     "dim": "#9aa1ad", "gps": "#f7b763", "blue": "#5b9cff", "red": "#e5534b", "green": "#4cc38a"}
+
+STYLE = f"""
+* {{ font-family: -apple-system, "SF Pro Text", "Helvetica Neue"; font-size: 13px; color: {C['ink']}; }}
+QMainWindow, #root {{ background: {C['bg']}; }}
+#sidebar {{ background: {C['well']}; border: none; border-right: 1px solid {C['line']}; outline: 0; padding-top: 8px; }}
+#sidebar::item {{ padding: 10px 14px; margin: 2px 8px; border-radius: 8px; color: {C['dim']}; }}
+#sidebar::item:selected {{ background: {C['panel']}; color: {C['ink']}; }}
+#sidebar::item:hover {{ color: {C['ink']}; }}
+QFrame#card {{ background: {C['panel']}; border: 1px solid {C['line']}; border-radius: 12px; }}
+QLabel#h1 {{ font-size: 20px; font-weight: 700; }}
+QLabel#h2 {{ font-size: 15px; font-weight: 700; }}
+QLabel#big {{ font-size: 34px; font-weight: 800; }}
+QLabel#code {{ font-size: 30px; font-weight: 800; letter-spacing: 2px; font-family: "SF Mono", Menlo, monospace; }}
+QLabel#dim, QCheckBox#dim {{ color: {C['dim']}; }}
+QLabel#warn {{ color: {C['red']}; }}
+QLabel#tag {{ color: {C['bg']}; background: {C['gps']}; border-radius: 8px; padding: 1px 7px; font-size: 11px; font-weight: 700; }}
+QPushButton {{ background: {C['well']}; border: 1px solid {C['line']}; border-radius: 9px; padding: 7px 14px; }}
+QPushButton:hover {{ border-color: {C['dim']}; }}
+QPushButton:disabled {{ color: {C['dim']}; }}
+QPushButton#primary {{ background: {C['gps']}; color: #1b1408; border: none; font-weight: 700; }}
+QPushButton#danger {{ background: {C['red']}; color: white; border: none; font-weight: 700; }}
+QComboBox {{ background: {C['well']}; border: 1px solid {C['line']}; border-radius: 8px; padding: 5px 10px; }}
+QComboBox QAbstractItemView {{ background: {C['panel']}; selection-background-color: {C['line']}; }}
+QCheckBox {{ spacing: 8px; padding: 3px 0; }}
+QProgressBar {{ background: {C['well']}; border: none; border-radius: 5px; height: 10px; text-align: right; }}
+QProgressBar#load::chunk {{ background: {C['blue']}; border-radius: 5px; }}
+QProgressBar#fuel::chunk {{ background: {C['gps']}; border-radius: 5px; }}
+QSlider::groove:horizontal {{ background: {C['well']}; height: 6px; border-radius: 3px; }}
+QSlider::sub-page:horizontal {{ background: {C['gps']}; border-radius: 3px; }}
+QSlider::handle:horizontal {{ background: {C['ink']}; width: 16px; margin: -6px 0; border-radius: 8px; }}
+QScrollArea {{ border: none; background: transparent; }}
+QTextBrowser {{ background: transparent; border: none; }}
+QToolTip {{ background: {C['panel']}; color: {C['ink']}; border: 1px solid {C['line']}; padding: 5px; }}
+#banner {{ background: {C['gps']}; }}
+#banner QLabel {{ color: #1b1408; font-weight: 700; }}
+#banner QPushButton {{ background: #1b1408; color: {C['gps']}; border: none; }}
+"""
+
+
+def card(title=None):
+    f = QFrame()
+    f.setObjectName("card")
+    lay = QVBoxLayout(f)
+    lay.setContentsMargins(16, 14, 16, 14)
+    lay.setSpacing(8)
+    if title:
+        t = QLabel(title)
+        t.setObjectName("h2")
+        lay.addWidget(t)
+    return f, lay
+
+
+def label(text="", name=None, wrap=False):
+    w = QLabel(text)
+    if name:
+        w.setObjectName(name)
+    w.setWordWrap(wrap)
+    return w
+
+
+def pil_to_pixmap(im):
+    im = im.convert("RGB")
+    data = im.tobytes("raw", "RGB")
+    q = QImage(data, im.width, im.height, im.width * 3, QImage.Format_RGB888)
+    return QPixmap.fromImage(q.copy())
+
+
+class Window(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.cfg = core.load_json(core.CONFIG_PATH, core.DEFAULT_CONFIG)
+        for k, v in core.hud.DEFAULT_ANCHORS.items():
+            self.cfg["anchors"].setdefault(k, v)
+        self.routes = core.load_json(core.ROUTES_PATH, core.DEFAULT_ROUTES)
+        if self.cfg["last_profile"] not in self.routes:
+            self.cfg["last_profile"] = next(iter(self.routes))
+        self.session = core.Session(core.DATA_DIR, core.WEB_DIR, relay=self.cfg["relay"],
+                                    push=self.cfg["push_alerts"], app_version=core.APP_VERSION)
+        self.web_url = self.session.serve()
+        self._shown_code = "unset"
+        self.preview_visible = True
+        self._last_prev = None
+        self.sliders = {}
+
+        self.setWindowTitle(f"CH Trucking {core.APP_LABEL}")
+        icon = os.path.join(core.HERE, "AppIcon.png")
+        if os.path.isfile(icon):
+            self.setWindowIcon(QIcon(icon))
+        if self.cfg.get("always_on_top", True):
+            self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        self.resize(820, 640)
+        self.build()
+
+        self.driver = core.Driver(self)
+        self.driver.start()
+
+        self.update_url = self.cfg.get("update_url") or core.DEFAULT_UPDATE_URL
+        self.upd = core.updater.Updater(core.APP_VERSION, self.update_url)
+        self.site = core.updater.SiteLink(self.update_url)
+        self.site_status = None
+        self.ping_sid = None
+        self.upd_info = self.upd_msg = self.upd_ready = None
+        self.upd_busy = False
+        self.upd_pct = 0
+
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.refresh)
+        self.timer.start(250)
+        QTimer.singleShot(2500, self.site_loop)
+        if self.cfg["check_updates"]:
+            QTimer.singleShot(4000, self.check_updates)
+
+    # ---------------------------------------------------------------- app API used by the driving core
+    def profile(self):
+        p = self.routes[self.cfg["last_profile"]]
+        for k, v in core.DEFAULT_ROUTES["Default"].items():
+            p.setdefault(k, v)
+        return p
+
+    def save_config(self):
+        core.save_json(core.CONFIG_PATH, self.cfg)
+
+    def save_routes(self):
+        core.save_json(core.ROUTES_PATH, self.routes)
+
+    # ---------------------------------------------------------------- layout
+    def build(self):
+        root = QWidget()
+        root.setObjectName("root")
+        outer = QVBoxLayout(root)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        self.banner = QFrame()
+        self.banner.setObjectName("banner")
+        bl = QHBoxLayout(self.banner)
+        bl.setContentsMargins(14, 8, 14, 8)
+        self.banner_lbl = QLabel("")
+        bl.addWidget(self.banner_lbl, 1)
+        self.upd_btn = QPushButton("Install update")
+        self.upd_btn.clicked.connect(self.install_update)
+        bl.addWidget(self.upd_btn)
+        self.later_btn = QPushButton("Later")
+        self.later_btn.clicked.connect(self.banner.hide)
+        bl.addWidget(self.later_btn)
+        self.banner.hide()
+        outer.addWidget(self.banner)
+
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        self.nav = QListWidget()
+        self.nav.setObjectName("sidebar")
+        self.nav.setFixedWidth(170)
+        self.nav.setIconSize(QSize(18, 18))
+        for name in ("Drive", "Session & stats", "Tuning", "Guide"):
+            QListWidgetItem(name, self.nav)
+        self.pages = QStackedWidget()
+        for build in (self.page_drive, self.page_session, self.page_tuning, self.page_guide):
+            sc = QScrollArea()
+            sc.setWidgetResizable(True)
+            inner = QWidget()
+            inner.setObjectName("root")
+            lay = QVBoxLayout(inner)
+            lay.setContentsMargins(18, 16, 18, 16)
+            lay.setSpacing(12)
+            build(lay)
+            lay.addStretch(1)
+            sc.setWidget(inner)
+            self.pages.addWidget(sc)
+        self.nav.currentRowChanged.connect(self.pages.setCurrentIndex)
+        self.nav.setCurrentRow(0)
+        body.addWidget(self.nav)
+        body.addWidget(self.pages, 1)
+        outer.addLayout(body, 1)
+        self.setCentralWidget(root)
+        self.setStyleSheet(STYLE)
+
+    def flag(self, text, key):
+        cb = QCheckBox(text)
+        cb.setChecked(bool(self.cfg.get(key)))
+        if key in core.FEATURE_TIPS:
+            cb.setToolTip(core.FEATURE_TIPS[key])
+
+        def changed(v, k=key):
+            self.cfg[k] = bool(v)
+            self.save_config()
+        cb.toggled.connect(changed)
+        return cb
+
+    def combo(self, values, current, on_change):
+        c = QComboBox()
+        c.addItems(values)
+        if current in values:
+            c.setCurrentText(current)
+        c.currentTextChanged.connect(on_change)
+        return c
+
+    def page_drive(self, lay):
+        # status + speed
+        top, tl = card()
+        row = QHBoxLayout()
+        left = QVBoxLayout()
+        self.state_lbl = label("", "h1")
+        self.status_lbl = label("", "dim", wrap=True)
+        left.addWidget(self.state_lbl)
+        left.addWidget(self.status_lbl)
+        row.addLayout(left, 1)
+        right = QVBoxLayout()
+        self.speed_big = label("– / – mph", "big")
+        self.speed_big.setAlignment(Qt.AlignRight)
+        self.speed_big.setToolTip("Your speed / the posted speed limit (or the speed it's aiming for)")
+        self.speed_sub = label("", "dim")
+        self.speed_sub.setAlignment(Qt.AlignRight)
+        right.addWidget(self.speed_big)
+        right.addWidget(self.speed_sub)
+        row.addLayout(right)
+        tl.addLayout(row)
+        bars = QGridLayout()
+        bars.addWidget(label("Trailer load", "dim"), 0, 0)
+        self.load_bar = QProgressBar()
+        self.load_bar.setObjectName("load")
+        self.load_bar.setRange(0, 100)
+        self.load_bar.setTextVisible(False)
+        bars.addWidget(self.load_bar, 0, 1)
+        self.load_txt = label("–", "dim")
+        bars.addWidget(self.load_txt, 0, 2)
+        bars.addWidget(label("Fuel", "dim"), 1, 0)
+        self.fuel_bar = QProgressBar()
+        self.fuel_bar.setObjectName("fuel")
+        self.fuel_bar.setRange(0, 100)
+        self.fuel_bar.setTextVisible(False)
+        bars.addWidget(self.fuel_bar, 1, 1)
+        self.fuel_txt = label("–", "dim")
+        bars.addWidget(self.fuel_txt, 1, 2)
+        bars.setColumnStretch(1, 1)
+        tl.addLayout(bars)
+        self.seen_lbl = label("", "dim", wrap=True)
+        tl.addWidget(self.seen_lbl)
+        btns = QHBoxLayout()
+        b = QPushButton("Start in 3 s  (F10)")
+        b.setObjectName("primary")
+        b.clicked.connect(self.delayed_start)
+        btns.addWidget(b)
+        s = QPushButton("Stop  (F12)")
+        s.setObjectName("danger")
+        s.clicked.connect(lambda: self.driver.stop("Stopped"))
+        btns.addWidget(s)
+        btns.addStretch(1)
+        trip = self.flag("Trip mode", "trip_mode")
+        trip.setToolTip("Waits for the trailer to load, drives, and logs the delivery and pay")
+        btns.addWidget(trip)
+        tl.addLayout(btns)
+        hrow = QHBoxLayout()
+        self.health = label("", "warn", wrap=True)
+        hrow.addWidget(self.health, 1)
+        self.health_btn = QPushButton("Find minimap")
+        self.health_btn.clicked.connect(self.find_minimap_now)
+        hrow.addWidget(self.health_btn)
+        tl.addLayout(hrow)
+        lay.addWidget(top)
+
+        # preview + route
+        mid = QHBoxLayout()
+        pv, pl = card("Minimap")
+        self.preview = QLabel("Preview appears while the minimap is visible")
+        self.preview.setObjectName("dim")
+        self.preview.setAlignment(Qt.AlignCenter)
+        self.preview.setMinimumSize(260, 260)
+        self.preview.setStyleSheet(f"background:{C['well']};border-radius:10px;")
+        pl.addWidget(self.preview)
+        pl.addWidget(label("grey road · pink GPS route · brown dirt · green steering", "dim", wrap=True))
+        mid.addWidget(pv, 1)
+        rt, rl = card("Route")
+        rl.addWidget(label("Profile", "dim"))
+        self.profile_box = self.combo(list(self.routes), self.cfg["last_profile"], self.on_profile)
+        rl.addWidget(self.profile_box)
+        pb = QHBoxLayout()
+        for text, fn in (("New", self.new_route), ("Delete", self.delete_route), ("Import…", self.import_routes)):
+            x = QPushButton(text)
+            x.clicked.connect(fn)
+            pb.addWidget(x)
+        rl.addLayout(pb)
+        rl.addWidget(label("Follow route colour", "dim"))
+        rl.addWidget(self.combo(list(self.cfg["colors"]) + ["Both"], self.cfg["follow"],
+                                lambda v: self.set_cfg("follow", v)))
+        rl.addWidget(label("Traffic lights", "dim"))
+        rl.addWidget(self.combo(["Obey", "Run red lights"], self.cfg["traffic_lights"],
+                                lambda v: self.set_cfg("traffic_lights", v)))
+        road = self.flag("Stick to road", "stick_to_road")
+        road.setToolTip("GPS picks the way, the road picks the line")
+        rl.addWidget(road)
+        rl.addStretch(1)
+        mid.addWidget(rt, 1)
+        lay.addLayout(mid)
+
+        # options
+        op, ol = card("Driving options")
+        grid = QGridLayout()
+        opts = (("Stop signs", "obey_stop_signs"), ("Railroad crossings", "obey_railroad"),
+                ("Warning signs", "slow_for_warnings"), ("Posted speed limits", "follow_posted_limits"),
+                ("Watch the road (lanes, rails)", "watch_road"), ("Wide truck turns", "wide_turns"),
+                ("Prefer grey roads", "prefer_roads"), ("Avoid trees", "avoid_trees"),
+                ("Police check (look back)", "police_check"), ("Learn from driving", "learn"),
+                ("Turn around / reverse", "auto_turnaround"), ("Unstick (back up)", "auto_unstick"))
+        for i, (text, key) in enumerate(opts):
+            grid.addWidget(self.flag(text, key), i // 2, i % 2)
+        ol.addLayout(grid)
+        ol.addWidget(label("Hover any option for a short explanation. Full details are in Guide.", "dim"))
+        lay.addWidget(op)
+
+    def page_session(self, lay):
+        c, cl = card("Phone dashboard")
+        self.code_lbl = label("No session", "code")
+        cl.addWidget(self.code_lbl)
+        self.code_hint = label("", "dim", wrap=True)
+        cl.addWidget(self.code_hint)
+        b = QHBoxLayout()
+        self.sess_btn = QPushButton("Start session")
+        self.sess_btn.setObjectName("primary")
+        self.sess_btn.clicked.connect(self.toggle_session)
+        b.addWidget(self.sess_btn)
+        cp = QPushButton("Copy code")
+        cp.clicked.connect(self.copy_code)
+        b.addWidget(cp)
+        ta = QPushButton("Test alert")
+        ta.clicked.connect(lambda: self.session.event("Test", "Notifications are working.", tags=["bell"]))
+        b.addWidget(ta)
+        b.addStretch(1)
+        cl.addLayout(b)
+        qr_row = QHBoxLayout()
+        self.qr = QLabel()
+        qr_row.addWidget(self.qr)
+        self.url_lbl = label("", "dim", wrap=True)
+        self.url_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        qr_row.addWidget(self.url_lbl, 1)
+        cl.addLayout(qr_row)
+        lay.addWidget(c)
+
+        s, sl = card("Earnings")
+        self.sess_stats = label("", "h2")
+        self.today_stats = label("")
+        self.last_trip = label("", "dim", wrap=True)
+        self.offer_lbl = label("", "dim", wrap=True)
+        for w in (self.sess_stats, self.today_stats, self.last_trip, self.offer_lbl):
+            sl.addWidget(w)
+        ob = QPushButton("Open trips spreadsheet")
+        ob.clicked.connect(lambda: subprocess.Popen(["open", self.session.csv_path]))
+        sl.addWidget(ob, 0, Qt.AlignLeft)
+        if not core.hud.HAVE_OCR:
+            sl.addWidget(label("Text reading unavailable: earnings use the contract price.", "warn"))
+        lay.addWidget(s)
+
+        v, vl = card("App")
+        r = QHBoxLayout()
+        r.addWidget(label(f"Version {core.APP_VERSION}"))
+        r.addWidget(label(core.RELEASE_STAGE.upper(), "tag"))
+        r.addStretch(1)
+        cu = QPushButton("Check for updates")
+        cu.clicked.connect(lambda: self.check_updates(manual=True))
+        r.addWidget(cu)
+        vl.addLayout(r)
+        self.upd_status = label("", "dim", wrap=True)
+        vl.addWidget(self.upd_status)
+        top = QCheckBox("Keep this window on top")
+        top.setChecked(self.cfg.get("always_on_top", True))
+        top.toggled.connect(self.set_on_top)
+        vl.addWidget(top)
+        lay.addWidget(v)
+
+    def slider(self, grid, row, text, lo, hi, step, get, put):
+        grid.addWidget(label(text), row, 0)
+        sl = QSlider(Qt.Horizontal)
+        k = round(1 / step) if step < 1 else 1
+        sl.setRange(int(lo * k), int(hi * k))
+        sl.setSingleStep(max(1, int(step * k)))
+        sl.setValue(int(round(get() * k)))
+        val = label(f"{get():g}", "dim")
+        val.setMinimumWidth(44)
+
+        def changed(x):
+            v = x / k
+            if step >= 1:
+                v = round(v / step) * step
+            val.setText(f"{v:g}")
+            put(v)
+        sl.valueChanged.connect(changed)
+        grid.addWidget(sl, row, 1)
+        grid.addWidget(val, row, 2)
+        return sl, val, k
+
+    def page_tuning(self, lay):
+        p, pl = card("Route profile (saved per profile)")
+        g = QGridLayout()
+        for i, (key, (text, lo, hi, step)) in enumerate(core.PROFILE_FIELDS.items()):
+            self.sliders[key] = self.slider(g, i, text, lo, hi, step, lambda k=key: self.profile()[k],
+                                            lambda v, k=key: self.on_slider(k, v))
+        g.setColumnStretch(1, 1)
+        pl.addLayout(g)
+        lay.addWidget(p)
+
+        a, al = card("App settings")
+        g2 = QGridLayout()
+        rows = (("Line colour tolerance", "color_tol", 10, 150, 1, False),
+                ("Fuel alert below (%)", "fuel_warn", 5, 50, 1, True),
+                ("Stop driving below fuel (%)", "fuel_stop", 0, 30, 1, True),
+                ("Look-back drag (points)", "look_back_px", 200, 1500, 50, False),
+                ("Police check every (s)", "police_every", 3, 30, 1, False))
+        for i, (text, key, lo, hi, step, pct) in enumerate(rows):
+            self.slider(g2, i, text, lo, hi, step,
+                        lambda k=key, p=pct: self.cfg[k] * (100 if p else 1),
+                        lambda v, k=key, p=pct: self.set_cfg(k, v / 100 if p else int(v)))
+        g2.addWidget(label("Gearbox"), len(rows), 0)
+        gb = self.combo(["Manual", "Automatic"], self.cfg.get("gearbox", "Manual"), lambda v: self.set_cfg("gearbox", v))
+        gb.setToolTip("Manual: the app shifts with R (up) and F (down) and learns each car's shift points")
+        g2.addWidget(gb, len(rows), 1)
+        g2.setColumnStretch(1, 1)
+        al.addLayout(g2)
+        br = QHBoxLayout()
+        t = QPushButton("Test look-back")
+        t.clicked.connect(self.test_look_back)
+        br.addWidget(t)
+        r = QPushButton("Reset learning")
+        r.clicked.connect(self.reset_learning)
+        br.addWidget(r)
+        br.addStretch(1)
+        al.addLayout(br)
+        self.learn_lbl = label("", "dim")
+        al.addWidget(self.learn_lbl)
+        lay.addWidget(a)
+
+    def page_guide(self, lay):
+        g, gl = card()
+        tb = QTextBrowser()
+        tb.setOpenExternalLinks(False)
+        html = [f"<style>h3{{color:{C['gps']};margin:14px 0 4px}} p{{margin:3px 0}} b{{color:{C['ink']}}}"
+                f" span{{color:{C['dim']}}}</style>"]
+        for kind, body in core.GUIDE:
+            if kind == "h":
+                html.append(f"<h3>{body}</h3>")
+            else:
+                name, desc = body
+                html.append(f"<p><b>{name}</b> <span>— {desc}</span></p>")
+        tb.setHtml("".join(html))
+        tb.setMinimumHeight(520)
+        gl.addWidget(tb)
+        lay.addWidget(g)
+
+    # ---------------------------------------------------------------- handlers
+    def set_cfg(self, key, value):
+        self.cfg[key] = value
+        self.save_config()
+
+    def set_on_top(self, on):
+        self.set_cfg("always_on_top", bool(on))
+        self.setWindowFlag(Qt.WindowStaysOnTopHint, bool(on))
+        self.show()
+
+    def ask(self, title, text):
+        return QMessageBox.question(self, title, text) == QMessageBox.Yes
+
+    def on_profile(self, name):
+        if not name or name not in self.routes:
+            return
+        self.cfg["last_profile"] = name
+        self.save_config()
+        for key, (sl, val, k) in self.sliders.items():
+            sl.blockSignals(True)
+            sl.setValue(int(round(self.profile()[key] * k)))
+            val.setText(f"{self.profile()[key]:g}")
+            sl.blockSignals(False)
+
+    def on_slider(self, key, v):
+        p = self.profile()
+        p[key] = float(v)
+        if p["look_max"] <= p["look_min"]:
+            p["look_max"] = p["look_min"] + 2
+        self.save_routes()
+
+    def reload_profiles(self, select):
+        self.profile_box.blockSignals(True)
+        self.profile_box.clear()
+        self.profile_box.addItems(list(self.routes))
+        self.profile_box.setCurrentText(select)
+        self.profile_box.blockSignals(False)
+        self.on_profile(select)
+
+    def new_route(self):
+        name, ok = QInputDialog.getText(self, "New route", "Name (e.g. Jamestown → Rockdale):")
+        if ok and name.strip():
+            self.routes[name.strip()] = dict(self.profile())
+            self.save_routes()
+            self.reload_profiles(name.strip())
+
+    def delete_route(self):
+        if len(self.routes) <= 1:
+            return
+        name = self.cfg["last_profile"]
+        if self.ask("Delete route", f"Delete route '{name}'?"):
+            del self.routes[name]
+            self.save_routes()
+            self.reload_profiles(next(iter(self.routes)))
+
+    def import_routes(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Import routes", "", "Route JSON (*.json)")
+        if not path:
+            return
+        try:
+            new = core.load_json(path, {})
+            base = core.DEFAULT_ROUTES["Default"]
+            for name, vals in new.items():
+                self.routes[name] = {k: float(vals.get(k, base[k])) for k in base}
+            self.save_routes()
+            self.reload_profiles(self.cfg["last_profile"])
+            QMessageBox.information(self, "Imported", f"Imported {len(new)} route(s).")
+        except Exception as e:
+            QMessageBox.critical(self, "Import failed", str(e))
+
+    def delayed_start(self):
+        self.driver.status = "Starting in 3 s - click into Roblox now"
+        QTimer.singleShot(3000, self.driver.start_driving)
+
+    def find_minimap_now(self):
+        if getattr(self.driver, "map_problem", None) == "no-permission":
+            core.hud.request_screen_capture()
+            subprocess.Popen(["open", "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"])
+            return
+
+        def work():
+            with core.mss.mss() as sct:
+                ok = self.driver.locate_minimap(sct, "manual")
+            self.driver.status = "Minimap found" if ok else "Couldn't find the minimap: is Roblox visible on this screen?"
+        threading.Thread(target=work, daemon=True).start()
+
+    def test_look_back(self):
+        def work():
+            with core.mss.mss() as sct:
+                d = self.driver
+                d.look_t = 0
+                d.maybe_look_back(sct, 0.0, time.time())
+                r = getattr(d, "last_look", None)
+                d.status = ("Look-back done: " + ("POLICE LIGHTS SEEN" if r and r["hit"] else "no police lights")
+                            + " (check the camera came back to normal)") if r else "Look-back skipped"
+        threading.Thread(target=work, daemon=True).start()
+
+    def reset_learning(self):
+        if self.ask("Reset learning", "Forget everything learned for this profile "
+                    "(corner speeds, steering, braking, shift points)?"):
+            self.driver.learner.reset(self.cfg["last_profile"])
+
+    def toggle_session(self):
+        if self.session.active:
+            if self.ask("End session", "End this session? The code will stop working."):
+                self.session.stop()
+        else:
+            self.session.start()
+
+    def copy_code(self):
+        if self.session.code:
+            QGuiApplication.clipboard().setText(self.session.code)
+
+    # ---------------------------------------------------------------- updates / website
+    def check_updates(self, manual=False):
+        if self.upd_busy:
+            return
+        if manual:
+            self.upd_status.setText("Checking for updates…")
+
+        def work():
+            try:
+                info = self.upd.check()
+                self.upd_info = info
+                self.upd_msg = (f"Update {info['version']} is available." if info
+                                else f"You're up to date ({core.APP_VERSION}).")
+            except Exception as e:
+                import net
+                self.upd_msg = f"Couldn't check for updates ({net.describe(e)})."
+        threading.Thread(target=work, daemon=True).start()
+        if self.cfg["check_updates"] and not manual:
+            QTimer.singleShot(6 * 3600 * 1000, self.check_updates)
+
+    def site_loop(self):
+        sess = self.session
+
+        def work():
+            try:
+                self.site_status = self.site.status()
+            except Exception:
+                pass
+            if not self.cfg["anonymous_stats"]:
+                return
+            if not getattr(self, "_pinged_start", False):
+                self._pinged_start = True
+                self.site.ping({"e": "start", "v": core.APP_VERSION})
+            if sess.active:
+                if not self.ping_sid:
+                    self.ping_sid = secrets.token_hex(16)
+                self.site.ping({"e": "session", "v": core.APP_VERSION, "s": self.ping_sid})
+            elif self.ping_sid:
+                self.site.ping({"e": "end", "v": core.APP_VERSION, "s": self.ping_sid})
+                self.ping_sid = None
+        threading.Thread(target=work, daemon=True).start()
+        QTimer.singleShot(5 * 60 * 1000 if sess.active else 10 * 60 * 1000, self.site_loop)
+
+    def install_update(self):
+        info = self.upd_info
+        if not info or self.upd_busy:
+            return
+        if not self.ask("Install update", f"Install CH Trucking {info['version']}?\n\nDriving stops, the update is "
+                        "downloaded and checked, then the app restarts by itself."):
+            return
+        self.driver.stop("Updating", sound=None)
+        self.upd_busy, self.upd_pct, self.upd_ready = True, 0, None
+        self.upd_btn.setEnabled(False)
+        self.later_btn.setEnabled(False)
+
+        def progress(p):
+            self.upd_pct = p
+
+        def work():
+            try:
+                self.upd_ready = self.upd.download_and_prepare(info, progress)
+            except Exception as e:
+                self.upd_msg = f"Update failed: {e}"
+                self.upd_busy = False
+        threading.Thread(target=work, daemon=True).start()
+
+    def refresh_updates(self):
+        if self.upd_ready:
+            path, self.upd_ready = self.upd_ready, None
+            self.banner_lbl.setText("Restarting into the new version…")
+            self.upd.install_and_relaunch(path)
+            QTimer.singleShot(300, self.close)
+            return
+        if self.upd_busy:
+            self.banner_lbl.setText(f"Downloading update… {self.upd_pct}%")
+        elif self.upd_info and self.upd_msg and self.upd_msg.startswith("Update failed"):
+            self.banner_lbl.setText(self.upd_msg[:90])
+            self.upd_btn.setEnabled(True)
+            self.later_btn.setEnabled(True)
+        elif self.upd_info:
+            self.upd_btn.show()
+            self.banner_lbl.setText(f"Update {self.upd_info['version']} is available")
+            if not getattr(self, "_upd_shown", False):
+                self._upd_shown = True
+                self.banner.show()
+        if self.upd_msg:
+            self.upd_status.setText(self.upd_msg)
+        st = self.site_status
+        a = st and st.get("announcement")
+        if a and not self.upd_busy and not self.upd_info:
+            self.banner_lbl.setText(a["text"][:140])
+            self.upd_btn.hide()
+            if getattr(self, "_ann_shown", None) != a["text"]:
+                self._ann_shown = a["text"]
+                self.banner.show()
+
+    # ---------------------------------------------------------------- refresh (UI thread)
+    def refresh(self):
+        d, sess = self.driver, self.session
+        now = time.time()
+        self.status_lbl.setText(d.status)
+        self.state_lbl.setText(core.TRIP_LABELS.get(d.trip_state, "") if self.cfg["trip_mode"]
+                               else ("Driving" if d.running else "Manual mode"))
+        sn = d.sensors
+        spd = sn.fresh_speed()
+        posted = sn.posted_limit if sn.posted_limit and now - sn.posted_t < 300 else None
+        lim = posted or (round(d.cur_target) if d.running and d.cur_target else None)
+        self.speed_big.setText(f"{'–' if spd is None else spd} / {lim if lim is not None else '–'} mph")
+        self.speed_big.setStyleSheet(f"color:{C['red']};" if sn.over_limit else "")
+        g = sn.fresh_gear()
+        self.speed_sub.setText(f"{'posted limit' if posted else 'target'}{' · SPEEDING' if sn.over_limit else ''}"
+                               f"   gear {g or '–'}{' (top)' if sn.gear_top else ''}")
+        for bar, txt, v in ((self.load_bar, self.load_txt, d.level), (self.fuel_bar, self.fuel_txt, d.fuel)):
+            bar.setValue(0 if v is None else int(v * 100))
+            txt.setText("–" if v is None else f"{v * 100:.0f}%")
+        sg, lt = sn.signs, sn.lights
+        seen = [n for n, v in (("stop sign", sg.get("stop", 0) > 0.012), ("warning sign", sg.get("warning", 0) > 0.012),
+                               ("red light", lt.get("red", 0) > 0), ("green light", lt.get("green", 0) > 0),
+                               ("railroad", now - sn.rail_seen_t < 20)) if v]
+        self.seen_lbl.setText(("Seeing: " + ", ".join(seen)) if seen else "")
+        prob = getattr(d, "map_problem", None)
+        msgs = {"no-permission": "Can't see the screen: allow Screen Recording for CH Trucking in System Settings → "
+                                 "Privacy & Security, then quit and reopen the app.",
+                "no-roblox": "Roblox isn't visible on this screen. Bring Roblox to the front.",
+                "no-minimap": "Can't find the minimap. Make sure it's showing, then press Find minimap."}
+        self.health.setText(msgs.get(prob, ""))
+        self.health_btn.setText("Open settings" if prob == "no-permission" else "Find minimap")
+        if not hasattr(self, "_perm_asked"):
+            self._perm_asked = True
+            if core.hud.screen_capture_allowed() is False:
+                core.hud.request_screen_capture()
+
+        page = self.pages.currentIndex()
+        self.preview_visible = page == 0 and not self.isMinimized()
+        with d.lock:
+            im = d.preview
+        if im is not None and im is not self._last_prev and self.preview_visible:
+            self._last_prev = im
+            pm = pil_to_pixmap(im).scaled(300, 300, Qt.KeepAspectRatio, Qt.FastTransformation)
+            self.preview.setPixmap(pm)
+        if page == 2 and now - getattr(self, "_learn_t", 0) > 2:
+            self._learn_t = now
+            self.learn_lbl.setText("Learned: " + d.learner.summary(self.cfg["last_profile"]))
+
+        if sess.code != self._shown_code:
+            self._shown_code = sess.code
+            self.show_code()
+        s = sess.summary() if sess.active else None
+        self.sess_stats.setText(f"This session: {s['trips']} trips · ${s['earned']:,.0f} · ${s['per_hour']:,.0f}/hr"
+                                if s else "No session running")
+        today = time.strftime("%Y-%m-%d")
+        tt = [t for t in sess.history if str(t.get("date", "")).startswith(today)]
+        self.today_stats.setText(f"Today: {len(tt)} trips · ${sum(t.get('earned') or 0 for t in tt):,.0f}")
+        if sess.history:
+            t = sess.history[-1]
+            e = "–" if t.get("earned") is None else f"${t['earned']:,.0f}"
+            self.last_trip.setText(f"Last delivery {t['date'][11:]}: {e} in {t['minutes']:.0f} min")
+        o = d.offer
+        self.offer_lbl.setText(f"Contract on screen: ${o['price']:,.0f} for {o['distance']} {o['unit']}" if o else "")
+        self.refresh_updates()
+        if sess.pub.last_error and sess.active:
+            self.code_hint.setText(f"Can't reach the notification service: {sess.pub.last_error[:60]}")
+        self.timer.setInterval(250 if d.running else 500)
+
+    def show_code(self):
+        code = self.session.code
+        if not code:
+            self.code_lbl.setText("No session")
+            self.sess_btn.setText("Start session")
+            self.code_hint.setText("Start a session to get a code for the phone dashboard. "
+                                   "Trip mode starts one automatically when the trailer loads.")
+            self.qr.clear()
+            self.url_lbl.setText("")
+            return
+        self.code_lbl.setText(code)
+        self.sess_btn.setText("End session")
+        self.code_hint.setText("Enter this code in the dashboard on your phone. It works until you end the session.")
+        from session import push_topic
+        url = f"{self.web_url}?code={code}" if self.web_url else None
+        self.url_lbl.setText((f"On the same Wi-Fi, scan or open:\n{self.web_url}\n\n" if url else "")
+                             + (f"Push alerts: ntfy app → subscribe to\n{push_topic(code)}" if self.cfg["push_alerts"]
+                                else "Push alerts are off"))
+        if core.qrcode and url:
+            q = core.qrcode.QRCode(box_size=4, border=2)
+            q.add_data(url)
+            q.make(fit=True)
+            img = q.make_image(fill_color="black", back_color="white")
+            img = img.get_image() if hasattr(img, "get_image") else img._img
+            self.qr.setPixmap(pil_to_pixmap(img))
+
+    def closeEvent(self, ev):
+        self.timer.stop()
+        self.driver.stop("Quit")
+        self.session.stop()
+        t0 = time.time()
+        while not self.session.pub.q.empty() and time.time() - t0 < 3:
+            time.sleep(0.1)
+        ev.accept()
+
+
+def main(core_module):
+    global core
+    core = core_module
+    app = QApplication.instance() or QApplication(sys.argv)
+    app.setApplicationName("CH Trucking")
+    splash = None
+    icon = os.path.join(core.HERE, "AppIcon.png")
+    if os.path.isfile(icon) and os.environ.get("CH_SMOKE") != "1":
+        pm = QPixmap(icon).scaled(220, 220, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        splash = QSplashScreen(pm)
+        splash.show()
+        splash.showMessage(f"{core.APP_LABEL} · starting…", Qt.AlignBottom | Qt.AlignHCenter, Qt.white)
+        app.processEvents()
+    try:
+        core.load_modules()
+    except ImportError as e:
+        QMessageBox.critical(None, "CH Trucking", f"Missing package: {e.name}.\nDelete ~/Library/Application Support/"
+                             "CH Trucking/venv and open the app again to reinstall.")
+        return 1
+    win = Window()
+    win.show()
+    if splash:
+        splash.finish(win)
+    if os.environ.get("CH_SMOKE") == "1":            # automatic build check: open, render, screenshot, quit
+        out = os.environ.get("CH_SMOKE_OUT", "ui-preview")
+
+        def shoot():
+            for i in range(win.pages.count()):
+                win.nav.setCurrentRow(i)
+                app.processEvents()
+                win.grab().save(f"{out}-{i}.png")
+            win.close()
+            app.quit()
+        QTimer.singleShot(2500, shoot)
+    return app.exec()

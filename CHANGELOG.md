@@ -1,0 +1,136 @@
+# Changelog
+
+The website shows this from `changelog.json`, which is the source of truth.
+
+## Mac app
+
+### vA1.2.00 (2026-11-21): New interface
+- New modern window (Qt): sidebar with Drive, Session, Tuning and Guide pages, styled like the website
+- Drive page shows your speed / limit in big numbers with trailer load and fuel bars
+- Option to keep the window on top (Session page)
+- Falls back to the classic window if the new one can't be installed
+- Built automatically on GitHub: every build is tested (driving simulation + the window opens) and comes with a .dmg and a .pkg installer, ad-hoc signed so macOS remembers its permissions
+- First launch after this update downloads the new interface once (about 80 MB)
+
+### vA1.1.05 (2026-11-21): Update check fix
+- Fixed 'Couldn't check for updates (URLError)': HTTPS now uses your Mac's trusted certificates (certificates are still checked)
+- Same fix for live phone alerts and the dashboard relay, which could fail the same way
+- Network errors now say what went wrong (certificate problem, no internet, site down…)
+
+### vA1.1.04 (2026-11-21): Learns your driving, pull-over alerts, manual gears
+- Learns fast from you and from itself: corner speeds, steering strength, how early to brake, and each car's shift points
+- Shows your speed against the limit, e.g. 30 / 60 mph, and reads speed-limit signs from a sharp close-up (needs two matching reads)
+- Spots stop signs and white stop lines early and starts braking in time
+- Police check: glances back every 5 s on straight road. Red and blue lights seen twice: pulls over, stops, hazards on, phone alert
+- Truck-style sharp turns: swings a little wide, turns in late, then turns tight
+- Slows for cones and checkpoints, stops and alerts your phone if the road is blocked, and slows when the road ahead ends
+- Stronger lane keeping, also in bends and on highways without an edge line
+- Manual gearbox: shifts up (R) and down (F) by itself, any number of gears, knows when it's in top gear, back to 1st when stopping
+- Reads speed and gear about 100x faster (shape matching instead of text recognition) and uses less CPU on Retina screens
+- New Guide tab with short explanations, hover tips on every option, app icon, and a built-in installer that offers to move the app into Applications
+
+### vA1.1.03 (2026-11-21): Smarter driving
+- Holds W to speed up and slows for every bend: a little for slight bends, a lot for sharp ones
+- Taps the steering for small corrections and holds it for real turns; 30 inputs a second (was 20)
+- Watches the game view: keeps between the yellow centre line and the white edge line, and eases away from guardrails and concrete
+- GPS decides the way and the road only fine-tunes it, so it no longer veers into parking lots or side roads
+- Preview shows roads in grey (not blue) with a colour legend underneath
+- No more false 'allow Screen Recording' warning when the screen can be read
+- New option: Watch the road (lanes, rails)
+
+### vA1.1.02 (2026-11-21): Map detection fix + grey roads first
+- Finds the minimap automatically (start, when driving starts, and whenever it's lost), on any window size or position
+- Clear hints when Screen Recording isn't allowed or Roblox isn't visible, with a Find minimap / Open settings button
+- Prefers grey roads: leaves a dirt path for a nearby grey road going the same way; slows to the dirt speed when there's no choice
+- Shows 'Alpha' next to the version in the window title and settings
+
+### vA1.1.01 (2026-11-21): No Python install needed
+- First launch sets up its own Python automatically (self-contained, checked with its SHA-256 fingerprint, no installer or password)
+- No more 'install developer tools' popup on Macs without Xcode tools
+- Python from python.org still works and is used if it's already installed
+
+### vA1.1.00 (2026-11-21): Renamed to CH Trucking
+- HC Driver is now CH Trucking (app name, window, installer); your settings and trip history carry over
+- Updates and announcements now come from trucking.certifiedhomies.org
+- Downloads updates with the app's built-in update key, so updates work while the Download page needs an access code
+
+### vA1.0.02 (2026-11-21): Smoother driving
+- Much smoother, steadier driving: filtered steering, gradual steering changes, even key presses (about a third as many)
+- Stays closer to the lane centre on curves (about 45% less drift in testing)
+- Throttle eases in and learns the right cruise level; holds the speed limit within about half a mph
+- Progressive braking, and stops at signs and lights without gas/brake flapping
+- Shows announcements from your website, and pauses update offers during maintenance
+- Optional anonymous usage counts for your website's admin stats (version only, no personal data; can be turned off)
+
+### vA1.0.01 (2026-11-21): Faster start + in-app updates
+- Fixed the blank window on launch: the app now only uses a Python with a modern window toolkit (Tk 8.6+)
+- Much faster start: the window appears right away with a loading screen while everything loads
+- Later launches skip setup checks entirely
+- Uses far less CPU: about 9% of one core while driving, near zero when idle, and it pauses completely when Roblox isn't open
+- Runs at lower priority than the game, only draws the minimap preview when it's visible, and reads text only when needed
+- In-app updates: the app checks for new versions, shows an Update banner, and installs and restarts with one click
+- Updates are checked before installing (size, SHA-256 fingerprint, safe file list, optional signature)
+- New .dmg installer: open it and drag HC Driver to Applications, no unzipping
+- Screen reading can no longer slow the app down when a very colourful screen is showing
+
+### vA1.0.00 (2026-11-21): First release
+- Follows the in-game GPS route on the minimap, sticks to the real road and keeps right
+- Purple waypoint support, and Both mode to follow either line
+- Reads the speedometer: holds speed limits, reads SPEED LIMIT signs and slows down when the speedometer turns red
+- Slows before curves, chevrons and yellow warning signs
+- Stops at stop signs, at red lights (or set it to run reds) and at flashing railroad crossings
+- Nudges away from trees next to the path
+- Reads gears: reverses with F, drives with R, backs up when stuck and turns around at loading bays
+- Trip mode: waits for the trailer to load, takes over, logs the delivery and earnings when unloaded
+- Reads the contract price and distance, the wallet and bank, and the fuel level, with low-fuel alerts
+- Temporary session codes, end-to-end encrypted dashboard and optional push alerts (ntfy)
+- Finds the HUD in fullscreen or windowed mode; route profiles with per-route tuning
+
+## Website
+
+### Web.1.1.04 (2026-11-21): Easier release upload
+- Release upload accepts zips made with Finder's Compress and the zip from a GitHub build (extra files are removed automatically)
+- Upload box explains what to do when Safari has already unzipped the download
+
+### Web.1.1.03 (2026-11-21): Desktop fixes
+- Desktop browsers always load the latest page files (old cached copies could hide the app version and break pages)
+- Home page lines up with the header on wide screens
+
+### Web.1.1.02 (2026-11-21): Cleaner home page
+- Fixed: entering a session code on the website works again (broken since Web.1.1.00)
+- Removed the tagline from the home page
+- The changelog now shows inside an active session (dashboard), not on the start page
+- An Alpha badge shows next to every version
+
+### Web.1.1.01 (2026-11-21): Whitelisted downloads
+- Access codes are always randomly generated by the server (12 characters); custom codes removed
+- Replace: issue a new random code with the same settings; the old code and its unlocks stop working at once
+- Optional expiry restarts from the day a code is replaced
+
+### Web.1.1.00 (2026-11-21): CH Trucking + access codes
+- Renamed to CH Trucking
+- The Download page and app files now need an access code; admins create, limit, expire and revoke codes
+- Admin button in the navigation on every page
+- The app file is no longer stored in the public GitHub repo; releases are published from the admin page
+
+### Web.1.0.03 (2026-11-21): Server settings + tunnel
+- Optional .env settings file for the server (git-ignored, never served, owner-only permissions)
+- Cloudflare Tunnel support: only trusts the tunnel's visitor header (TRUSTED_PROXIES), so the admin lockout can't be dodged
+- HOST setting and a one-time console hint showing where the tunnel connects from
+- Version tools: only the part that changed (website or app) gets a new version
+
+### Web.1.0.02 (2026-11-21): Home page + admin
+- Home page shows the session code box and the Mac app download side by side
+- Secure admin area: password + authenticator code, lockout after failed tries, auto logout
+- Admin tools: announcements, maintenance mode, publish releases, edit the changelog, anonymous stats
+- Runs on a Pterodactyl Node.js egg with no outside packages
+
+### Web.1.0.01 (2026-11-21): Installer download
+- Download page offers the .dmg installer (no unzipping) when available
+- Install steps for macOS 15 Sequoia (Open Anyway in Privacy & Security)
+
+### Web.1.0.00 (2026-11-21): First release
+- Live session dashboard: earnings, $/hour, trips, load, fuel, speed and activity
+- Download page for the Mac app, with version, size, install steps, release notes and a SHA-256 fingerprint
+- Works on computer, phone and tablet; add it to your Home Screen to use it like an app
+- End-to-end encrypted with your session code; no tracking, no IP logging, no third-party requests

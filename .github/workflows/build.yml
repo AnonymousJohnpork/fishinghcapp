@@ -1,0 +1,88 @@
+# Automatic builds of the CH Trucking Mac app on GitHub's Macs.
+#   every push / pull request  -> builds the app, checks it opens, uploads the zip/dmg/pkg + screenshots
+#   a tag like vA1.2.00        -> also creates a GitHub Release with the files attached
+# Secret needed (Settings -> Secrets and variables -> Actions): UPDATE_KEY = the key in your server's .env
+name: Build Mac app
+
+on:
+  push:
+    branches: [main]
+    tags: ["vA*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            app/requirements.txt
+            app/requirements-ui.txt
+
+      - name: Install packages
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --only-binary=:all: -r app/requirements.txt -r app/requirements-ui.txt
+
+      - name: Check the code compiles
+        run: python -m py_compile app/*.py
+
+      - name: Driving simulation (no game needed)
+        run: python tests/drive_sim.py
+
+      - name: Open the app and take screenshots
+        env:
+          CH_SMOKE: "1"
+          CH_SMOKE_OUT: ${{ runner.temp }}/ui-preview
+          HC_DATA_DIR: ${{ runner.temp }}/chdata
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          mkdir -p "$HC_DATA_DIR"
+          cd app && timeout 90 python hc_driver.py
+          ls -la "${{ runner.temp }}"/ui-preview-*.png
+
+      - name: Build app, zip, dmg and installer
+        env:
+          UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
+        run: |
+          if [ -z "$UPDATE_KEY" ]; then echo "::warning::UPDATE_KEY secret not set: this build can't download updates from your site"; fi
+          bash macos/build_app.sh
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CH-Trucking-${{ github.sha }}
+          path: |
+            dist/CH_Trucking_mac.zip
+            dist/CH_Trucking.dmg
+            dist/CH_Trucking_Installer.pkg
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ui-screenshots
+          path: ${{ runner.temp }}/ui-preview-*.png
+
+      - name: Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/vA')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/CH_Trucking_mac.zip
+            dist/CH_Trucking.dmg
+            dist/CH_Trucking_Installer.pkg
+          body_path: dist/RELEASE_NOTES.md

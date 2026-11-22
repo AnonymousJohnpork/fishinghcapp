@@ -1,0 +1,21 @@
+dist/
+__pycache__/
+*.pyc
+.venv/
+venv/
+.DS_Store
+# personal data - never commit
+config.json
+routes.json
+stats.json
+trips.csv
+*.log
+# built app download (upload to your panel or attach to a GitHub Release)
+web/downloads/
+macos/signing_key.pem
+server/data/
+.env
+# holds the update key: automatic builds use the UPDATE_KEY secret instead
+macos/site.json
+learned.json
+.ca-roots.pem

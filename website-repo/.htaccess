@@ -1,0 +1,12 @@
+# CH Trucking website: security + caching headers for Apache / cPanel / Plesk
+<IfModule mod_headers.c>
+  Header always set Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://ntfy.sh; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+  Header always set X-Content-Type-Options nosniff
+  Header always set X-Frame-Options DENY
+  Header always set Referrer-Policy no-referrer
+  Header always set Cache-Control "no-cache"
+</IfModule>
+AddType application/manifest+json .webmanifest
+Options -Indexes
+# Static hosting only: never serve the Node.js server folder or its admin data
+RedirectMatch 404 ^/(server/|package\.json$|index\.js$)
