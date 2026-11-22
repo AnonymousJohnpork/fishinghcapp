@@ -86,11 +86,12 @@ jobs:
 
       - name: Build app, zip, dmg and installer
         env:
-          UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
+          UPDATE_KEY: ${{ secrets.UPDATE_KEY || vars.UPDATE_KEY }}
         run: |
+          echo "Update key: $([ -n "$UPDATE_KEY" ] && echo "found (${#UPDATE_KEY} characters)" || echo "missing")"
           if [ -z "$UPDATE_KEY" ]; then
             if [ "${{ steps.rel.outputs.release }}" = "true" ]; then
-              echo "::error::UPDATE_KEY secret not set. A release without it couldn't update itself later, so it isn't published. Add the secret and run again."; exit 1
+              echo "::error::UPDATE_KEY secret not found in this repository (Settings > Secrets and variables > Actions > Repository secrets). A release without it couldn't update itself later, so it isn't published."; exit 1
             fi
             echo "::warning::UPDATE_KEY secret not set: this build can't download updates from your site"
           fi
@@ -128,7 +129,7 @@ jobs:
         if: steps.rel.outputs.release == 'true'
         continue-on-error: true
         env:
-          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY || vars.DEPLOY_KEY }}
           SITE_URL: ${{ vars.SITE_URL || 'https://trucking.certifiedhomies.org' }}
           TAG: ${{ steps.rel.outputs.version }}
         run: |

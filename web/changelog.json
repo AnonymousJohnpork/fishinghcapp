@@ -1,6 +1,15 @@
 {
   "app": [
     {
+      "version": "vA1.3.03",
+      "date": "2026-11-21",
+      "title": "Faster update alerts",
+      "changes": [
+        "Checks your website for a new version every 3 minutes (was every 6 hours), so new versions show up within minutes",
+        "The update bar appears again for each new version, and the Dock icon bounces if the window is in the background"
+      ]
+    },
+    {
       "version": "vA1.3.02",
       "date": "2026-11-21",
       "title": "Speed limit and gear fixes",

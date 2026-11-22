@@ -65,9 +65,10 @@ def load_modules():
     import route_memory as _route_memory
     learn, route_memory = _learn, _route_memory
 
-APP_VERSION = "vA1.3.02"
+APP_VERSION = "vA1.3.03"
 RELEASE_STAGE = "Alpha"          # shown next to the version; APP_VERSION itself stays plain for update checks
 APP_LABEL = f"{APP_VERSION} {RELEASE_STAGE}"
+UPDATE_EVERY_S = 180             # check the website for a new version every 3 minutes (downloads.json is ~300 bytes)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("HC_DATA_DIR", HERE)
@@ -1968,7 +1969,7 @@ class App:
                 self.upd_msg = f"Couldn't check for updates ({net.describe(e)})."
         threading.Thread(target=work, daemon=True).start()
         if self.cfg["check_updates"] and not manual:
-            self.root.after(6 * 3600 * 1000, self.check_updates)
+            self.root.after(UPDATE_EVERY_S * 1000, self.check_updates)   # tiny request: a few hundred bytes
 
     def site_loop(self):
         """Every 10 min (background): website announcement + anonymous 'app running' ping."""
@@ -2036,8 +2037,8 @@ class App:
             if not self.upd_btn.winfo_ismapped():
                 self.upd_btn.pack(side="right", padx=4, before=self.upd_later)
             self.upd_lbl.config(text=f"Update {self.upd_info['version']} is available")
-            if not self.upd_bar.winfo_ismapped() and not getattr(self, "_upd_shown", False):
-                self._upd_shown = True
+            if getattr(self, "_upd_shown", None) != self.upd_info["version"]:
+                self._upd_shown = self.upd_info["version"]
                 self.upd_bar.grid()
         if self.upd_msg:
             self.upd_status.config(text=self.upd_msg)

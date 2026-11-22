@@ -4,6 +4,10 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.3.03 (2026-11-21): Faster update alerts
+- Checks your website for a new version every 3 minutes (was every 6 hours), so new versions show up within minutes
+- The update bar appears again for each new version, and the Dock icon bounces if the window is in the background
+
 ### vA1.3.02 (2026-11-21): Speed limit and gear fixes
 - Remembers the last speed-limit sign until it reads a new one (it used to forget after 5 minutes)
 - Speed limit setting on the Drive page: Read signs, Manual (your own number) or Off (uses the profile's top speed)

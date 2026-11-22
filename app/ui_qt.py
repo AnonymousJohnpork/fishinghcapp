@@ -781,7 +781,7 @@ class Window(QMainWindow):
                 self.upd_msg = f"Couldn't check for updates ({net.describe(e)})."
         threading.Thread(target=work, daemon=True).start()
         if self.cfg["check_updates"] and not manual:
-            QTimer.singleShot(6 * 3600 * 1000, self.check_updates)
+            QTimer.singleShot(core.UPDATE_EVERY_S * 1000, self.check_updates)   # tiny request
 
     def site_loop(self):
         sess = self.session
@@ -845,9 +845,11 @@ class Window(QMainWindow):
         elif self.upd_info:
             self.upd_btn.show()
             self.banner_lbl.setText(f"Update {self.upd_info['version']} is available")
-            if not getattr(self, "_upd_shown", False):
-                self._upd_shown = True
+            if getattr(self, "_upd_shown", None) != self.upd_info["version"]:   # each new version shows once
+                self._upd_shown = self.upd_info["version"]
                 self.banner.show()
+                if not self.isActiveWindow():
+                    QApplication.alert(self, 0)                                 # bounce the Dock icon
         if self.upd_msg:
             self.upd_status.setText(self.upd_msg)
         st = self.site_status
