@@ -297,6 +297,25 @@ class FishMemory:
             except sqlite3.Error:
                 pass
 
+    # ---------------------------------------------------------------- fish in the inventory, by weight
+    def inv_name(self, weight):
+        """Name of the fish with this weight label that's in your inventory (read before), or None."""
+        return self.data.get("inv_names", {}).get(str(weight)) if weight else None
+
+    def set_inv_name(self, weight, name):
+        if not weight or not name:
+            return
+        with self.lock:
+            d = self.data.setdefault("inv_names", {})
+            d.pop(str(weight), None)
+            d[str(weight)] = name[:60]
+            while len(d) > 300:                        # oldest first
+                d.pop(next(iter(d)))
+
+    def forget_inv_name(self, weight):
+        with self.lock:
+            self.data.get("inv_names", {}).pop(str(weight), None)
+
     # ---------------------------------------------------------------- inventory speed
     def timing(self, key):
         return self.data["timing"].get(key, 0.4)

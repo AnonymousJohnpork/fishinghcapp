@@ -56,17 +56,30 @@ def read_panel(img, cache=None):
             ys = np.nonzero(red[:, x0:x1].any(axis=1))[0]
             if ys.size and (best is None or ys.size > best[2]):
                 best = (int((x0 + x1) / 2), int(ys.mean()), int(ys.size))
-    if best is None:
-        return out
-    mx, ty, mh = best
     cache = cache if cache is not None else {}
+    if best is None:
+        # When the red fill reaches the red line they merge into one wide red block and the line can't be told
+        # apart. Then use where the line was a moment ago (same screen size) - the checks below still make sure
+        # the panel really is there (empty/blue progress bar above), so a closed panel isn't mistaken for one.
+        m = cache.get("marker")
+        if not m or m[3] != (H, W):
+            return out
+        mx, ty, mh = m[:3]
+        row = z[ty, max(0, mx - int(mh * 2)):mx]
+        reds = ((row[:, 0] > 70) & (row[:, 0] - row[:, 1] > 40)).mean() if row.size else 0
+        if reds < 0.6:
+            return out
+        out["merged"] = True
+    else:
+        mx, ty, mh = best
     z_row = z[ty]
     lit = z_row.max(axis=1) > 50                   # anything brighter than the dark empty track
     # the bar just left of the red line is either dark empty track or coloured fill - never scenery
     seg = z_row[max(0, mx - int(mh * 3)):mx - 1]
     dark = (seg.max(axis=1) < 52).mean() if seg.size else 0
     filled = lit[max(0, mx - int(mh * 3)):mx - 1].mean() if seg.size else 0
-    if dark < 0.6 and filled < 0.95:
+    vivid = ((seg.max(axis=1) > 60) & (seg.max(axis=1) - seg.min(axis=1) > 40)).mean() if seg.size else 0
+    if dark < 0.6 and filled < 0.95 and dark + vivid < 0.9:   # (vivid fill right up to near the line + track)
         return out
     # and the PROGRESS bar sits right above (about 2 marker-heights up): dark track and/or blue fill
     ok = False
@@ -127,6 +140,8 @@ def read_panel(img, cache=None):
         out["visible"] = True                       # panel is there, bars empty
         return out
     cache["start"] = start
+    if not out.get("merged"):
+        cache["marker"] = (mx, ty, mh, (H, W))
     span = mx - start                               # bar start -> red line
     track = span / 0.965                            # the red line sits ~96.5% along the bar
     x = start
@@ -134,6 +149,8 @@ def read_panel(img, cache=None):
         x += 1
     fill_end = x
     out["tension"] = max(0.0, (fill_end - start) / span)
+    if out.get("merged"):
+        out["tension"] = max(out["tension"], 0.97)  # the fill is touching the red line
     # overall colour of the fill: share of red vs green (the bar turns redder as it gets touchier)
     if fill_end - start >= 6:
         e = z[max(0, ty - 1):ty + 2, start:fill_end].reshape(-1, 3).astype(float).mean(axis=0)
@@ -178,14 +195,24 @@ class Reeler:
 
     def reset(self):
         self.holding, self.hist, self.speed, self.hues, self.red = False, [], 0.0, [], 0.0
+        self.backing, self.release_at, self.resume_at = False, self.hi, self.lo
         self.duty = 0.7
         self.overshoots, self._rel, self.peak = [], None, 0.0
 
+    RELEASE_MAX = 0.74                             # never keep reeling past this (the red end of the bar)
+    RESUME_MAX = 0.55                              # only reel again once it's back down here
+
     def step(self, st, now=None):
+        """
+        Two modes:
+          reeling   - fast clicks, aiming for the tension to creep up slowly on green/yellow
+          backing off - NO clicks at all, entered when the tension reaches the red end (~72-74%, earlier if it's
+                      climbing fast or the game says it's about to run / running). It stays backed off until the
+                      tension has dropped to a safe level (<= 55%) and stopped rising - then reels again.
+        """
         import time as _t
         now = _t.time() if now is None else now
         t, mood = st["tension"], st["mood"]
-        # "redder than usual": compare the fill colour with how it looked earlier in this fight
         hue = st.get("hue")
         red = 0.0
         if hue is not None and mood == "reel":
@@ -201,19 +228,19 @@ class Reeler:
             self.peak_speed = max(self.peak_speed * 0.98, self.speed)
         # where the tension will be by the time a "let go" takes effect (longer look-ahead when red)
         ahead = t + max(0.0, self.speed) * self.LAG * (1.0 + 1.5 * red)
-        hi = self.hi - 0.10 * red - getattr(self, "overshoot", 0.0)   # let go early by the learned overshoot
+        release = max(0.50, min(self.hi, self.RELEASE_MAX) - 0.08 * red - getattr(self, "overshoot", 0.0))
+        resume = min(self.lo, self.RESUME_MAX)
+        self.release_at, self.resume_at = release, resume
         was = self.holding
-        if mood == "run":                          # "Ease off, it's running!" - let go completely
-            self.holding = False
-        elif mood == "warn":                       # "It's about to run" - ease off early, keep tension low
-            self.holding = ahead < self.lo * 0.55
-        else:
-            if self.holding and (t >= hi or ahead >= hi):
-                self.holding = False
-            elif not self.holding and t <= self.lo and self.speed <= 0.15:
-                self.holding = True                # only grab again once it has settled / is falling
-        if t >= 0.90 or ahead >= 0.93:             # never near the red line
-            self.holding = False
+        backing = getattr(self, "backing", False)
+        if not backing:
+            if (t >= release or ahead >= release or mood == "run" or
+                    (mood == "warn" and t >= 0.35)):
+                backing = True
+        elif t <= resume and self.speed <= 0.05 and mood != "run" and not (mood == "warn" and t >= 0.35):
+            backing = False                        # safe again: reel
+        self.backing = backing
+        self.holding = not backing
         # learn the overshoot: how far tension keeps climbing after a real "let go"
         if was and not self.holding:
             self._rel = [t, t]
@@ -226,24 +253,33 @@ class Reeler:
                 self.overshoots = getattr(self, "overshoots", []) + [self._rel[1] - self._rel[0]]
                 self._rel = None
         self.peak = max(getattr(self, "peak", 0.0), t)
-        # fast-click mode: how much of the time to have the button down (0..1).
-        # Aim for the tension rising just slightly (green/yellow bar): reel more while it falls or sits still,
-        # less when it climbs fast. Orange (about to run): barely touch it. Red (running): nothing.
-        if t < 0.45:
-            v_goal = 0.10
-        elif t < hi - 0.08:
-            v_goal = 0.02
+        # fast clicks: how much of the time to have the button down (0..1).
+        # Aim for the tension creeping up: more while it falls or sits still, less as it gets near the release
+        # point. Backing off: nothing.
+        if backing:
+            self.duty = 0.0
         else:
-            v_goal = -0.15
-        self.duty = getattr(self, "duty", 0.7) + 0.5 * (v_goal - self.speed)
-        self.duty = max(0.0, min(1.0, self.duty))
-        if mood == "run" or not self.holding and (t >= hi or ahead >= hi):
-            self.duty = 0.0
-        elif mood == "warn":
-            self.duty = min(self.duty, 0.15 if t < 0.35 else 0.0)
-        if t >= 0.90 or ahead >= 0.93:
-            self.duty = 0.0
+            if t < 0.40:
+                v_goal = 0.12
+            elif t < release - 0.10:
+                v_goal = 0.04
+            else:
+                v_goal = -0.05
+            self.duty = getattr(self, "duty", 0.7) + 0.5 * (v_goal - self.speed)
+            self.duty = max(0.0, min(1.0, self.duty))
+            if mood == "warn":
+                self.duty = min(self.duty, 0.15)
         return self.holding
+
+    def press(self, now, period=0.30):
+        """Fast clicks: is the button down at this moment? Duty under ~12% = no press at all (a click always
+        adds some tension), so backing off really means no reeling."""
+        d = getattr(self, "duty", 0.0)
+        if not self.holding or d < 0.12:
+            return False
+        if d >= 0.95:
+            return True
+        return (now % period) < max(0.06, d * period)
 
     def escaped(self):
         """A fish got away: be more careful next time (down to sensible minimums)."""
@@ -307,7 +343,7 @@ def weight_of(text):
     return m.group(1).replace(",", ".") if m else None
 
 
-def pick_tip_name(tip_lines, static_lines, cursor):
+def pick_tip_name(tip_lines, static_lines, cursor, with_box=False):
     """
     The fish's name from the pop-up that shows when the mouse is over it. Ignores text that was on screen before
     hovering (labels like 'Master Fishing Rod', 'units used', section titles), weights, numbers and ALL-CAPS headers,
@@ -324,7 +360,7 @@ def pick_tip_name(tip_lines, static_lines, cursor):
             continue
         cand.append((t2, b))
     if not cand:
-        return None
+        return (None, None) if with_box else None
     cx, cy = cursor
 
     def dist(b):
@@ -334,7 +370,8 @@ def pick_tip_name(tip_lines, static_lines, cursor):
     near = min(cand, key=lambda q: dist(q[1]))
     h = max(8, near[1][3] - near[1][1])
     group = [q for q in cand if abs(q[1][1] - near[1][1]) < h * 5 and abs(q[1][0] - near[1][0]) < h * 12]
-    return min(group, key=lambda q: q[1][1])[0]
+    top = min(group, key=lambda q: q[1][1])
+    return (top[0], top[1]) if with_box else top[0]
 
 
 class Fisher(threading.Thread):
@@ -460,16 +497,15 @@ class Fisher(threading.Thread):
                                   "Click into Roblox, or change 'Reel with' in Fishing settings.", priority=4)
             hold = self.reel.step(st, now)
             if cfg.get("reel_style", "Fast clicks") == "Fast clicks":
-                period = 0.30                          # ~3 presses a second, each held a good while
-                d = self.reel.duty
-                hold = d >= 0.95 or (d > 0.03 and (now % period) < max(0.12, d * period))
+                hold = self.reel.press(now)            # ~3 presses a second; none at all while backing off
             self.io.reel(hold)
             if getattr(self, "_dead_warned", False):
                 self.status = "The bars aren't moving - is Roblox focused? Try another 'Reel with' button."
                 return
             self.status = (f"Reeling - progress {st['progress'] * 100:.0f}%, tension {st['tension'] * 100:.0f}%"
-                           + {"warn": " (about to run: easing off)", "run": " (it's running: letting go)"}.get(
-                               st["mood"], ""))
+                           + ({"warn": " (about to run: letting go)", "run": " (it's running: letting go)"}.get(
+                               st["mood"]) or (f" (letting go until {self.reel.resume_at * 100:.0f}%)"
+                                               if getattr(self.reel, "backing", False) else "")))
             self._gone_t = None
             return
         if st["visible"]:
@@ -579,19 +615,20 @@ class Fisher(threading.Thread):
         """
         drop = cfg.get("drop_enabled", True) and self.memory is not None
         keep_words = cfg.get("keep_fish", [])
-        # every 10th catch: check every fish (cleans up anything missed); otherwise just the new one
-        full = getattr(self, "caught", 0) % 10 == 0
         kept_new = bool(self.memory and self.last_fish and self.memory.keep(self.last_fish, keep_words, record=False))
         if kept_new:
             sp = self.memory.species_of(self.last_fish)
             self.io.event("Keeper caught!", f"{sp} is on your keep list - kept it.", priority=4)
-            drop = drop and full                        # the new fish is a keeper: only the 10th-catch clean-up
+            # (still sort the rest: other fish in the inventory may need dropping - known ones cost nothing)
         self.status = "Sorting the inventory" if drop else "Checking inventory space"
         if hasattr(self.io, "manage_inventory"):
             m = re.search(r"\(\s*([\d.,]+)\s*lb", self.last_fish or "", re.I)
-            weight = None if full or not m else m.group(1).replace(",", ".")
-            res = self.io.manage_inventory((lambda n: self.memory.keep(n, keep_words)) if drop else None,
-                                           weight=weight)
+            weight = m.group(1).replace(",", ".") if m else None
+            # every fish is checked each time; ones it already knows (the new one: from the catch notification)
+            # are judged at once without pointing at them
+            res = self.io.manage_inventory(
+                (lambda n, record=True: self.memory.keep(n, keep_words, record=record)) if drop else None,
+                weight=weight, name=self.last_fish)
             got = res.get("units")
             for n in res.get("dropped", []):
                 self.dropped = getattr(self, "dropped", 0) + 1

@@ -4,6 +4,13 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.6.01 (2026-11-22): Safer reeling + 5x faster inventory
+- Reeling: when the tension reaches the red end (about 72-74%) or the fish is about to run, it lets go completely - no clicks at all - until the tension is back to a safe level (55% or lower) and has stopped rising, then reels again
+- Fixed: when the red fill touched the red line the app lost sight of the fishing panel; it now keeps reading it
+- Fixed: fast clicks kept pressing about 40% of the time even while the app meant to let go
+- Inventory: checks every fish each time (not just the newest), so fish caught earlier and the one just caught are all sorted
+- About 5x faster: fish it already knows are recognised by their weight without pointing at them (the new catch is known from the 'You landed' notification), and the name pop-up is read from just the spot where it shows
+
 ### vA1.6.00 (2026-11-22): Boat storage, settings, side panel
 - Boat storage: add your boats, choose the one you fish from, and teach the app the walk to each boat's storage. It takes your keepers there ('View Inventory [F]'), moves them into the boat and walks back
 - Alerts when the boat storage is nearly full or full, like the inventory

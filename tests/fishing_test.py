@@ -94,7 +94,7 @@ class IO2(IO):
     def read_catch(self):
         return "Medium Common Atlantic Menhaden (0.7lb)"
 
-    def manage_inventory(self, decide=None, weight=None):
+    def manage_inventory(self, decide=None, weight=None, name=None):
         if decide:
             for n in ("Atlantic Menhaden", "Great White Shark", "Moon Jellyfish", "Weakfish"):
                 dec[n] = decide(n)
@@ -128,6 +128,12 @@ checks = [("night, empty bars: seen, tension 0, reel", (lambda r: r["visible"] a
               shot("panel_day_reel.png"))),
           ("day: fish running detected", shot("panel_day_running.png")["mood"] == "run"),
           ("inventory screen isn't the fishing panel", not shot("no_panel_inventory.png")["visible"]),
+          ("clip: 86% fill right by the red line still read", (lambda r: r["visible"] and 0.8 < r["tension"] < 0.92)(
+              shot("panel_clip_warn_86.png"))),
+          ("clip: red fill touching the red line still seen (full tension, running)", (lambda c: (
+              real_read(np.array(Image.open(os.path.join(FIX, "panel_clip_warn_82.png")).convert("RGB")), c),
+              real_read(np.array(Image.open(os.path.join(FIX, "panel_clip_red_merged.png")).convert("RGB")), c))[1])(
+              {}).get("tension", 0) >= 0.97),
           ("drops fish not on the keep list", dec.get("Atlantic Menhaden") is False and dec.get("Weakfish") is False),
           ("keeps sharks and jellyfish", dec.get("Great White Shark") is True and dec.get("Moon Jellyfish") is True),
 ("fish counted", f.caught == 1), ("catch pop-up shown", io.popups == 1), ("cast again", io.casts >= 1),
@@ -154,6 +160,58 @@ checks += [("finds the fish in the hotbar", [t for t, _ in found] == ["3.3lb"]),
             "Large Uncommon Weakfish"),
            ("drops a non-keeper read from the pop-up", mem.keep("Large Uncommon Weakfish", ["shark"], record=False)
             is False)]
+# reeling simulation shaped like the 2026-11-22 00:24 clip: reeling raises tension (faster when high), letting go
+# lowers it - except past ~78% where it keeps climbing on its own ("about to run"), and at the red line it escapes.
+def simulate(seed_lag=3, secs=90.0, dt=1 / 30):
+    rl = fishing.Reeler(0.78, 0.60)
+    rl.reset()
+    t, prog, hist, peak, escaped, clicks_backing, backs = 0.05, 0.0, [], 0.0, False, 0, 0
+    now = 0.0
+    while now < secs and prog < 1.0:
+        hist.append(t)
+        seen = hist[-seed_lag] if len(hist) >= seed_lag else t        # what the screen shows (capture lag)
+        mood = "run" if seen > 0.86 else "warn" if seen > 0.79 else "reel"
+        was = rl.backing
+        rl.step({"tension": seen, "mood": mood, "hue": 0.53}, now)
+        down = rl.press(now)
+        backs += (rl.backing and not was)
+        clicks_backing += (down and rl.backing)
+        if down:
+            t += dt * (0.30 + 0.45 * t)
+            prog += dt * 0.06
+        elif t > 0.78:
+            t += dt * 0.10
+        else:
+            t -= dt * 0.22
+        t = max(0.0, t)
+        peak = max(peak, t)
+        if t >= 0.965:
+            escaped = True
+            break
+        now += dt
+    return escaped, prog, peak, clicks_backing, backs
+
+
+sim = simulate()
+print("reeling sim: escaped=%s progress=%.2f peak=%.2f backs=%d" % (sim[0], sim[1], sim[2], sim[4]))
+checks += [("sim: fish landed, never escaped", not sim[0] and sim[1] >= 1.0),
+           ("sim: lets go before the red end (peak under 80%)", sim[2] < 0.80),
+           ("sim: no clicks at all while backing off", sim[3] == 0),
+           ("sim: backs off and reels again (several cycles)", sim[4] >= 2)]
+_rl = fishing.Reeler(0.78, 0.60)
+_rl.reset()
+for _i, _t in enumerate([0.43, 0.47, 0.49, 0.54, 0.57, 0.61, 0.65, 0.68, 0.71, 0.75]):   # clip readings, 6 fps
+    _rl.step({"tension": _t, "mood": "reel", "hue": 0.53}, _i / 6)
+    if _t >= 0.75:
+        break
+checks.append(("clip: backing off by 75% (red end)", _rl.backing and not _rl.press(2.0)))
+_rl.step({"tension": 0.66, "mood": "reel", "hue": 0.53}, 2.2)
+_rl.step({"tension": 0.60, "mood": "reel", "hue": 0.53}, 2.4)
+checks.append(("clip: still letting go at 60% (not safe yet)", _rl.backing))
+for _k, _t in enumerate([0.56, 0.53, 0.51, 0.50, 0.50]):
+    _rl.step({"tension": _t, "mood": "reel", "hue": 0.53}, 2.6 + _k * 0.17)
+checks.append(("clip: reels again once safe (<=55%, not rising)", not _rl.backing))
+
 # boat storage (lines like the 2026-11-22 clip: YOUR INVENTORY | MOTORBOAT INVENTORY)
 import boats  # noqa: E402
 STORE = [("YOUR INVENTORY", (210, 165, 270, 173)), ("MOTORBOAT INVENTORY", (461, 165, 546, 173)),
@@ -210,6 +268,76 @@ checks += [("boat storage window read (Motorboat, 9/100 and 85/250)", ps["open"]
            ("keeper caught -> taken to the boat (keepers only)", getattr(io3, "store_calls", 0) == 1
             and io3.decided == {"Great White Shark": True, "Atlantic Menhaden": False}),
            ("boat nearly full noticed", getattr(f3, "boat_space", None) == ("Motorboat 558", 240, 250))]
+# the whole inventory pass with a scripted screen (needs the app core, so only on a Mac)
+try:
+    import hc_driver as core  # noqa: E402
+    core.load_modules()
+    assert core.hud is not None
+except Exception as e:  # noqa: BLE001
+    core = None
+    print("skip inventory pass check:", e)
+if core is not None:
+    import fish_memory as fm  # noqa: E402
+    import tempfile  # noqa: E402
+    W0 = (0, 0, 1000, 700)
+    # x, y of each item's weight label; names the game shows when pointing at it
+    ITEMS = {"3.3lb": [(600, 220), "Large Uncommon Weakfish"], "140.8lb": [(660, 220), "Huge Rare Great White Shark"],
+             "0.71b": [(720, 220), "Medium Common Atlantic Menhaden"], "4.5lb": [(340, 668), "Small Common Bluegill"]}
+    state = {"mouse": (0, 0), "sel": None, "hovers": 0}
+
+    def fake_ocr(self, frac, scale=2.0, fast=False):
+        if frac == self.INV_AREA:
+            return [("41 units used", (300, 400, 360, 410)), ("/ 100 units", (300, 412, 340, 420))] + \
+                [(k, (x, y, x + 30, y + 9)) for k, ((x, y), _) in ITEMS.items() if y < 600]
+        if frac == self.HOTBAR_AREA:
+            return [("Master Fishing Rod", (200, 640, 280, 650))] + \
+                [(k, (x, y, x + 30, y + 9)) for k, ((x, y), _) in ITEMS.items() if y >= 600]
+        mx, my = state["mouse"]                     # pop-up next to the mouse
+        for k, ((x, y), nm) in ITEMS.items():
+            if abs(mx - (x + 15 - 9 * 0.6)) < 3 and abs(my - (y + 9 + 9 * 1.2)) < 3:
+                return [(nm, (mx + 10, my - 30, mx + 120, my - 20)), (k, (mx + 10, my - 18, mx + 40, my - 10))]
+        return [("Master Fishing Rod", (200, 640, 280, 650))]
+
+    def fake_move(x, y):
+        state["mouse"] = (x, y)
+        state["hovers"] += 1
+
+    def fake_button(down, x=None, y=None):
+        if not down:
+            state["sel"] = state["mouse"] if x is None else (x, y)
+
+    class K:
+        def set(self, code, down):
+            if down and code == core.KEYCODES["E"] and state["sel"]:
+                sx, sy = state["sel"]
+                for k, ((x, y), _) in list(ITEMS.items()):
+                    if abs(sx - (x + 15 - 9 * 0.6)) < 3 and abs(sy - (y + 9 + 9 * 1.2)) < 3:
+                        del ITEMS[k]
+
+    core.FishIO._ocr_region = fake_ocr
+    core.mouse_move, core.mouse_button = fake_move, fake_button
+    core.hud.window_bounds = lambda: W0
+    core.hud.HAVE_OCR = True
+    core.time.sleep = lambda s: None
+    tmpd = tempfile.mkdtemp()
+    m2 = fm.FishMemory(os.path.join(tmpd, "fish_memory.json"))
+    m2.set_inv_name("140.8", "Huge Rare Great White Shark")          # seen in an earlier pass
+
+    class A:
+        cfg = {"keys": {}}
+        fish_mem = m2
+    fio = object.__new__(core.FishIO)
+    fio.app, fio.keys = A(), K()
+    res = fio.manage_inventory(lambda n, record=True: m2.keep(n, ["shark"], record=record),
+                               weight="3.3", name="Large Uncommon Weakfish (3.3lb)")
+    print("inventory pass:", res, "hovers:", state["hovers"])
+    checks += [("inventory pass: every fish checked, non-keepers dropped (grid + hotbar)",
+                sorted(res["dropped"]) == ["Large Uncommon Weakfish (3.3lb)", "Medium Common Atlantic Menhaden",
+                                           "Small Common Bluegill"] and set(ITEMS) == {"140.8lb"}),
+               ("inventory pass: shark kept", any("Shark" in k for k in res["kept"])),
+               ("inventory pass: known fish not pointed at (new catch known from the notification)",
+                m2.inv_name("0.7") is None and state["hovers"] <= 2 + 3)]
+
 try:                                       # real text recognition on the screenshot (only on a Mac)
     sys.path.insert(0, os.path.join(os.path.dirname(FIX), "..", "app"))
     import hud  # noqa: E402
