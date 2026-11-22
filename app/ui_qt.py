@@ -305,7 +305,7 @@ class Window(QMainWindow):
         self.preview.setMinimumSize(260, 260)
         self.preview.setStyleSheet(f"background:{C['well']};border-radius:10px;")
         pl.addWidget(self.preview)
-        pl.addWidget(label("grey road · pink GPS route · brown dirt · green steering", "dim", wrap=True))
+        pl.addWidget(label("dark grey road · light grey sidewalk · pink GPS route · brown dirt · green steering", "dim", wrap=True))
         mid.addWidget(pv, 1)
         rt, rl = card("Route")
         rl.addWidget(label("Profile", "dim"))

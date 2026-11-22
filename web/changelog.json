@@ -1,6 +1,14 @@
 {
   "app": [
     {
+      "version": "vA1.3.01",
+      "date": "2026-11-21",
+      "title": "Clearer minimap preview",
+      "changes": [
+        "Preview shows the road in dark grey and sidewalks in light grey, like the game (sidewalks are never treated as road)"
+      ]
+    },
+    {
       "version": "vA1.3.00",
       "date": "2026-11-21",
       "title": "Route memory + teach with clips",

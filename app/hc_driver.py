@@ -65,7 +65,7 @@ def load_modules():
     import route_memory as _route_memory
     learn, route_memory = _learn, _route_memory
 
-APP_VERSION = "vA1.3.00"
+APP_VERSION = "vA1.3.01"
 RELEASE_STAGE = "Alpha"          # shown next to the version; APP_VERSION itself stays plain for update checks
 APP_LABEL = f"{APP_VERSION} {RELEASE_STAGE}"
 
@@ -1454,11 +1454,14 @@ class Driver(threading.Thread):
         beep("Glass")
 
     def make_preview(self, img, mask, target, pf, road=None):
-        view = (img * 0.55).astype(np.uint8)
+        view = (img * 0.8).astype(np.uint8)
+        z = img.astype(np.int16)
+        sidewalk = (np.abs(z - np.array([164, 164, 168])).max(2) < 16)   # light grey = sidewalk (not driven on)
+        view[sidewalk] = [196, 196, 200]
         if self.app.cfg.get("prefer_roads"):
             view[hud.dirt_mask(img)] = [150, 95, 40]
         if road is not None:
-            view[road] = [205, 205, 205]
+            view[road] = [58, 58, 62]                                     # dark grey = road it drives on
         view[mask] = [255, 60, 220]
         im = Image.fromarray(view)
         h, w = mask.shape
@@ -1545,7 +1548,7 @@ GUIDE = [
     ("i", ("Clips, photos, links", "Learn page: add gameplay clips, screenshots or links to clips (or drag them onto the window). It learns bend speeds, braking, your game's road colours and lane width from them.")),
     ("i", ("Privacy", "Files are read on your Mac. Links are downloaded once, read, then deleted. Nothing is uploaded.")),
     ("h", "Preview colours"),
-    ("i", ("Grey", "road")), ("i", ("Pink", "GPS route")), ("i", ("Brown", "dirt")), ("i", ("Green", "where it's steering")),
+    ("i", ("Dark grey", "road it drives on")), ("i", ("Light grey", "sidewalk (never treated as road)")), ("i", ("Pink", "GPS route")), ("i", ("Brown", "dirt")), ("i", ("Green", "where it's steering")),
     ("h", "Fixing problems"),
     ("i", ("Map not found", "Press Find minimap, or hover the minimap corners and press F8 / F9.")),
     ("i", ("Can't see the screen", "Allow Screen Recording for CH Trucking in System Settings -> Privacy & Security, then reopen the app.")),
@@ -1701,7 +1704,7 @@ class App:
 
         self.canvas = tk.Label(f, text="Minimap preview", width=40, height=12, relief="sunken")
         self.canvas.grid(row=11, column=0, columnspan=2, pady=6)
-        tk.Label(f, text="Preview: grey = road   pink = GPS route   brown = dirt   green = where it steers",
+        tk.Label(f, text="Preview: dark grey = road   light grey = sidewalk   pink = GPS route   brown = dirt   green = steering",
                  fg="#777", font=("Helvetica", 10)).grid(row=13, column=0, columnspan=2)
 
     def find_minimap_now(self):

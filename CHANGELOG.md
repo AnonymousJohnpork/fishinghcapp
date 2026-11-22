@@ -4,6 +4,9 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.3.01 (2026-11-21): Clearer minimap preview
+- Preview shows the road in dark grey and sidewalks in light grey, like the game (sidewalks are never treated as road)
+
 ### vA1.3.00 (2026-11-21): Route memory + teach with clips
 - Route memory: every contract is remembered; from the second run it slows down before known bends, stops, railroad crossings and tricky spots
 - Learn page: add gameplay clips, screenshots and links (or drag them onto the window); the app learns bend speeds, braking, road colours and lane width from them
