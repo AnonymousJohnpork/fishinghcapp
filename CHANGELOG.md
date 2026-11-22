@@ -4,6 +4,10 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.6.09 (2026-11-22): Manual mode + update fix
+- New Manual mode (Fishing page / 'Manual' in the corner window): a session runs - code, phone dashboard, alerts, stats - but you do everything and the app presses nothing; it learns from how you cast (hold, aim, how fast you get a bite) and how you reel (where you ease off, let go and press again), and how hard each fish pulls
+- Updates can't be fooled by a cache any more: the app asks for the version list and the update file with a unique address, so an old cached copy (it was offering vA1.4.09) can never be used
+
 ### vA1.6.08 (2026-11-22): Tension colours: normal, orange, red
 - Reads the tension bar's colours: normal green-led bars are reeled with fast clicks (easing off past ~50-60%, never past 74%); orange 'It's about to run. Get ready!' (can come at only ~40% tension) is reeled slowly and carefully
 - Red 'Ease off, it's running!': lets go completely - no clicks at all, even at low tension - until the bar is green again and at 40% or lower, then reels gently

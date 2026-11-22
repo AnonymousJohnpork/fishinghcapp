@@ -393,6 +393,12 @@ class Window(QMainWindow):
         ex.setToolTip("Full window")
         ex.clicked.connect(lambda: self.set_compact(False, manual=True))
         row.addWidget(ex)
+        mm = QPushButton("Manual")
+        mm.setObjectName("ghost")
+        mm.setToolTip("Manual mode: you play, the app learns (and keeps the session going)")
+        mm.clicked.connect(self.toggle_manual)
+        self.mini_manual_btn = mm
+        row.addWidget(mm)
         hd = QPushButton("Hide")
         hd.setObjectName("ghost")
         hd.setToolTip("Hide this window - fishing and your session keep going. F9 or the 🐟 in the menu bar brings it back.")
@@ -466,8 +472,17 @@ class Window(QMainWindow):
         else:
             self.delayed_start()
 
+    def toggle_manual(self):
+        f = self.fisher
+        if getattr(f, "manual", False):
+            f.stop_manual("Manual mode off")
+        else:
+            f.start_manual()
+
     def mini_stop(self):
         self._boat_test_stop = True
+        if getattr(self.fisher, "manual", False):
+            self.fisher.stop_manual("Stopped")
         self.fisher.stop_fishing("Stopped")
         self.driver.stop("Stopped")
 
@@ -529,12 +544,13 @@ class Window(QMainWindow):
         if self.cfg.get("mode") == "Fishing":
             f = self.fisher
             names = {"IDLE": "Fishing (stopped)", "CASTING": "Casting", "WAITING": "Waiting for a bite",
-                     "REELING": "Reeling in", "CAUGHT": "Caught!"}
+                     "REELING": "Reeling in", "CAUGHT": "Caught!",
+                     "MANUAL": "Manual mode (you play)", "MANUAL_REEL": "Manual: you're reeling"}
             self.mini_title.setText(names.get(f.state, f.state))
             self.mini_code.setText(self.code_text())
             self.mini_big.setText(f"{f.caught} 🐟")
             self.mini_status.setText(f.status)
-            self.mini_bar.setValue(int(min(1.0, f.panel.get("tension", 0) if f.state == "REELING" else 0) * 100))
+            self.mini_bar.setValue(int(min(1.0, f.panel.get("tension", 0) if f.state in ("REELING", "MANUAL_REEL") else 0) * 100))
         else:
             d = self.driver
             self.mini_title.setText("Driving" if d.running else "Manual mode")
@@ -615,8 +631,14 @@ class Window(QMainWindow):
         s = QPushButton("Stop  (F12)")
         self._key_labels.append((s, "Stop  ({key})", "stop"))
         s.setObjectName("danger")
-        s.clicked.connect(lambda: self.fisher.stop_fishing("Stopped"))
+        s.clicked.connect(self.mini_stop)
         btns.addWidget(s)
+        mb = QPushButton("Manual mode (you play, it learns)")
+        mb.setToolTip("A session runs (code, dashboard, phone alerts, stats) but you do everything - the app presses "
+                      "nothing. It learns from how you cast and reel and gets smarter.")
+        mb.clicked.connect(self.toggle_manual)
+        self.manual_btn = mb
+        btns.addWidget(mb)
         btns.addStretch(1)
         tl.addLayout(btns)
         self.fish_seen = label("", "dim")
@@ -1296,15 +1318,19 @@ class Window(QMainWindow):
     def refresh_fishing(self, now):
         f = self.fisher
         names = {"IDLE": "Fishing (stopped)", "CASTING": "Casting", "WAITING": "Waiting for a bite",
-                 "REELING": "Reeling in", "CAUGHT": "Caught!"}
+                 "REELING": "Reeling in", "CAUGHT": "Caught!",
+                     "MANUAL": "Manual mode (you play)", "MANUAL_REEL": "Manual: you're reeling"}
         self.fish_state.setText(names.get(f.state, f.state))
+        on = getattr(f, "manual", False)
+        self.manual_btn.setText("Manual mode: ON (press to stop)" if on else "Manual mode (you play, it learns)")
+        self.mini_manual_btn.setText("Manual ✓" if on else "Manual")
         self.fish_code.setText(self.code_text())
         if now - getattr(self, "_watch_t", 0) > 1:
             self._watch_t = now
             self.refresh_watch_panel()
         self.fish_status.setText(f.status)
         self.fish_count.setText(f"{f.caught} 🐟")
-        st = f.panel if f.state == "REELING" else {"tension": 0, "progress": 0, "mood": None}
+        st = f.panel if f.state in ("REELING", "MANUAL_REEL") else {"tension": 0, "progress": 0, "mood": None}
         self.fish_prog.setValue(int(min(1.0, st["progress"]) * 100))
         self.fish_tens.setValue(int(min(1.0, st["tension"]) * 100))
         self.fish_reel.setText(("reeling" if f.io.held else "letting go") if f.state == "REELING" else "")
@@ -1347,17 +1373,18 @@ class Window(QMainWindow):
             self._stats_t = now
             self.sync_stats()
             self.sync_memory()
-        if getattr(self, "_was_fishing", False) and not f.running:     # stopped: save the session
+        active = f.running or getattr(f, "manual", False)
+        if getattr(self, "_was_fishing", False) and not active:        # stopped: save the session
             self.fish_mem.end_session(f.started or now, now, f.caught, f.escaped)
             self.sync_stats()
             self.sync_memory()
-        self._was_fishing = f.running
-        if now - getattr(self, "_fish_live_t", 0) > 1 and f.running:
+        self._was_fishing = active
+        if now - getattr(self, "_fish_live_t", 0) > 1 and active:
             self._fish_live_t = now
             inv = sm.get("inventory") or (None, None)
-            pn = f.panel if f.state == "REELING" else {}
+            pn = f.panel if f.state in ("REELING", "MANUAL_REEL") else {}
             self.session.update_live(state=names.get(f.state, f.state), detail=f.status, load=None, fuel=None,
-                                     speed=None, offer=None, driving=f.running, mode="fishing",
+                                     speed=None, offer=None, driving=active, mode="fishing",
                                      caught=sm["caught"], escaped=sm["escaped"], dropped=sm.get("dropped", 0),
                                      per_hour=sm["per_hour"], last_fish=sm["last"], inv_used=inv[0],
                                      inv_total=inv[1], tension=pn.get("tension"), progress=pn.get("progress"))
@@ -2450,7 +2477,7 @@ class Window(QMainWindow):
                 core.hud.request_screen_capture()
 
         page = self.pages.currentIndex()
-        want = 120 if self.fisher.state == "REELING" else 250  # live numbers while reeling
+        want = 120 if self.fisher.state in ("REELING", "MANUAL_REEL") else 250  # live numbers while reeling
         if self.timer.interval() != want:
             self.timer.setInterval(want)
         self.refresh_fishing(now)
@@ -2705,6 +2732,12 @@ def main(core_module):
             win.set_notify("caught", False)
             assert not core.notify_allowed(win.cfg, "Fish caught")
             win.set_notify("caught", True)
+            win.toggle_manual()
+            assert win.fisher.manual and win.fisher.state == "MANUAL", "manual mode on"
+            win.refresh()
+            assert "ON" in win.manual_btn.text()
+            win.toggle_manual()
+            assert not win.fisher.manual
             win.fish_mem.caught("Large Rare Great White Shark (140.8lb)")
             win.fish_mem.caught("Medium Common Atlantic Menhaden (0.7lb)")
             win.mark_in_sync()

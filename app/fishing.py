@@ -512,7 +512,142 @@ class Fisher(threading.Thread):
         self.lock = threading.Lock()
 
     # ---------------------------------------------------------------- control
+    # ---------------------------------------------------------------- manual mode: you play, it learns
+    def start_manual(self):
+        """Manual mode: a session runs (code, dashboard, phone alerts, stats) but YOU do everything - the app
+        presses nothing. It watches your casts and fights and learns from them."""
+        if self.running:
+            self.stop_fishing("Switched to manual mode")
+        self.manual, self.state = True, "MANUAL"
+        self.started = self.started or time.time()
+        self._run_t = time.time()
+        self._m = {"cast": None, "press": None, "fight": None, "vis": 0, "gone": None}
+        self.status = "Manual mode: you're in control - cast and reel, the app is learning"
+        self.io.reel(False)
+        self.io.ensure_session()
+
+    def stop_manual(self, why="Manual mode off"):
+        if getattr(self, "manual", False) and self.memory and getattr(self, "_run_t", None):
+            self.memory.add_time(time.time() - self._run_t)
+            self.memory.save()
+        self.manual = False
+        self.state, self.status = "IDLE", why
+
+    @staticmethod
+    def nearest_hold(seconds):
+        from fish_memory import HOLDS
+        return min(HOLDS, key=lambda h: abs(h - seconds))
+
+    def manual_tick(self, now, cfg):
+        """
+        Watch you fish (presses nothing):
+          - a press-and-release of the reel button with no fishing panel = a cast: how long you held it and where
+            you aimed; the time until the panel shows = how good that cast was (casting memory)
+          - the fight: the tension and when you hold the button (reeling memory: your catches teach the zones,
+            escapes at the red line make it more careful); how hard the fish pulls (big-fish memory)
+          - the result from the 'Caught Fish' notification: catches, escapes, stats, phone alerts
+        """
+        m = self._m
+        pn = self.panel
+        fast = pn.get("visible") or m["press"] is not None
+        if now - getattr(self, "_peek_t", 0) < (0.03 if fast else 0.15):
+            return
+        self._peek_t = now
+        pn = self.panel = read_panel(self.io.grab_panel(), self.cache)
+        try:
+            down = self.io.reel_down() if hasattr(self.io, "reel_down") else self.io.mouse_down()
+        except Exception:
+            down = False
+        if getattr(self, "_run_t", None) and now - self._run_t > 60 and self.memory:     # fishing time
+            self.memory.add_time(now - self._run_t)
+            self._run_t = now
+        m["vis"] = m["vis"] + 1 if pn.get("visible") else 0
+        if m["fight"] is None:
+            # ---- casting: press ... release with no panel
+            if down and m["press"] is None:
+                m["press"] = (now, self.io.cursor_aim() if hasattr(self.io, "cursor_aim") else "middle")
+            elif not down and m["press"] is not None:
+                held = now - m["press"][0]
+                if 0.12 <= held <= 4.0:
+                    prev = m["cast"]
+                    if prev and self.memory and now - prev[2] > 8:           # recast without a bite
+                        self.memory.cast_result(prev[0], prev[1], now - prev[2], False)
+                    m["cast"] = (self.nearest_hold(held), m["press"][1], now)
+                    self.status = f"Manual: you cast ({held:.1f}s, {m['press'][1]}) - waiting for a bite"
+                m["press"] = None
+            if m["vis"] >= 3:                                                 # a bite: the fight starts
+                c = m["cast"]
+                if c and self.memory:
+                    self.memory.cast_result(c[0], c[1], now - c[2], True)
+                obs = Reeler()
+                if self.memory:
+                    obs.configure(*self.memory.fight_params(self.rod))
+                obs.reset()
+                m["fight"] = {"t0": now, "pts": [], "prog": 0.0, "obs": obs}
+                m["cast"], m["press"], m["gone"] = None, None, None
+                self.state = "MANUAL_REEL"
+                self.io.event("Fish on!", "A fish is on the line (you're reeling).", quiet=True)
+            return
+        # ---- the fight: record it
+        f = m["fight"]
+        if pn.get("visible"):
+            m["gone"] = None
+            f["pts"].append((round(now - f["t0"], 3), round(float(pn.get("tension", 0)), 3), bool(down)))
+            f["pts"] = f["pts"][-6000:]
+            f["prog"] = max(f["prog"], float(pn.get("progress", 0)))
+            f["obs"]._down = bool(down)
+            f["obs"].step(pn, now)                                            # (only to measure the fight)
+            self.status = (f"Manual: you're reeling - progress {pn['progress'] * 100:.0f}%, "
+                           f"tension {pn['tension'] * 100:.0f}%" + {"warn": " (orange)", "run": " (RED)"}.get(
+                               pn.get("mood"), ""))
+            return
+        m["gone"] = m["gone"] or now
+        if now - m["gone"] < 0.8:
+            return
+        # ---- the fight ended: what happened, and learn from it
+        m["fight"], self.state = None, "MANUAL"
+        name = self.io.read_catch() if hasattr(self.io, "read_catch") else None
+        landed = f["prog"] >= 0.9 or name is not None
+        stats = f["obs"].stats()
+        lesson = None
+        if self.memory:
+            try:
+                self.memory.add_result(landed)
+                lesson = self.memory.learn_manual_fight(self.rod, f["pts"], landed)
+                if landed and name:
+                    self.memory.caught(name)
+                    self.memory.note_pull(name, stats.get("push"))
+                if hasattr(self.io, "log_fight"):
+                    self.io.log_fight(landed, dict(stats, manual=True), lesson)
+            except Exception as e:  # noqa: BLE001
+                lesson = f"(couldn't learn from this fight: {e})"
+        self.lesson = lesson or getattr(self, "lesson", None)
+        self.manual_fights = getattr(self, "manual_fights", 0) + 1
+        if landed:
+            self.caught += 1
+            self.last_fish = name
+            self.confirmed = getattr(self, "confirmed", 0) + (1 if name else 0)
+            self.io.catch_popup(name)
+            try:
+                keep = self.memory.keep(name, cfg.get("keep_fish", []), record=False) if (self.memory and name) else None
+                self.io.add_catch(name, keep)
+            except Exception:
+                pass
+            self.io.event("Fish caught", f"You landed {name or 'a fish'} (manual). Total this session: {self.caught}.",
+                          priority=4)
+            if self.memory and name and self.memory.keep(name, cfg.get("keep_fish", []), record=False):
+                note = self.memory.gap_note(name, cfg.get("keep_fish", []))
+                self.io.event("Keeper caught!", f"{self.memory.species_of(name)} is on your keep list."
+                              + (f" That's your {note}." if note else ""), priority=4)
+        else:
+            self.escaped += 1
+            self.io.event("Fish escaped", f"A fish got away. Escapes: {self.escaped}.", quiet=True)
+        self.status = ("Manual: " + ("caught " + (name or "a fish") + "!" if landed else "it got away")
+                       + (f" - learned: {lesson}" if lesson else " - cast again when you're ready"))
+
     def start_fishing(self):
+        if getattr(self, "manual", False):
+            self.stop_manual("Switched to automatic fishing")
         self.running, self.state, self.started = True, "CASTING", self.started or time.time()
         self._boat_full = False                     # check the boat again (you may have emptied it)
         self._run_t = time.time()
@@ -564,6 +699,9 @@ class Fisher(threading.Thread):
 
     def tick(self, now):
         cfg = self.app.cfg
+        if getattr(self, "manual", False):
+            self.manual_tick(now, cfg)
+            return
         if not self.running:
             # still watch so the Fishing page can show whether the panel is seen - and while YOU reel by hand,
             # learn the tension where you let go and press again

@@ -466,7 +466,9 @@ class FishMemory:
                 f"again at {r['resume'] * 100:.0f}%, never below {r['floor'] * 100:.0f}% · {esc}"
                 + (f" · last: {last}" if last else "")
                 + (f", fights ~{r['fight_s']:.0f}s" if r["fight_s"] else "")
-                + (f" · best cast {hold}s aimed {aim}{bite}" if hold else ""))
+                + (f" · best cast {hold}s aimed {aim}{bite}" if hold else "")
+                + (f" · watched you fish {self.data['manual'].get('fights', 0)} times "
+                   f"(you landed {self.data['manual'].get('landed', 0)})" if self.data["manual"].get("fights") else ""))
 
     def species(self):
         return sorted(self.data["fish"].items(), key=lambda kv: -kv[1]["n"])

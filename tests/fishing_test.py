@@ -385,6 +385,101 @@ checks += [("run spells: landed, never near the red line (normal and slow Mac)",
 
 checks.append(("normal fish: reels it in and keeps the peak between 55% and 75% (never past 70-85%)",
                not sim[0] and sim[1] >= 1.0 and 0.5 <= sim[2] <= 0.75))
+# MANUAL MODE: you play, the app only watches and learns. Scripted: you cast (hold 0.6 s), a bite after 10 s,
+# you reel by hand (let go ~62%, press again ~44%) until progress is full, then "You landed ..." shows.
+class ManualIO:
+    def __init__(self):
+        self.screen, self.button, self.reel_calls, self.events = {"visible": False, "tension": 0, "progress": 0,
+                                                                   "mood": None}, False, 0, []
+
+    def grab_panel(self):
+        return self.screen
+
+    def reel(self, h):
+        if h:
+            self.reel_calls += 1                     # the app must never press anything in manual mode
+
+    def reel_down(self):
+        return self.button
+
+    def cursor_aim(self):
+        return "left"
+
+    def read_catch(self):
+        return "Large Uncommon Weakfish (3.3lb)" if self.screen.get("landed") else None
+
+    def ensure_session(self):
+        pass
+
+    def event(self, title, msg, **k):
+        self.events.append(title)
+
+    def catch_popup(self, n):
+        pass
+
+    def add_catch(self, n, kept=None):
+        pass
+
+
+_saved_read = fishing.read_panel
+fishing.read_panel = lambda img, cache=None: dict(img)
+import fish_memory as _fmm  # noqa: E402
+_mm2 = _fmm.FishMemory(os.path.join(tempfile.mkdtemp(), "fish_memory.json"))
+mio = ManualIO()
+mf = fishing.Fisher(App(), mio, _mm2)
+mf.start_manual()
+_now = 1000.0
+_clock = [_now]
+
+
+def _mt(dt):
+    _clock[0] += dt
+    mf.tick(_clock[0])
+
+
+for _k in range(5):
+    _mt(0.2)
+mio.button = True                                   # cast: hold 0.6 s
+for _k in range(20):
+    _mt(0.03)
+mio.button = False
+for _k in range(6):
+    _mt(0.2)
+_clock[0] += 10                                     # waiting for a bite
+_tt, _pp, _dn = 0.1, 0.0, True
+for _k in range(900):                               # the fight, 30 frames a second
+    if _dn and _tt >= 0.62:
+        _dn = False
+    elif not _dn and _tt <= 0.44:
+        _dn = True
+    _tt += 0.012 if _dn else -0.01
+    _pp = min(1.0, _pp + (0.0015 if _dn else 0.0))
+    mio.button = _dn
+    mio.screen = {"visible": True, "tension": _tt, "progress": _pp, "mood": "reel", "hue": 0.5, "orange": 0.0}
+    _mt(1 / 30)
+    if _pp >= 1.0:
+        break
+mio.button = False
+mio.screen = {"visible": False, "tension": 0, "progress": 0, "mood": None, "landed": True}
+for _k in range(12):
+    _mt(0.2)
+fishing.read_panel = _saved_read
+_cast = _mm2.data["cast"]
+print("manual mode:", mf.status, "| caught", mf.caught, "| casts", {k: v for k, v in _cast["holds"].items()},
+      _cast["aims"], "| zones", {k: _mm2.rod(None)[k] for k in ("release", "resume")})
+checks += [("manual mode: the app presses nothing", mio.reel_calls == 0),
+           ("manual mode: your catch counted (caught 1, in the stats, phone alert)", mf.caught == 1
+            and _mm2.data.get("catch_log") and "Fish caught" in mio.events),
+           ("manual mode: learns from your cast (0.6 s, aimed left, got a bite)",
+            _cast["holds"].get("0.6", {}).get("n") == 1 and _cast["aims"].get("left", {}).get("score", 0) > 0
+            and _cast["waits"]),
+           ("manual mode: learns from your reeling (zones move towards where you let go / press)",
+            _mm2.data["manual"].get("fights") == 1 and _mm2.data["manual"].get("landed") == 1
+            and abs(_mm2.rod(None)["release"] - 0.63) < abs(0.66 - 0.63)
+            and abs(_mm2.rod(None)["resume"] - 0.43) < abs(0.45 - 0.43)),
+           ("manual mode: back to normal when switched off", (mf.stop_manual(), mf.state)[1] == "IDLE"
+            and not mf.manual)]
+
 # learning from every fight
 import fish_memory as _fm  # noqa: E402
 import tempfile as _tf  # noqa: E402

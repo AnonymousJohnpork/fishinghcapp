@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import re
+import time
 import shutil
 import stat
 import subprocess
@@ -54,8 +55,15 @@ def public_key():
         return None
 
 
+def fresh(url, tag=None):
+    """The same address with a unique ending, so a cache in between (Cloudflare) can't answer with an old copy."""
+    tag = tag or str(int(time.time()))
+    return url + ("&" if "?" in url else "?") + "t=" + urllib.parse.quote(tag)
+
+
 def _fetch(url, limit):
-    req = urllib.request.Request(url, headers={"User-Agent": "hc-driver-updater", "Cache-Control": "no-cache"})
+    req = urllib.request.Request(url, headers={"User-Agent": "hc-driver-updater", "Cache-Control": "no-cache",
+                                               "Pragma": "no-cache"})
     with net.urlopen(req, timeout=20) as r:
         final = r.geturl()
         if not final.startswith("https://"):
@@ -86,7 +94,8 @@ class Updater:
         """Returns info dict if a newer version is available, else None. Raises on network errors."""
         if not self.manifest_url.startswith("https://"):
             raise UpdateError("update URL must start with https://")
-        data, final = _fetch(self.manifest_url, MAX_MANIFEST)
+        data, final = _fetch(fresh(self.manifest_url), MAX_MANIFEST)
+        final = final.split("?")[0]
         m = json.loads(data.decode("utf-8"))
         if m.get("paused"):                       # site is in maintenance mode: no update offers
             return None
@@ -97,7 +106,7 @@ class Updater:
         sha = m.get("update_sha256") or m.get("sha256") or ""
         if not re.fullmatch(r"[\w.\-/]+\.zip", rel) or not re.fullmatch(r"[a-f0-9]{64}", sha):
             raise UpdateError("update listing is incomplete")
-        url = urllib.parse.urljoin(final, rel)
+        url = fresh(urllib.parse.urljoin(final, rel), version)   # (per version: a cached old zip can't come back)
         if not self._allowed(url):
             raise UpdateError("update file is on an untrusted server")
         return {"version": version, "url": url, "sha256": sha, "size": int(m.get("update_size") or m.get("size") or 0),

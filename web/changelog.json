@@ -1,6 +1,15 @@
 {
   "app": [
     {
+      "version": "vA1.6.09",
+      "date": "2026-11-22",
+      "title": "Manual mode + update fix",
+      "changes": [
+        "New Manual mode (Fishing page / 'Manual' in the corner window): a session runs - code, phone dashboard, alerts, stats - but you do everything and the app presses nothing; it learns from how you cast (hold, aim, how fast you get a bite) and how you reel (where you ease off, let go and press again), and how hard each fish pulls",
+        "Updates can't be fooled by a cache any more: the app asks for the version list and the update file with a unique address, so an old cached copy (it was offering vA1.4.09) can never be used"
+      ]
+    },
+    {
       "version": "vA1.6.08",
       "date": "2026-11-22",
       "title": "Tension colours: normal, orange, red",
