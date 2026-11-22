@@ -1,0 +1,299 @@
+"""
+CH Fishing: automatic fishing for Harrison County.
+
+The game's fishing panel (bottom centre of the screen, while a fish is on the line):
+    title       "Reel it in!" / "It's about to run. Get ready!" / "Ease off, it's running!" / "Landed it!"
+    PROGRESS    blue bar - full = fish caught
+    TENSION     green->red bar with a thin red line near the end - reaching the red line = the fish escapes
+
+The bars are read from their colours (no text recognition needed), 30 times a second:
+    tension  = how far the tension fill reaches towards the red line (1.0 = at the red line)
+    progress = how full the progress bar is (1.0 = caught)
+    mood     = "reel"  (bright green fill: normal)
+               "warn"  (olive fill: "It's about to run. Get ready!")
+               "run"   (dark/red fill: "Ease off, it's running!")
+
+Reeling: hold the reel button while the tension is comfortable, let go before it gets near the red line,
+let go early when the fish is about to run, and let go completely while it runs. When the bar is full the
+catch pop-up shows; the app then casts a new line towards the sea.
+"""
+import threading
+import time
+
+import numpy as np
+
+PANEL_FRAME = (0.25, 0.55, 0.75, 0.97)      # where the fishing panel lives in the window (fractions)
+
+
+def _runs(mask):
+    """[(start, end)] of True runs in a 1-D bool array (end exclusive)."""
+    if not mask.any():
+        return []
+    d = np.diff(np.concatenate(([0], mask.astype(np.int8), [0])))
+    return list(zip(np.nonzero(d == 1)[0], np.nonzero(d == -1)[0]))
+
+
+def read_panel(img, cache=None):
+    """
+    img = the PANEL_FRAME part of the window, any resolution.
+    Returns {"visible", "tension", "progress", "mood"} (tension/progress 0..1+).
+    `cache` (a dict) remembers where the bars start so partly-empty bars are still measured right.
+    """
+    out = {"visible": False, "tension": 0.0, "progress": 0.0, "mood": None}
+    if img is None or img.size == 0:
+        return out
+    z = img.astype(np.int16)
+    r, g, b = z[..., 0], z[..., 1], z[..., 2]
+    H, W = r.shape
+    # 1. the red line: a thin, tall, vivid red vertical mark
+    red = (r > 140) & (g < 75) & (b < 90) & (r - g > 90)
+    cols = red.sum(axis=0)
+    best = None
+    for x0, x1 in _runs(cols >= max(4, H * 0.035)):
+        if x1 - x0 <= max(4, W * 0.012):
+            ys = np.nonzero(red[:, x0:x1].any(axis=1))[0]
+            if ys.size and (best is None or ys.size > best[2]):
+                best = (int((x0 + x1) / 2), int(ys.mean()), int(ys.size))
+    if best is None:
+        return out
+    mx, ty, mh = best
+    cache = cache if cache is not None else {}
+    z_row = z[ty]
+    lit = z_row.max(axis=1) > 50                   # anything brighter than the dark empty track
+    # the bar just left of the red line is either dark empty track or coloured fill - never scenery
+    seg = z_row[max(0, mx - int(mh * 3)):mx - 1]
+    dark = (seg.max(axis=1) < 48).mean() if seg.size else 0
+    filled = lit[max(0, mx - int(mh * 3)):mx - 1].mean() if seg.size else 0
+    if dark < 0.6 and filled < 0.95:
+        return out
+    # and the PROGRESS bar sits right above (about 2 marker-heights up): dark track and/or blue fill
+    py = ty - int(round(mh * 1.95))
+    if py < 0:
+        return out
+    pseg = z[max(0, py - 1):py + 2, max(0, mx - int(mh * 6)):mx]
+    if pseg.size == 0:
+        return out
+    pdark = (pseg.max(axis=2) < 48).mean()
+    pblue = ((pseg[..., 2] > 170) & (pseg[..., 2] - pseg[..., 0] > 70)).mean()
+    if pdark + pblue < 0.8:
+        return out
+    # progress bar: the longest blue run a little above the tension row; it starts where both bars start
+    best_blue = None
+    for py in range(max(0, ty - int(mh * 3.2)), max(1, ty - int(mh * 1.2))):
+        rr = z[py, max(0, mx - int(mh * 15)):mx + int(mh * 0.8)]
+        blue = (rr[:, 2] > 170) & (rr[:, 0] < 130) & (rr[:, 1] > 100) & (rr[:, 2] - rr[:, 0] > 70)
+        runs = _runs(blue)
+        if runs:
+            s0, e0 = max(runs, key=lambda t: t[1] - t[0])
+            off = max(0, mx - int(mh * 15))
+            if best_blue is None or e0 - s0 > best_blue[1] - best_blue[0]:
+                best_blue = (s0 + off, e0 + off, py)
+    start = best_blue[0] if best_blue else None
+    if start is None:
+        # no blue yet: walk left from the red line over the dark track, then over the tension fill
+        x = mx - 2
+        lo = max(0, mx - int(mh * 14))
+        while x > lo and not lit[x]:
+            x -= 1
+        if x > lo:
+            while x > lo and lit[x - 1]:
+                x -= 1
+            start = x
+    if start is None:
+        start = cache.get("start")
+    elif cache.get("start") is not None and abs(start - cache["start"]) <= max(3, W * 0.01):
+        start = min(start, cache["start"])
+    if start is None or mx - start < mh * 4:
+        out["visible"] = True                       # panel is there, bars empty
+        return out
+    cache["start"] = start
+    span = mx - start                               # bar start -> red line
+    track = span / 0.965                            # the red line sits ~96.5% along the bar
+    x = start
+    while x < mx - 1 and (lit[x] or lit[min(mx - 2, x + 1)] or lit[min(mx - 2, x + 2)]):
+        x += 1
+    fill_end = x
+    out["tension"] = max(0.0, (fill_end - start) / span)
+    if best_blue:
+        out["progress"] = max(0.0, min(1.05, (best_blue[1] - start) / track))
+    # mood from the colour at the start of the tension fill
+    px = z[ty, min(start + 3, mx - 2)]
+    pr, pg, pb = int(px[0]), int(px[1]), int(px[2])
+    if fill_end - start < 4:
+        out["mood"] = "reel"
+    elif max(pr, pg, pb) < 130:                    # dark brown start: "Ease off, it's running!"
+        out["mood"] = "run"
+    elif pg > 175 and pr < 150:
+        out["mood"] = "reel"
+    elif pg > 115 and pb < 60 and pg >= pr - 20:
+        out["mood"] = "warn"
+    else:
+        out["mood"] = "reel"
+    out["visible"] = True
+    return out
+
+
+class Reeler:
+    """Decides, frame by frame, whether to hold the reel button. Learns safer limits after an escape."""
+
+    def __init__(self, limit_hi=0.78, limit_lo=0.62):
+        self.hi, self.lo = limit_hi, limit_lo
+        self.holding = False
+
+    def step(self, st):
+        t, mood = st["tension"], st["mood"]
+        if mood == "run":                          # "Ease off, it's running!" - let go completely
+            self.holding = False
+        elif mood == "warn":                       # "It's about to run" - ease off early, keep tension low
+            self.holding = t < self.lo * 0.55
+        else:
+            if self.holding and t >= self.hi:
+                self.holding = False
+            elif not self.holding and t <= self.lo:
+                self.holding = True
+        if t >= 0.92:                              # never near the red line
+            self.holding = False
+        return self.holding
+
+    def escaped(self):
+        """A fish got away: be more careful next time (down to sensible minimums)."""
+        self.hi = max(0.55, self.hi - 0.05)
+        self.lo = max(0.38, self.lo - 0.05)
+
+    def landed(self):
+        """Clean catch: creep back towards the faster limits."""
+        self.hi = min(0.78, self.hi + 0.01)
+        self.lo = min(0.62, self.lo + 0.01)
+
+
+def water_point(img):
+    """A spot of open sea in the window image (x, y fractions), away from the boat and the HUD, or None."""
+    H, W = img.shape[:2]
+    y0, y1 = int(H * 0.22), int(H * 0.50)
+    x0, x1 = int(W * 0.12), int(W * 0.82)
+    z = img[y0:y1, x0:x1].astype(np.int16)
+    r, g, b = z[..., 0], z[..., 1], z[..., 2]
+    water = (b > r + 8) & (b > 50) & (b < 200) & ((z.max(2) - z.min(2)) < 90)
+    if water.mean() < 0.15:
+        return None
+    # pick the column band with the most water, middle-ish height
+    colw = water.mean(axis=0)
+    k = max(1, len(colw) // 12)
+    sm = np.convolve(colw, np.ones(k) / k, mode="same")
+    cx = int(np.argmax(sm * (1 - 0.4 * np.abs(np.linspace(-1, 1, len(sm))))))
+    ys = np.nonzero(water[:, cx])[0]
+    cy = int(np.median(ys)) if ys.size else (y1 - y0) // 2
+    return (x0 + cx) / W, (y0 + cy) / H
+
+
+class Fisher(threading.Thread):
+    """
+    The fishing loop. States: IDLE -> CASTING -> WAITING (line out) -> REELING (panel up) -> CAUGHT -> CASTING ...
+    Uses the app's input helpers (mouse/keys) through `io` so it can be tested without a Mac.
+    """
+
+    def __init__(self, app, io):
+        super().__init__(daemon=True)
+        self.app, self.io = app, io
+        self.running = False
+        self.state = "IDLE"
+        self.status = "Idle"
+        self.reel = Reeler()
+        self.cache = {}
+        self.panel = {"visible": False, "tension": 0.0, "progress": 0.0, "mood": None}
+        self.caught = self.escaped = 0
+        self.started = None
+        self.last_fish = None
+        self.cast_t = 0
+        self.max_progress = 0.0
+        self.lock = threading.Lock()
+
+    # ---------------------------------------------------------------- control
+    def start_fishing(self):
+        self.running, self.state, self.started = True, "CASTING", self.started or time.time()
+        self.status = "Fishing"
+
+    def stop_fishing(self, why="Stopped"):
+        self.running = False
+        self.io.reel(False)
+        self.state, self.status = "IDLE", why
+
+    def toggle(self):
+        self.stop_fishing("Paused") if self.running else self.start_fishing()
+
+    # ---------------------------------------------------------------- loop
+    def run(self):
+        while True:
+            t0 = time.time()
+            try:
+                self.tick(t0)
+            except Exception as e:                  # never leave the button held
+                self.stop_fishing(f"Error: {e}")
+            busy = self.running and self.state == "REELING"
+            idle = 0.3 if not self.running else (1 / 30 if busy else 0.1)
+            time.sleep(max(0.0, idle - (time.time() - t0)))
+
+    def tick(self, now):
+        cfg = self.app.cfg
+        if not self.running:
+            return
+        img = self.io.grab_panel()
+        st = read_panel(img, self.cache)
+        self.panel = st
+        self._vis_n = (getattr(self, "_vis_n", 0) + 1) if st["visible"] else 0
+        if st["visible"] and (self.state == "REELING" or self._vis_n >= 3):   # 3 frames in a row: really there
+            if self.state != "REELING":
+                self.state, self.max_progress = "REELING", 0.0
+                self.io.event("Fish on!", "A fish is on the line - reeling it in.", quiet=True)
+            self.max_progress = max(self.max_progress, st["progress"])
+            hold = self.reel.step(st)
+            self.io.reel(hold)
+            self.status = (f"Reeling - progress {st['progress'] * 100:.0f}%, tension {st['tension'] * 100:.0f}%"
+                           + {"warn": " (about to run: easing off)", "run": " (it's running: letting go)"}.get(
+                               st["mood"], ""))
+            self._gone_t = None
+            return
+        if st["visible"]:
+            return
+        # panel not visible
+        if self.state == "REELING":
+            self._gone_t = getattr(self, "_gone_t", None) or now
+            if now - self._gone_t < 0.6:            # brief flicker: keep waiting
+                return
+            self.io.reel(False)
+            if self.max_progress >= 0.9:
+                self.caught += 1
+                self.reel.landed()
+                name = self.io.read_catch()          # "Large Uncommon Weakfish (3.3lb)" or None
+                self.last_fish = name
+                self.state, self.status = "CAUGHT", "Caught " + (name or "a fish") + "!"
+                self.io.catch_popup(name)
+                self.io.event("Fish caught", f"You landed {name or 'a fish'}. Total this session: {self.caught}.")
+            else:
+                self.escaped += 1
+                self.reel.escaped()
+                self.state, self.status = "CAUGHT", "The fish got away - casting again"
+                self.io.event("Fish escaped", f"A fish got away (tension too high). Escapes: {self.escaped}.",
+                              quiet=True)
+            self._after_t = now
+            return
+        if self.state == "CAUGHT":
+            if now - self._after_t > cfg.get("fish_pause", 2.0):
+                self.state = "CASTING"
+            return
+        if self.state == "CASTING":
+            self.status = "Casting towards the sea"
+            self.io.cast()
+            self.cast_t, self.state = now, "WAITING"
+            return
+        if self.state == "WAITING":
+            waited = now - self.cast_t
+            self.status = f"Line out - waiting for a bite ({waited:.0f}s)"
+            if waited > cfg.get("fish_recast_s", 45):  # nothing biting: reel in and cast again
+                self.status = "No bite - casting again"
+                self.state = "CASTING"
+
+    def summary(self):
+        mins = max(1e-6, (time.time() - self.started) / 60) if self.started else 0
+        rate = self.caught / (mins / 60) if mins else 0
+        return {"caught": self.caught, "escaped": self.escaped, "per_hour": rate, "last": self.last_fish}

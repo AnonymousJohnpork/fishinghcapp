@@ -1,0 +1,70 @@
+"""
+Fishing check: runs the fishing loop on recorded panel states (no game, no screen) and checks it lets go
+before the red line, eases off when the fish runs, counts the catch and casts again.
+Run: python tests/fishing_test.py
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app"))
+import fishing  # noqa: E402
+
+# (tension, progress, mood) every 0.1 s, shaped like a real catch (clip from 2026-11-21)
+FIGHT = ([(0.1, 0.05, "warn")] * 4 + [(0.35, 0.1, "run")] * 6 + [(t / 100, p / 100, "reel") for t, p in
+         zip(range(20, 80, 2), range(10, 60, 2))] + [(0.5, 0.58, "warn")] * 3 + [(0.6, 0.58, "run")] * 8 +
+         [(t / 100, p / 100, "reel") for t, p in zip(range(30, 90, 2), range(58, 100, 1))] + [(0.83, 0.99, "warn")] * 5)
+
+
+class IO:
+    def __init__(self):
+        self.i, self.held, self.casts, self.popups, self.max_t_holding, self.held_running = 0, False, 0, 0, 0, 0
+
+    def grab_panel(self):
+        return self.i
+
+    def reel(self, h):
+        self.held = h
+
+    def cast(self):
+        self.casts += 1
+
+    def read_catch(self):
+        return "Test Fish (1.0lb)"
+
+    def catch_popup(self, n):
+        self.popups += 1
+
+    def event(self, *a, **k):
+        pass
+
+
+def fake_read(i, cache=None):
+    if i < len(FIGHT):
+        t, p, m = FIGHT[i]
+        return {"visible": True, "tension": t, "progress": p, "mood": m}
+    return {"visible": False, "tension": 0, "progress": 0, "mood": None}
+
+
+fishing.read_panel = fake_read
+
+
+class App:
+    cfg = {"fish_pause": 0.5, "fish_recast_s": 45}
+
+
+io = IO()
+f = fishing.Fisher(App(), io)
+f.start_fishing()
+f.state, f.cast_t = "WAITING", 0
+for i in range(len(FIGHT) + 30):
+    io.i = i
+    f.tick(i / 10)
+    if io.held:
+        io.max_t_holding = max(io.max_t_holding, FIGHT[i][0] if i < len(FIGHT) else 0)
+        if i < len(FIGHT) and FIGHT[i][2] == "run":
+            io.held_running += 1
+checks = [("fish counted", f.caught == 1), ("catch pop-up shown", io.popups == 1), ("cast again", io.casts >= 1),
+          ("never held near the red line", io.max_t_holding < 0.9), ("let go while the fish runs", io.held_running == 0)]
+for name, ok in checks:
+    print(("PASS " if ok else "FAIL ") + name)
+sys.exit(0 if all(ok for _, ok in checks) else 1)

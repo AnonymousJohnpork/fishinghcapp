@@ -124,6 +124,10 @@ class Window(QMainWindow):
 
         self.driver = core.Driver(self)
         self.driver.start()
+        import fishing
+        self.fish_popup = None
+        self.fisher = fishing.Fisher(self, core.FishIO(self))
+        self.fisher.start()
         import teach
         self.teach_lib = teach.Library(os.path.join(core.DATA_DIR, "references.db"))
         self.teacher = teach.Teacher(core, self)
@@ -199,10 +203,11 @@ class Window(QMainWindow):
         self.nav.setObjectName("sidebar")
         self.nav.setFixedWidth(170)
         self.nav.setIconSize(QSize(18, 18))
-        for name in ("Drive", "Session & stats", "Learn", "Tuning", "Guide"):
+        for name in ("Fishing", "Drive", "Session & stats", "Learn", "Tuning", "Guide"):
             QListWidgetItem(name, self.nav)
         self.pages = QStackedWidget()
-        for build in (self.page_drive, self.page_session, self.page_learn, self.page_tuning, self.page_guide):
+        for build in (self.page_fishing, self.page_drive, self.page_session, self.page_learn, self.page_tuning,
+                      self.page_guide):
             sc = QScrollArea()
             sc.setWidgetResizable(True)
             inner = QWidget()
@@ -241,6 +246,133 @@ class Window(QMainWindow):
             c.setCurrentText(current)
         c.currentTextChanged.connect(on_change)
         return c
+
+    def page_fishing(self, lay):
+        top, tl = card()
+        row = QHBoxLayout()
+        left = QVBoxLayout()
+        self.fish_state = label("Fishing", "h1")
+        self.fish_status = label("Press Start (or F10) with the fishing rod out, facing the sea.", "dim", wrap=True)
+        left.addWidget(self.fish_state)
+        left.addWidget(self.fish_status)
+        row.addLayout(left, 1)
+        self.fish_count = label("0 🐟", "big")
+        self.fish_count.setAlignment(Qt.AlignRight)
+        row.addWidget(self.fish_count)
+        tl.addLayout(row)
+        bars = QGridLayout()
+        bars.addWidget(label("Progress", "dim"), 0, 0)
+        self.fish_prog = QProgressBar()
+        self.fish_prog.setObjectName("load")
+        self.fish_prog.setRange(0, 100)
+        self.fish_prog.setTextVisible(False)
+        bars.addWidget(self.fish_prog, 0, 1)
+        bars.addWidget(label("Tension", "dim"), 1, 0)
+        self.fish_tens = QProgressBar()
+        self.fish_tens.setObjectName("fuel")
+        self.fish_tens.setRange(0, 100)
+        self.fish_tens.setTextVisible(False)
+        self.fish_tens.setToolTip("100% = the red line: the fish escapes there. The app lets go well before it.")
+        bars.addWidget(self.fish_tens, 1, 1)
+        self.fish_reel = label("", "dim")
+        bars.addWidget(self.fish_reel, 0, 2, 2, 1)
+        bars.setColumnStretch(1, 1)
+        tl.addLayout(bars)
+        btns = QHBoxLayout()
+        b = QPushButton("Start in 3 s  (F10)")
+        b.setObjectName("primary")
+        b.clicked.connect(self.delayed_fish)
+        btns.addWidget(b)
+        s = QPushButton("Stop  (F12)")
+        s.setObjectName("danger")
+        s.clicked.connect(lambda: self.fisher.stop_fishing("Stopped"))
+        btns.addWidget(s)
+        btns.addStretch(1)
+        btns.addWidget(label("F10 controls", "dim"))
+        btns.addWidget(self.combo(["Fishing", "Trucking"], self.cfg.get("mode", "Fishing"),
+                                  lambda v: self.set_cfg("mode", v)))
+        tl.addLayout(btns)
+        self.fish_health = label("", "warn", wrap=True)
+        tl.addWidget(self.fish_health)
+        lay.addWidget(top)
+
+        st, sl = card("This session")
+        self.fish_stats = label("", "h2")
+        self.fish_last = label("", "dim", wrap=True)
+        sl.addWidget(self.fish_stats)
+        sl.addWidget(self.fish_last)
+        lay.addWidget(st)
+
+        hw, hl = card("How it fishes")
+        hl.addWidget(label("1. Casts towards open sea (it aims the mouse at water, away from the boat).\n"
+                           "2. Waits for a bite. No bite for a while: casts again.\n"
+                           "3. When the fishing panel shows, it holds the reel button while the tension is "
+                           "comfortable and lets go before the red line. \"About to run\": it eases off early. "
+                           "\"It's running\": it lets go completely.\n"
+                           "4. Progress full = caught: a pop-up shows, your phone gets an alert, and it casts again.\n"
+                           "After an escape it reels more carefully; clean catches speed it back up.", "dim", wrap=True))
+        lay.addWidget(hw)
+
+        se, sg = card("Fishing settings")
+        g = QGridLayout()
+        g.addWidget(label("Reel with"), 0, 0)
+        rw = self.combo(["Left mouse", "Space", "E"], self.cfg.get("reel_with", "Left mouse"),
+                        lambda v: self.set_cfg("reel_with", v))
+        rw.setToolTip("The button the game uses to reel in (held down)")
+        g.addWidget(rw, 0, 1)
+        self.slider(g, 1, "Cast: hold for (s)", 0.1, 2.0, 0.1, lambda: self.cfg.get("cast_hold", 0.6),
+                    lambda v: self.set_cfg("cast_hold", round(v, 1)))
+        self.slider(g, 2, "Pause after a catch (s)", 0, 10, 0.5, lambda: self.cfg.get("fish_pause", 2.0),
+                    lambda v: self.set_cfg("fish_pause", round(v, 1)))
+        self.slider(g, 3, "Cast again if no bite after (s)", 10, 180, 5, lambda: self.cfg.get("fish_recast_s", 45),
+                    lambda v: self.set_cfg("fish_recast_s", int(v)))
+        g.setColumnStretch(1, 1)
+        sg.addLayout(g)
+        tb = QPushButton("Test cast now")
+        tb.clicked.connect(lambda: threading.Thread(target=self.fisher.io.cast, daemon=True).start())
+        sg.addWidget(tb, 0, Qt.AlignLeft)
+        lay.addWidget(se)
+
+    def delayed_fish(self):
+        self.fisher.status = "Starting in 3 s - click into Roblox now"
+        QTimer.singleShot(3000, self.fisher.start_fishing)
+
+    def refresh_fishing(self, now):
+        f = self.fisher
+        names = {"IDLE": "Fishing (stopped)", "CASTING": "Casting", "WAITING": "Waiting for a bite",
+                 "REELING": "Reeling in", "CAUGHT": "Caught!"}
+        self.fish_state.setText(names.get(f.state, f.state))
+        self.fish_status.setText(f.status)
+        self.fish_count.setText(f"{f.caught} 🐟")
+        st = f.panel if f.state == "REELING" else {"tension": 0, "progress": 0, "mood": None}
+        self.fish_prog.setValue(int(min(1.0, st["progress"]) * 100))
+        self.fish_tens.setValue(int(min(1.0, st["tension"]) * 100))
+        self.fish_reel.setText(("reeling" if f.io.held else "letting go") if f.state == "REELING" else "")
+        sm = f.summary()
+        self.fish_stats.setText(f"{sm['caught']} caught · {sm['escaped']} got away · {sm['per_hour']:.0f} per hour")
+        self.fish_last.setText(f"Last catch: {sm['last']}" if sm["last"] else "")
+        self.fish_health.setText("" if core.hud.roblox_found() else
+                                 ("Roblox is fullscreen in another Space - switch to it." if core.hud.roblox_elsewhere()
+                                  else "Roblox isn't visible on this screen."))
+        if self.fish_popup:
+            t, name = self.fish_popup
+            self.fish_popup = None
+            self.show_toast("🎣  Fish caught!", name or "Nice catch.")
+        if now - getattr(self, "_fish_live_t", 0) > 1 and f.running:
+            self._fish_live_t = now
+            self.session.update_live(state=names.get(f.state, f.state), detail=f.status, load=None, fuel=None,
+                                     speed=None, offer=None, driving=f.running)
+
+    def show_toast(self, title, text):
+        """Small pop-up near the top of the window that fades out by itself after a few seconds."""
+        t = QLabel(f"<b style='font-size:16px'>{title}</b><br>{text}", self)
+        t.setStyleSheet(f"background:{C['panel']};border:2px solid {C['gps']};border-radius:12px;padding:12px 16px;")
+        t.setAlignment(Qt.AlignCenter)
+        t.adjustSize()
+        t.move(max(10, (self.width() - t.width()) // 2), 16)
+        t.show()
+        t.raise_()
+        QTimer.singleShot(4500, t.deleteLater)
 
     def page_drive(self, lay):
         # status + speed
@@ -620,7 +752,7 @@ class Window(QMainWindow):
     def dropEvent(self, e):
         srcs = [u.toLocalFile() if u.isLocalFile() else u.toString() for u in e.mimeData().urls()]
         self.add_refs(srcs)
-        self.nav.setCurrentRow(2)
+        self.nav.setCurrentRow(3)
 
     def refresh_learn(self, now):
         lib = self.teach_lib
@@ -990,16 +1122,17 @@ class Window(QMainWindow):
                 core.hud.request_screen_capture()
 
         page = self.pages.currentIndex()
-        self.preview_visible = page == 0 and not self.isMinimized()
+        self.refresh_fishing(now)
+        self.preview_visible = page == 1 and not self.isMinimized()
         with d.lock:
             im = d.preview
         if im is not None and im is not self._last_prev and self.preview_visible:
             self._last_prev = im
             pm = pil_to_pixmap(im).scaled(300, 300, Qt.KeepAspectRatio, Qt.FastTransformation)
             self.preview.setPixmap(pm)
-        if page == 2:
+        if page == 3:
             self.refresh_learn(now)
-        if page == 3 and now - getattr(self, "_learn_t", 0) > 2:
+        if page == 4 and now - getattr(self, "_learn_t", 0) > 2:
             self._learn_t = now
             self.learn_lbl.setText("Learned: " + d.learner.summary(self.cfg["last_profile"]))
 
@@ -1021,7 +1154,7 @@ class Window(QMainWindow):
         self.refresh_updates()
         if sess.pub.last_error and sess.active:
             self.code_hint.setText(f"Can't reach the notification service: {sess.pub.last_error[:60]}")
-        self.timer.setInterval(250 if d.running else 500)
+        self.timer.setInterval(250 if (d.running or self.fisher.running) else 500)
 
     def show_code(self):
         code = self.session.code
@@ -1051,6 +1184,7 @@ class Window(QMainWindow):
 
     def closeEvent(self, ev):
         self.timer.stop()
+        self.fisher.stop_fishing("Quit")
         self.driver.stop("Quit")
         self.session.stop()
         t0 = time.time()

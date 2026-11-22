@@ -4,6 +4,14 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.4.00 (2026-11-21): Fishing
+- New Fishing mode (now the main page): casts towards the sea, waits for a bite, reels the fish in and casts again
+- Reads the fishing panel 30 times a second: holds reel while the tension is safe, lets go before the red line, eases off when the fish is about to run and lets go completely while it runs
+- Fish caught pop-up in the app plus a phone alert with the fish's name and weight
+- Counts catches, escapes and fish per hour; reels more carefully after an escape
+- Fishing settings: reel button (left mouse, Space or E), cast hold time, pause after a catch, recast if no bite
+- F10 starts/stops fishing (or trucking - choose on the Fishing page), F12 stops everything
+
 ### vA1.3.05 (2026-11-21): Updates that always install
 - Fixed: pressing Update could restart into the same old version when the app was opened from Downloads. Updates now install into Applications in that case
 - If the app's folder needs permission, macOS asks for your password instead of silently failing

@@ -62,6 +62,9 @@ jobs:
       - name: Driving simulation (no game needed)
         run: python tests/drive_sim.py
 
+      - name: Fishing check (no game needed)
+        run: python tests/fishing_test.py
+
       - name: Open the app and take screenshots
         env:
           CH_SMOKE: "1"

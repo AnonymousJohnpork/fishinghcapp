@@ -65,7 +65,7 @@ def load_modules():
     import route_memory as _route_memory
     learn, route_memory = _learn, _route_memory
 
-APP_VERSION = "vA1.3.05"
+APP_VERSION = "vA1.4.00"
 RELEASE_STAGE = "Alpha"          # shown next to the version; APP_VERSION itself stays plain for update checks
 APP_LABEL = f"{APP_VERSION} {RELEASE_STAGE}"
 UPDATE_EVERY_S = 180             # check the website for a new version every 3 minutes (downloads.json is ~300 bytes)
@@ -119,6 +119,11 @@ DEFAULT_CONFIG = {
     "avoid_trees": True,              # nudge away from trees next to the path
     "prefer_roads": True,
     "watch_road": True,
+    "mode": "Fishing",                # Fishing or Trucking
+    "reel_with": "Left mouse",        # Left mouse / Space / E - held to reel in
+    "cast_hold": 0.6,                 # seconds to hold when casting
+    "fish_pause": 2.0,                # seconds after a catch before casting again
+    "fish_recast_s": 45,              # no bite after this many seconds: cast again
     "over_fullscreen": True,          # show the window on top of fullscreen Roblox (all Spaces)
     "limit_mode": "Read signs",       # Read signs (remembered until the next sign) / Manual / Off (top speed)
     "manual_limit": 35,
@@ -240,6 +245,89 @@ def float_over_fullscreen(win_id, on=True):
         return True
     except Exception:
         return False
+
+
+def mouse_button(down, x=None, y=None):
+    """Left mouse button down/up (at x, y screen points, or where the cursor is)."""
+    if x is None:
+        x, y = mouse_pos()
+    t = Quartz.kCGEventLeftMouseDown if down else Quartz.kCGEventLeftMouseUp
+    ev = Quartz.CGEventCreateMouseEvent(None, t, (x, y), Quartz.kCGMouseButtonLeft)
+    Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+
+
+def mouse_move(x, y):
+    ev = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventMouseMoved, (x, y), Quartz.kCGMouseButtonLeft)
+    Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+
+
+class FishIO:
+    """Screen reading + inputs for the fishing loop (fishing.Fisher)."""
+    KEYS = {"Space": 49, "E": 14}
+
+    def __init__(self, app):
+        self.app = app
+        self.keys = Keys()
+        self.sct = None
+        self.held = False
+
+    def _sct(self):
+        if self.sct is None:
+            self.sct = mss.mss()
+        return self.sct
+
+    def grab_panel(self):
+        import fishing
+        if not hud.roblox_found():
+            return None
+        win = hud.window_bounds()
+        return hud.grab_pts(self._sct(), hud.frame_region(win, fishing.PANEL_FRAME), 1.0)
+
+    def _aim(self):
+        """Screen point over open water (or the upper middle of the game)."""
+        import fishing
+        win = hud.window_bounds()
+        img = hud.grab_pts(self._sct(), list(win), 0.25)
+        pt = fishing.water_point(img) or (0.5, 0.35)
+        return win[0] + win[2] * pt[0], win[1] + win[3] * pt[1]
+
+    def reel(self, hold):
+        if hold == self.held:
+            return
+        self.held = hold
+        how = self.app.cfg.get("reel_with", "Left mouse")
+        if how in self.KEYS:
+            self.keys.set(self.KEYS[how], hold)
+        else:
+            mouse_button(hold)
+
+    def cast(self):
+        """Point at the sea and cast (hold the button for cast_hold seconds)."""
+        self.reel(False)
+        x, y = self._aim()
+        mouse_move(x, y)
+        time.sleep(0.15)
+        mouse_button(True, x, y)
+        time.sleep(float(self.app.cfg.get("cast_hold", 0.6)))
+        mouse_button(False, x, y)
+
+    def read_catch(self):
+        """Fish name from the 'Caught Fish - You landed a ...' notification (left side), if text reading works."""
+        if not hud.HAVE_OCR:
+            return None
+        win = hud.window_bounds()
+        img = hud.grab_pts(self._sct(), hud.frame_region(win, (0.0, 0.55, 0.22, 0.95)), 2.0)
+        import re
+        text = " ".join(t for t, _ in hud.ocr_lines(img, upscale=1, fast=False))
+        m = re.search(r"landed an? (.+?\(\s*[\d.]+\s*lb\))", text, re.I)
+        return m.group(1).strip() if m else None
+
+    def catch_popup(self, name):
+        self.app.fish_popup = (time.time(), name)        # shown by the window
+        beep("Glass")
+
+    def event(self, title, msg, quiet=False):
+        self.app.session.event(title, msg, tags=["fish"], priority=2 if quiet else 3)
 
 
 def notify(title, text):
@@ -745,10 +833,18 @@ class Driver(threading.Thread):
         x, y = mouse_pos()
         if self.running and x <= 2 and y <= 2:
             self.stop("Fail-safe: mouse in corner")
+        fisher = getattr(self.app, "fisher", None)
+        if fisher and fisher.running and x <= 2 and y <= 2:
+            fisher.stop_fishing("Fail-safe: mouse in corner")
         if self.pressed("F12"):
             self.stop("Emergency stop (F12)")
+            if getattr(self.app, "fisher", None):
+                self.app.fisher.stop_fishing("Emergency stop (F12)")
         if self.pressed("F10"):
-            if self.running:
+            fisher = getattr(self.app, "fisher", None)
+            if cfg.get("mode") == "Fishing" and fisher:
+                fisher.toggle()
+            elif self.running:
                 self.stop("Paused")
             else:
                 self.start_driving()
@@ -805,6 +901,9 @@ class Driver(threading.Thread):
                 t0 = time.time()
                 try:
                     self.handle_hotkeys(sct)
+                    if self.app.cfg.get("mode") == "Fishing" and not self.running:
+                        time.sleep(0.08)               # fishing mode: only hotkeys here (fishing has its own loop)
+                        continue
                     self.tick(sct)
                 except Exception as e:  # keep the thread alive, never leave keys held
                     self.stop(f"Error: {e}")
@@ -1563,7 +1662,14 @@ FEATURE_TIPS = {
 }
 
 GUIDE = [
-    ("h", "Getting started"),
+    ("h", "Fishing"),
+    ("i", ("Start", "Stand on your boat or the shore with the fishing rod out, facing the sea. Press Start (or F10 in the game). F12 stops.")),
+    ("i", ("Casting", "It aims the mouse at open water and casts. No bite after a while (Fishing settings): it casts again.")),
+    ("i", ("Reeling", "When the fishing panel shows it holds the reel button while the tension is comfortable and lets go before the red line. 'About to run': it eases off early. 'It's running': it lets go completely.")),
+    ("i", ("Caught", "Progress bar full = fish caught: a pop-up shows in the app, your phone gets an alert with the fish's name, then it casts a new line towards the sea.")),
+    ("i", ("Escapes", "If a fish gets away it reels more carefully; clean catches speed it back up.")),
+    ("i", ("Reel button", "Fishing settings: Left mouse (default), Space or E, whichever the game uses to reel.")),
+    ("h", "Getting started (trucking)"),
     ("i", ("1. Open Roblox", "Join Harrison County and get in your truck. Keep the minimap showing.")),
     ("i", ("2. Pick a route", "Set the GPS in game (purple waypoints work too). The pink line in the preview is the route it follows.")),
     ("i", ("3. Drive", "Press F10 (or Start) to drive, F10 again to pause. F12 is the emergency stop.")),
