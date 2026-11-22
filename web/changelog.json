@@ -1,6 +1,19 @@
 {
   "app": [
     {
+      "version": "vA1.5.00",
+      "date": "2026-11-21",
+      "title": "CH Fishing",
+      "changes": [
+        "Renamed to CH Fishing with a new icon; the app is fishing-only now (trucking removed)",
+        "All-time stats: total fish, every species with its biggest catch, time spent fishing and your sessions - saved to your website for your session code, encrypted so only someone with the code can read them",
+        "Your session code stays the same until you press New code; making a new code moves your all-time stats to it",
+        "Tracks your rod's uses left (e.g. 80/100) from the hotbar for each type of rod, learns how many uses a catch costs, alerts your phone when it's low and stops when it's worn out",
+        "Your phone dashboard shows fishing: catches this session, got away, dropped, progress and tension, inventory, and a list of this session's catches",
+        "Installed copies rename themselves to CH Fishing.app automatically; your settings and memory carry over"
+      ]
+    },
+    {
       "version": "vA1.4.09",
       "date": "2026-11-21",
       "title": "Faster sorting + memory database",
@@ -309,6 +322,17 @@
     }
   ],
   "web": [
+    {
+      "version": "Web.1.2.00",
+      "date": "2026-11-21",
+      "title": "CH Fishing website",
+      "changes": [
+        "The website is now CH Fishing: new name, icon and favicon; trucking removed",
+        "Dashboard for fishing: this session's catches and per hour, got away, dropped, live progress and tension, inventory, catch list",
+        "All time: total fish, time fishing, sessions and every species with its biggest catch - stored encrypted for your session code (the server can't read it)",
+        "Downloads are now CH_Fishing.dmg / CH_Fishing_mac.zip (old links still work)"
+      ]
+    },
     {
       "version": "Web.1.1.06",
       "date": "2026-11-21",

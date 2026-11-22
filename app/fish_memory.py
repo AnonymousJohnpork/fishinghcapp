@@ -163,9 +163,9 @@ class FishMemory:
     def caught(self, name):
         if not name:
             return
-        m = re.match(r"(.*?)\s*\(\s*([\d.]+)\s*lb\)", name)
-        species, lb = (m.group(1).strip(), float(m.group(2))) if m else (name.strip(), None)
-        species = re.sub(r"^(Tiny|Small|Medium|Large|Huge|Giant)\s+", "", species, flags=re.I)[:60]
+        m = re.search(r"\(\s*([\d.]+)\s*lb", name)
+        lb = float(m.group(1)) if m else None
+        species = self.species_of(name) or name.strip()[:60]
         with self.lock:
             f = self.data["fish"].setdefault(species, {"n": 0, "best": None})
             f["n"] += 1
@@ -191,7 +191,7 @@ class FishMemory:
         close = difflib.get_close_matches(sp, known, n=1, cutoff=0.82)
         return close[0] if close else sp[:60]
 
-    def keep(self, name, keywords):
+    def keep(self, name, keywords, record=True):
         """True = keep, False = drop, None = can't tell (unreadable: keep it to be safe)."""
         sp = self.species_of(name)
         if not sp or len(self._norm(sp)) < 3:
@@ -208,6 +208,8 @@ class FishMemory:
             if kn in n or any(difflib.SequenceMatcher(None, kn, w).ratio() >= 0.78 for w in words):
                 verdict = True
                 break
+        if not record:
+            return verdict
         with self.lock:
             seen = self.data.setdefault("seen", {})
             e = seen.setdefault(sp, {"n": 0, "kept": 0, "dropped": 0})
@@ -265,6 +267,56 @@ class FishMemory:
                 t[key] = round(max(0.08, min(old, seconds) * 0.7 + old * 0.3 - 0.01), 3)
             else:
                 t[key] = round(min(1.5, old + 0.15), 3)
+
+    # ---------------------------------------------------------------- lifetime stats (synced to the website)
+    def life(self):
+        with self.lock:
+            return self.data.setdefault("life", {"seconds": 0.0, "caught": 0, "escaped": 0, "sessions": []})
+
+    def add_time(self, seconds):
+        L = self.life()
+        with self.lock:
+            L["seconds"] = round(L["seconds"] + max(0.0, seconds), 1)
+
+    def add_result(self, landed):
+        L = self.life()
+        with self.lock:
+            L["caught" if landed else "escaped"] += 1
+
+    def end_session(self, start, end, caught, escaped):
+        if caught == 0 and escaped == 0:
+            return
+        L = self.life()
+        with self.lock:
+            L["sessions"] = (L["sessions"] + [{"start": round(start), "end": round(end), "caught": caught,
+                                              "escaped": escaped}])[-60:]
+        self.save()
+
+    def export(self):
+        """What the website keeps for your code (encrypted with the code before it leaves this Mac)."""
+        with self.lock:
+            return {"v": 1, "updated": round(time.time()), "life": dict(self.data.get("life", {})),
+                    "species": dict(self.data["fish"]),
+                    "rods": {k: {x: v.get(x) for x in ("catches", "escapes", "uses", "max")}
+                             for k, v in self.data["rods"].items()}}
+
+    # ---------------------------------------------------------------- rod durability
+    def rod_uses(self, rod, cur, mx):
+        """Record a reading of the rod's uses left (e.g. 80/100). Returns (cur, max, uses per catch, catches left)."""
+        r = self.rod(rod)
+        with self.lock:
+            prev = r.get("uses")
+            if prev is not None and cur < prev and r.get("_c_at") is not None:
+                catches = max(1, r["catches"] - r["_c_at"])
+                per = (prev - cur) / catches
+                r["per_catch"] = round(per if r.get("per_catch") is None else r["per_catch"] * 0.7 + per * 0.3, 3)
+            if prev is None or cur != prev:
+                r["_c_at"] = r["catches"]
+            r["uses"], r["max"] = cur, mx
+            per = r.get("per_catch") or 1.0
+            left = int(cur / per) if per > 0 else None
+        self.save()
+        return cur, mx, r.get("per_catch"), left
 
     def counts(self):
         rods = self.data["rods"]

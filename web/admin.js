@@ -1,4 +1,4 @@
-// CH Trucking admin page. Talks only to this server's /api/admin/* (same origin, cookie session).
+// CH Fishing admin page. Talks only to this server's /api/admin/* (same origin, cookie session).
 (() => {
 "use strict";
 const $ = id => document.getElementById(id);

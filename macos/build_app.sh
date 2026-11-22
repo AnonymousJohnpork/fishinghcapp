@@ -1,8 +1,8 @@
 #!/bin/bash
-# Builds CH Trucking for distribution.
-#   dist/CH Trucking.app        the app
-#   dist/CH_Trucking_mac.zip    update package (used by the in-app updater)
-#   dist/CH_Trucking.dmg        installer disk image, no unzipping needed (built on macOS only)
+# Builds CH Fishing for distribution.
+#   dist/CH Fishing.app         the app
+#   dist/CH_Fishing_mac.zip    update package (used by the in-app updater)
+#   dist/CH_Fishing.dmg        installer disk image, no unzipping needed (built on macOS only)
 #   web/downloads/ + web/downloads.json   published for the website's Download page and the updater
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -14,10 +14,10 @@ v = re.search(r'APP_VERSION = "([^"]+)"', open("app/hc_driver.py").read()).group
 latest = json.load(open("web/changelog.json"))["app"][0]["version"]
 if v != latest:
     sys.exit(f"Version mismatch: APP_VERSION={v} but changelog latest={latest}. Add a changelog entry first.")
-print("Building CH Trucking", v)
+print("Building CH Fishing", v)
 PY
 
-APP="dist/CH Trucking.app/Contents"
+APP="dist/CH Fishing.app/Contents"
 rm -rf dist && mkdir -p "$APP/MacOS" "$APP/Resources/web"
 cp app/*.py app/requirements.txt app/requirements-ui.txt "$APP/Resources/"
 if [ -f app/update_key.pub ]; then cp app/update_key.pub "$APP/Resources/"; fi
@@ -46,34 +46,37 @@ PY
 cp macos/launcher.sh "$APP/MacOS/CHTrucking"
 chmod +x "$APP/MacOS/CHTrucking"
 # ad-hoc signature (free, no Apple account): macOS remembers permissions for the app more reliably
-if command -v codesign >/dev/null; then codesign --force --deep -s - "dist/CH Trucking.app" && echo "Signed (ad-hoc)"; fi
-(cd dist && zip -qry CH_Trucking_mac.zip "CH Trucking.app")
+if command -v codesign >/dev/null; then codesign --force --deep -s - "dist/CH Fishing.app" && echo "Signed (ad-hoc)"; fi
+# The update zip keeps the app's old folder name inside ("CH Trucking.app") so apps installed before the
+# rename can still update; the app renames itself to CH Fishing.app the first time it starts.
+mkdir -p dist/zipstage && cp -R "dist/CH Fishing.app" "dist/zipstage/CH Trucking.app"
+(cd dist/zipstage && zip -qry ../CH_Fishing_mac.zip "CH Trucking.app") && rm -rf dist/zipstage
 
-# Installer disk image: open it, drag CH Trucking to Applications. Needs macOS (hdiutil).
+# Installer disk image: open it, drag CH Fishing to Applications. Needs macOS (hdiutil).
 if command -v hdiutil >/dev/null; then
-  mkdir -p dist/dmg && cp -R "dist/CH Trucking.app" dist/dmg/ && ln -s /Applications dist/dmg/Applications
-  hdiutil create -quiet -volname "CH Trucking" -srcfolder dist/dmg -ov -format UDZO dist/CH_Trucking.dmg
+  mkdir -p dist/dmg && cp -R "dist/CH Fishing.app" dist/dmg/ && ln -s /Applications dist/dmg/Applications
+  hdiutil create -quiet -volname "CH Fishing" -srcfolder dist/dmg -ov -format UDZO dist/CH_Fishing.dmg
   rm -rf dist/dmg
 else
   echo "(hdiutil not found: skipping the .dmg. Build on a Mac to make it.)"
 fi
-# Installer package: double-click, Continue, Install -> /Applications/CH Trucking.app. Needs macOS (pkgbuild).
+# Installer package: double-click, Continue, Install -> /Applications/CH Fishing.app. Needs macOS (pkgbuild).
 if command -v pkgbuild >/dev/null; then
   V="$(python3 -c 'import re;print(re.search(r"APP_VERSION = \"vA([^\"]+)", open("app/hc_driver.py").read()).group(1))')"
-  pkgbuild --quiet --component "dist/CH Trucking.app" --install-location /Applications \
-           --identifier local.chtrucking --version "$V" dist/CH_Trucking_Installer.pkg
+  pkgbuild --quiet --component "dist/CH Fishing.app" --install-location /Applications \
+           --identifier local.chtrucking --version "$V" dist/CH_Fishing_Installer.pkg
 fi
 
 # Publish to the website: web/downloads/ + web/downloads.json (+ signature if a signing key exists)
 mkdir -p web/downloads
 rm -f web/downloads/*
-cp dist/CH_Trucking_mac.zip web/downloads/
-if [ -f dist/CH_Trucking.dmg ]; then cp dist/CH_Trucking.dmg web/downloads/; fi
-if [ -f dist/CH_Trucking_Installer.pkg ]; then cp dist/CH_Trucking_Installer.pkg web/downloads/; fi
+cp dist/CH_Fishing_mac.zip web/downloads/
+if [ -f dist/CH_Fishing.dmg ]; then cp dist/CH_Fishing.dmg web/downloads/; fi
+if [ -f dist/CH_Fishing_Installer.pkg ]; then cp dist/CH_Fishing_Installer.pkg web/downloads/; fi
 python3 - <<'PY'
 import base64, datetime, hashlib, json, os, re
 v = re.search(r'APP_VERSION = "([^"]+)"', open("app/hc_driver.py").read()).group(1)
-z, d = "web/downloads/CH_Trucking_mac.zip", "web/downloads/CH_Trucking.dmg"
+z, d = "web/downloads/CH_Fishing_mac.zip", "web/downloads/CH_Fishing.dmg"
 sha = lambda p: hashlib.sha256(open(p, "rb").read()).hexdigest()
 page = d if os.path.exists(d) else z
 info = {"version": v, "date": datetime.date.today().isoformat(),
@@ -91,8 +94,8 @@ python3 - <<'PY'
 import json
 r = json.load(open("web/changelog.json"))["app"][0]
 notes = f"## {r['version']} - {r['title']}\n\n" + "\n".join("- " + c for c in r.get("changes", []))
-notes += ("\n\n**Install:** open `CH_Trucking.dmg` and drag CH Trucking to Applications, or run "
-          "`CH_Trucking_Installer.pkg`. To publish to your website, upload `CH_Trucking_mac.zip` in Admin -> Publish a release.")
+notes += ("\n\n**Install:** open `CH_Fishing.dmg` and drag CH Fishing to Applications, or run "
+          "`CH_Fishing_Installer.pkg`. To publish to your website, upload `CH_Fishing_mac.zip` in Admin -> Publish a release.")
 open("dist/RELEASE_NOTES.md", "w").write(notes)
 PY
-echo "Done. Publish it: admin page -> Publish a release -> upload dist/CH_Trucking_mac.zip (and dist/CH_Trucking.dmg)."
+echo "Done. Publish it: admin page -> Publish a release -> upload dist/CH_Fishing_mac.zip (and dist/CH_Fishing.dmg)."

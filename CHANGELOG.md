@@ -4,6 +4,14 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.5.00 (2026-11-21): CH Fishing
+- Renamed to CH Fishing with a new icon; the app is fishing-only now (trucking removed)
+- All-time stats: total fish, every species with its biggest catch, time spent fishing and your sessions - saved to your website for your session code, encrypted so only someone with the code can read them
+- Your session code stays the same until you press New code; making a new code moves your all-time stats to it
+- Tracks your rod's uses left (e.g. 80/100) from the hotbar for each type of rod, learns how many uses a catch costs, alerts your phone when it's low and stops when it's worn out
+- Your phone dashboard shows fishing: catches this session, got away, dropped, progress and tension, inventory, and a list of this session's catches
+- Installed copies rename themselves to CH Fishing.app automatically; your settings and memory carry over
+
 ### vA1.4.09 (2026-11-21): Faster sorting + memory database
 - After a catch, the inventory is opened, read and closed much faster: quick text reading for the grid, careful reading only for the fish's name, and it only checks the fish just caught (matched by its weight) - a full check every 10th catch
 - Learns how long the inventory takes to open and the name pop-up takes to appear, and waits only as long as needed
@@ -182,6 +190,12 @@ The website shows this from `changelog.json`, which is the source of truth.
 - Finds the HUD in fullscreen or windowed mode; route profiles with per-route tuning
 
 ## Website
+
+### Web.1.2.00 (2026-11-21): CH Fishing website
+- The website is now CH Fishing: new name, icon and favicon; trucking removed
+- Dashboard for fishing: this session's catches and per hour, got away, dropped, live progress and tension, inventory, catch list
+- All time: total fish, time fishing, sessions and every species with its biggest catch - stored encrypted for your session code (the server can't read it)
+- Downloads are now CH_Fishing.dmg / CH_Fishing_mac.zip (old links still work)
 
 ### Web.1.1.06 (2026-11-21): Session code registry
 - Session codes are registered (as fingerprints only - the code itself never reaches the server), so two people can never get the same code; a code in use can't be given out again until it's released or unused for 30 days

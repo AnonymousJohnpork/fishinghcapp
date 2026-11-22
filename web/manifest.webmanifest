@@ -1,7 +1,7 @@
 {
-  "name": "CH Trucking",
-  "short_name": "CH Trucking",
-  "description": "Live earnings and alerts for your Harrison County trucking session.",
+  "name": "CH Fishing",
+  "short_name": "CH Fishing",
+  "description": "Live fishing stats and alerts for your Harrison County fishing session.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

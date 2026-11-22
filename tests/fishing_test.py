@@ -40,6 +40,9 @@ class IO:
     def catch_popup(self, n):
         self.popups += 1
 
+    def add_catch(self, n, kept=None):
+        pass
+
     def event(self, *a, **k):
         pass
 

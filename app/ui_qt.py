@@ -1,5 +1,5 @@
 """
-CH Trucking: the Qt (PySide6) interface. The driving core (Driver, Sensors, Session, updater) lives in
+CH Fishing: the Qt (PySide6) interface. The driving core (Driver, Sensors, Session, updater) lives in
 hc_driver.py and is shared with the classic Tk window; this file is only the window.
 
 Layout: a sidebar (Drive / Session / Tuning / Guide) and one page per section, styled to match the website.
@@ -68,6 +68,17 @@ QToolTip {{ background: {C['panel']}; color: {C['ink']}; border: 1px solid {C['l
 """
 
 
+def GUIDE_FISHING(guide):
+    """The guide without the trucking sections."""
+    out, keep = [], True
+    for kind, body in guide:
+        if kind == "h":
+            keep = body in ("Fishing", "Safety and alerts", "Fixing problems")
+        if keep and not (kind == "i" and body[0] in ("Map not found", "Police check", "Fuel")):
+            out.append((kind, body))
+    return out
+
+
 def card(title=None):
     f = QFrame()
     f.setObjectName("card")
@@ -115,8 +126,9 @@ class Window(QMainWindow):
         self.preview_visible = True
         self._last_prev = None
         self.sliders = {}
+        self.cfg["mode"] = "Fishing"                       # the app is fishing-only now
 
-        self.setWindowTitle(f"CH Trucking {core.APP_LABEL}")
+        self.setWindowTitle(f"CH Fishing {core.APP_LABEL}")
         icon = os.path.join(core.HERE, "AppIcon.png")
         if os.path.isfile(icon):
             self.setWindowIcon(QIcon(icon))
@@ -139,7 +151,7 @@ class Window(QMainWindow):
         import teach
         self.teach_lib = teach.Library(os.path.join(core.DATA_DIR, "references.db"))
         self.teacher = teach.Teacher(core, self)
-        self.setAcceptDrops(True)
+        self.setAcceptDrops(False)
         self._ref_sig = None
 
         self.upd = core.updater.Updater(core.APP_VERSION, self.update_url)
@@ -155,7 +167,7 @@ class Window(QMainWindow):
             QTimer.singleShot(1500, lambda: QMessageBox.warning(
                 self, "Update didn't install",
                 "The last update couldn't replace the app, so you're still on " + core.APP_VERSION + ".\n\n"
-                "Usually this means CH Trucking was opened straight from Downloads. Drag CH Trucking into your "
+                "Usually this means CH Fishing was opened straight from Downloads. Drag CH Fishing into your "
                 "Applications folder, open it from there, and press Update now again.\n\n"
                 "Details: ~/Library/Application Support/CH Trucking/update.log"))
 
@@ -209,11 +221,16 @@ class Window(QMainWindow):
         self.nav.setObjectName("sidebar")
         self.nav.setFixedWidth(170)
         self.nav.setIconSize(QSize(18, 18))
-        for name in ("Fishing", "Drive", "Session & stats", "Learn", "Tuning", "Guide"):
+        for name in ("Fishing", "Session", "Learn", "Guide"):
             QListWidgetItem(name, self.nav)
         self.pages = QStackedWidget()
-        for build in (self.page_fishing, self.page_drive, self.page_session, self.page_learn, self.page_tuning,
-                      self.page_guide):
+        # trucking pages are no longer shown; they're still built (hidden) so shared code keeps working
+        self._hidden = QWidget()
+        hidden_lay = QVBoxLayout(self._hidden)
+        for build in (self.page_drive, self.page_tuning):
+            build(hidden_lay)
+        self._hidden.hide()
+        for build in (self.page_fishing, self.page_session, self.page_learn, self.page_guide):
             sc = QScrollArea()
             sc.setWidgetResizable(True)
             inner = QWidget()
@@ -410,9 +427,6 @@ class Window(QMainWindow):
         s.clicked.connect(lambda: self.fisher.stop_fishing("Stopped"))
         btns.addWidget(s)
         btns.addStretch(1)
-        btns.addWidget(label("F10 controls", "dim"))
-        btns.addWidget(self.combo(["Fishing", "Trucking"], self.cfg.get("mode", "Fishing"),
-                                  lambda v: self.set_cfg("mode", v)))
         tl.addLayout(btns)
         self.fish_seen = label("", "dim")
         self.fish_seen.setToolTip("What the app sees right now. If the panel is on screen but this says "
@@ -581,7 +595,10 @@ class Window(QMainWindow):
                     w = QListWidgetItem(f"{k}  ·  seen {v['n']}, kept {v['kept']}, dropped {v['dropped']}")
                     w.setData(Qt.UserRole, k)
                     self.seen_list.addItem(w)
+        rod = sm.get("rod")
         self.fish_last.setText("   ".join(x for x in (
+            (f"Rod: {rod[0]} {rod[1]}/{rod[2]} uses" + (f" (~{rod[3]} catches left)" if rod[3] is not None else ""))
+            if rod and rod[1] is not None else "",
             f"Last catch: {sm['last']}" if sm["last"] else "",
             f"Inventory: {inv[0]}/{inv[1]} units ({inv[0] / max(1, inv[1]) * 100:.0f}%)" if inv else "") if x))
         self.fish_health.setText("" if core.hud.roblox_found() else
@@ -591,10 +608,22 @@ class Window(QMainWindow):
             t, name = self.fish_popup
             self.fish_popup = None
             self.show_toast("🎣  Fish caught!", name or "Nice catch.")
+        if f.running and now - getattr(self, "_stats_t", 0) > 120:      # all-time stats to the website
+            self._stats_t = now
+            self.sync_stats()
+        if getattr(self, "_was_fishing", False) and not f.running:     # stopped: save the session
+            self.fish_mem.end_session(f.started or now, now, f.caught, f.escaped)
+            self.sync_stats()
+        self._was_fishing = f.running
         if now - getattr(self, "_fish_live_t", 0) > 1 and f.running:
             self._fish_live_t = now
+            inv = sm.get("inventory") or (None, None)
+            pn = f.panel if f.state == "REELING" else {}
             self.session.update_live(state=names.get(f.state, f.state), detail=f.status, load=None, fuel=None,
-                                     speed=None, offer=None, driving=f.running)
+                                     speed=None, offer=None, driving=f.running, mode="fishing",
+                                     caught=sm["caught"], escaped=sm["escaped"], dropped=sm.get("dropped", 0),
+                                     per_hour=sm["per_hour"], last_fish=sm["last"], inv_used=inv[0],
+                                     inv_total=inv[1], tension=pn.get("tension"), progress=pn.get("progress"))
 
     def show_toast(self, title, text):
         """Small pop-up near the top of the window that fades out by itself after a few seconds."""
@@ -780,6 +809,7 @@ class Window(QMainWindow):
         lay.addWidget(c)
 
         s, sl = card("Earnings")
+        s.hide()                                          # trucking earnings: not used by the fishing app
         self.sess_stats = label("", "h2")
         self.today_stats = label("")
         self.last_trip = label("", "dim", wrap=True)
@@ -826,6 +856,9 @@ class Window(QMainWindow):
         lay.addWidget(v)
 
     def page_learn(self, lay):
+        old = QWidget()                                   # trucking-only cards, kept hidden
+        old_lay = QVBoxLayout(old)
+        old.hide()
         r, rl = card("Teach with references")
         rl.addWidget(label("Add gameplay clips, screenshots or links to clips. The app watches them with its own "
                            "screen reading and learns bend speeds, braking, your game's road colours and lane width. "
@@ -853,7 +886,7 @@ class Window(QMainWindow):
         rl.addWidget(label("Works with .mp4 / .mov clips, screenshots and photos, and links to pages with a video "
                            "(like ClipMac). YouTube and TikTok don't allow direct downloads: save the clip first.",
                            "dim", wrap=True))
-        lay.addWidget(r)
+        old_lay.addWidget(r)
 
         fm, fl = card("Fishing memory")
         fl.addWidget(label("Learns from every cast and fight (and from you when you reel by hand with the app open): "
@@ -885,7 +918,8 @@ class Window(QMainWindow):
         self.mem_size = label("", "dim")
         mb.addWidget(self.mem_size)
         ml.addLayout(mb)
-        lay.addWidget(m)
+        old_lay.addWidget(m)
+        lay.addWidget(old)
 
     def slider(self, grid, row, text, lo, hi, step, get, put):
         grid.addWidget(label(text), row, 0)
@@ -954,7 +988,7 @@ class Window(QMainWindow):
         tb.setOpenExternalLinks(False)
         html = [f"<style>h3{{color:{C['gps']};margin:14px 0 4px}} p{{margin:3px 0}} b{{color:{C['ink']}}}"
                 f" span{{color:{C['dim']}}}</style>"]
-        for kind, body in core.GUIDE:
+        for kind, body in GUIDE_FISHING(core.GUIDE):
             if kind == "h":
                 html.append(f"<h3>{body}</h3>")
             else:
@@ -971,7 +1005,7 @@ class Window(QMainWindow):
         if added:
             self.teach_lib.process_waiting(self.teacher)
         elif sources:
-            QMessageBox.information(self, "CH Trucking", "Those files aren't videos or pictures the app can read.")
+            QMessageBox.information(self, "CH Fishing", "Those files aren't videos or pictures the app can read.")
         self._ref_sig = None
 
     def add_ref_files(self):
@@ -984,7 +1018,7 @@ class Window(QMainWindow):
         url, ok = QInputDialog.getText(self, "Add link", "Link to a clip, video or picture:")
         if ok and url.strip():
             if not url.strip().lower().startswith(("http://", "https://")):
-                QMessageBox.information(self, "CH Trucking", "That doesn't look like a link (it should start with https://).")
+                QMessageBox.information(self, "CH Fishing", "That doesn't look like a link (it should start with https://).")
                 return
             self.add_refs([url.strip()])
 
@@ -1007,7 +1041,7 @@ class Window(QMainWindow):
     def dropEvent(self, e):
         srcs = [u.toLocalFile() if u.isLocalFile() else u.toString() for u in e.mimeData().urls()]
         self.add_refs(srcs)
-        self.nav.setCurrentRow(3)
+        self.nav.setCurrentRow(2)
 
     def refresh_learn(self, now):
         if now - getattr(self, "_fm_t", 0) > 2:
@@ -1093,7 +1127,7 @@ class Window(QMainWindow):
     def announce_update(self, info):
         """A new version was found: notification + a 'what's new' announcement (not while driving)."""
         ver = info["version"]
-        core.notify("CH Trucking update", f"{ver} is available. Open CH Trucking to install it.")
+        core.notify("CH Fishing update", f"{ver} is available. Open CH Fishing to install it.")
 
         def work():
             notes = []
@@ -1117,7 +1151,7 @@ class Window(QMainWindow):
         box.setWindowTitle("Update available")
         box.setIconPixmap(QPixmap(os.path.join(core.HERE, "AppIcon.png")).scaled(64, 64, Qt.KeepAspectRatio,
                                                                                   Qt.SmoothTransformation))
-        box.setText(f"<b>CH Trucking {ver} is available</b><br>You have {core.APP_VERSION}.")
+        box.setText(f"<b>CH Fishing {ver} is available</b><br>You have {core.APP_VERSION}.")
         if notes:
             title, changes = notes[0], notes[1:]
             box.setInformativeText(f"<b>{title}</b><ul>" + "".join(f"<li>{c}</li>" for c in changes) + "</ul>")
@@ -1228,13 +1262,33 @@ class Window(QMainWindow):
 
     def refresh_code(self):
         if not self.ask("New session code", "Make a new session code? The old one stops working and anyone "
-                        "using it on the website will need the new one."):
+                        "using it on the website will need the new one. Your all-time stats move to the new code."):
             return
 
         def work():
             self.session.stop()
             self.session.start(refresh=True)
+            old = getattr(self.session, "previous_code", None)
+            self.sync_stats(now=True)                 # all-time stats under the new code...
+            if old:                                   # ...and gone from the old one
+                self.site.stats("delete", self.session.fingerprint(old), self.session.owner_hash())
         threading.Thread(target=work, daemon=True).start()
+
+    def sync_stats(self, now=False):
+        """Upload your all-time fishing stats to the website, encrypted with your session code (only someone
+        with the code can read them; the website itself can't)."""
+        if not self.session.code or not getattr(self.site, "base", None):
+            return
+
+        def work():
+            blob = self.session.encrypt_for(self.session.code, self.fish_mem.export())
+            if blob:
+                self._stats_ok = self.site.stats("put", self.session.fingerprint(self.session.code),
+                                                 self.session.owner_hash(), blob)
+        if now:
+            work()
+        else:
+            threading.Thread(target=work, daemon=True).start()
 
     def copy_code(self):
         if self.session.code:
@@ -1287,7 +1341,7 @@ class Window(QMainWindow):
         info = self.upd_info
         if not info or self.upd_busy:
             return
-        if confirm and not self.ask("Install update", f"Install CH Trucking {info['version']}?\n\nDriving stops, the update is "
+        if confirm and not self.ask("Install update", f"Install CH Fishing {info['version']}?\n\nDriving stops, the update is "
                         "downloaded and checked, then the app restarts by itself."):
             return
         self.driver.stop("Updating", sound=None)
@@ -1379,7 +1433,7 @@ class Window(QMainWindow):
         mem = d.memory
         self.mem_lbl.setText(f"Route memory: {mem.key} - {mem.summary()}" if mem.run is not None else "")
         prob = getattr(d, "map_problem", None)
-        msgs = {"no-permission": "Can't see the screen: allow Screen Recording for CH Trucking in System Settings → "
+        msgs = {"no-permission": "Can't see the screen: allow Screen Recording for CH Fishing in System Settings → "
                                  "Privacy & Security, then quit and reopen the app.",
                 "no-roblox": "Roblox isn't visible on this screen. Bring Roblox to the front.",
                 "roblox-elsewhere": "Roblox is fullscreen in another Space. Switch to Roblox: this window floats "
@@ -1403,16 +1457,16 @@ class Window(QMainWindow):
             self.banner_lbl.setText("⚠️ Moderation message on screen - automation paused. Answer it in Roblox.")
             self.upd_btn.hide()
             self.banner.show()
-        self.preview_visible = page == 1 and not self.isMinimized()
+        self.preview_visible = False                      # no driving preview in the fishing app
         with d.lock:
             im = d.preview
         if im is not None and im is not self._last_prev and self.preview_visible:
             self._last_prev = im
             pm = pil_to_pixmap(im).scaled(300, 300, Qt.KeepAspectRatio, Qt.FastTransformation)
             self.preview.setPixmap(pm)
-        if page == 3:
+        if page == 2:
             self.refresh_learn(now)
-        if page == 4 and now - getattr(self, "_learn_t", 0) > 2:
+        if False and now - getattr(self, "_learn_t", 0) > 2:
             self._learn_t = now
             self.learn_lbl.setText("Learned: " + d.learner.summary(self.cfg["last_profile"]))
 
@@ -1483,7 +1537,7 @@ def main(core_module):
     global core
     core = core_module
     app = QApplication.instance() or QApplication(sys.argv)
-    app.setApplicationName("CH Trucking")
+    app.setApplicationName("CH Fishing")
     splash = None
     icon = os.path.join(core.HERE, "AppIcon.png")
     if os.path.isfile(icon) and os.environ.get("CH_SMOKE") != "1":
@@ -1495,7 +1549,7 @@ def main(core_module):
     try:
         core.load_modules()
     except ImportError as e:
-        QMessageBox.critical(None, "CH Trucking", f"Missing package: {e.name}.\nDelete ~/Library/Application Support/"
+        QMessageBox.critical(None, "CH Fishing", f"Missing package: {e.name}.\nDelete ~/Library/Application Support/"
                              "CH Trucking/venv and open the app again to reinstall.")
         return 1
     if splash:

@@ -266,10 +266,17 @@ class Session:
             code = new_code()                     # someone else has this one: try another
         return code
 
+    def owner_hash(self):
+        return hashlib.sha256(self._saved_code()[1].encode()).hexdigest()
+
+    def encrypt_for(self, code, obj):
+        return encrypt(derive_key(code), obj) if AESGCM else None
+
     def start(self, refresh=False):
         code, owner = self._saved_code()
         if refresh and code and self.claim:
             self.claim(self.fingerprint(code), hashlib.sha256(owner.encode()).hexdigest(), True)   # release old
+        self.previous_code = code if refresh else None
         if refresh or not code:
             code = new_code()
         code = self._claimed(code, owner)
@@ -277,7 +284,7 @@ class Session:
         self.code = code
         self.key = derive_key(self.code) if AESGCM else None
         self.started = time.time()
-        self.trips, self.events = [], []
+        self.trips, self.events, self.catches = [], [], []
         self.event("Session started", "Your session is live.", tags=["green_circle"])
         return self.code
 
@@ -297,6 +304,14 @@ class Session:
                 "per_hour": earned / (mins / 60) if mins > 1 else 0,
                 "distance": sum(t.get("distance") or 0 for t in self.trips)}
 
+    def add_catch(self, name, kept=None):
+        """A fish was caught (shown in the phone dashboard's catch list)."""
+        c = {"t": round(time.time()), "name": _txt(name or "a fish", 60),
+             "kept": None if kept is None else bool(kept)}
+        with self.lock:
+            self.catches = (getattr(self, "catches", []) + [c])[-50:]
+        self.snapshot()
+
     def add_trip(self, trip):
         with self.lock:
             self.trips.append(trip)
@@ -314,6 +329,13 @@ class Session:
             "load": _num(kw.get("load"), 2, 0, 1), "fuel": _num(kw.get("fuel"), 2, 0, 1),
             "speed": _num(kw.get("speed"), 0, 0, 300), "offer": clean_offer(kw.get("offer")),
             "driving": bool(kw.get("driving")),
+            # fishing
+            "mode": "fishing" if kw.get("mode") == "fishing" else "trucking",
+            "caught": _num(kw.get("caught"), 0, 0, 1e6), "escaped": _num(kw.get("escaped"), 0, 0, 1e6),
+            "dropped": _num(kw.get("dropped"), 0, 0, 1e6), "per_hour": _num(kw.get("per_hour"), 0, 0, 1e5),
+            "last_fish": _txt(kw.get("last_fish"), 60), "inv_used": _num(kw.get("inv_used"), 0, 0, 1e6),
+            "inv_total": _num(kw.get("inv_total"), 0, 0, 1e6), "tension": _num(kw.get("tension"), 2, 0, 2),
+            "progress": _num(kw.get("progress"), 2, 0, 2),
         }
         with self.lock:
             self.live = allowed
@@ -326,7 +348,7 @@ class Session:
             self.events = (self.events + [e])[-50:]
         if self.code and self.push_enabled:
             self.pub.send(push_topic(self.code), e["message"],
-                          {"Title": f"CH Trucking: {e['title']}", "Tags": ",".join(tags or []),
+                          {"Title": f"CH Fishing: {e['title']}", "Tags": ",".join(tags or []),
                            "Priority": str(priority)})
         if self.code:
             self.snapshot(ended=ended)
@@ -336,13 +358,14 @@ class Session:
             return {"v": 1, "app": self.app_version, "started": _num(self.started, 0, 0, 1e11), "now": round(time.time()),
                     "ended": ended or not self.active, "summary": {k: _num(v, 1) for k, v in self.summary().items()},
                     "live": dict(self.live), "trips": [clean_trip(t) for t in self.trips[-30:]],
-                    "events": list(self.events[-20:])}
+                    "events": list(self.events[-20:]), "catches": list(getattr(self, "catches", [])[-30:])}
 
     def snapshot(self, ended=False):
         self._last_snapshot = time.time()
         if self.code and self.key:
             st = self.state(ended)
             st["trips"], st["events"] = st["trips"][-10:], st["events"][-8:]
+            st["catches"] = st.get("catches", [])[-8:]
             self.pub.send(data_topic(self.code), encrypt(self.key, st))
 
     # ---------------------------------------------------------- local Wi-Fi server

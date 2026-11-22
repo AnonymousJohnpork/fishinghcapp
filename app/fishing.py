@@ -302,14 +302,25 @@ class Fisher(threading.Thread):
     # ---------------------------------------------------------------- control
     def start_fishing(self):
         self.running, self.state, self.started = True, "CASTING", self.started or time.time()
+        self._run_t = time.time()
         self.status = "Fishing"
         self.io.ensure_session()                    # phone alerts need a session: start one if needed
         try:
-            self.rod = self.io.read_rod() or self.rod
+            st = self.io.read_rod_state() if hasattr(self.io, "read_rod_state") else None
+            if st:
+                self.rod = st[0] or self.rod
+                if self.memory and st[1] is not None:
+                    c, m, per, left = self.memory.rod_uses(self.rod, st[1], st[2])
+                    self.rod_state = (self.rod, c, m, left)
+            else:
+                self.rod = self.io.read_rod() or self.rod
         except Exception:
             pass
 
     def stop_fishing(self, why="Stopped"):
+        if self.running and self.memory and getattr(self, "_run_t", None):
+            self.memory.add_time(time.time() - self._run_t)
+            self.memory.save()
         self.running = False
         self.io.reel(False)
         self.state, self.status = "IDLE", why
@@ -414,6 +425,10 @@ class Fisher(threading.Thread):
                 name = self.io.read_catch()
             landed = self.max_progress >= 0.9 or name is not None
             if self.memory:
+                self.memory.add_result(landed)
+                if getattr(self, "_run_t", None):          # time spent fishing (lifetime)
+                    self.memory.add_time(now - self._run_t)
+                    self._run_t = now
                 for ov in self.reel.overshoots:
                     self.memory.learn_overshoot(self.rod, ov)
                 self.memory.fight_done(self.rod, landed, now - getattr(self, "fight_t", now), self.reel.peak)
@@ -426,6 +441,11 @@ class Fisher(threading.Thread):
                     self.memory.caught(name)
                 self.state, self.status = "CAUGHT", "Caught " + (name or "a fish") + "!"
                 self.io.catch_popup(name)
+                try:
+                    keep = self.memory.keep(name, cfg.get("keep_fish", []), record=False) if (self.memory and name) else None
+                    self.io.add_catch(name, keep)
+                except Exception:
+                    pass
                 self.io.event("Fish caught", f"You landed {name or 'a fish'}. Total this session: {self.caught}.",
                               priority=4)
                 self._check_inv = cfg.get("inv_check", True) or cfg.get("drop_enabled", True)
@@ -441,6 +461,9 @@ class Fisher(threading.Thread):
             if getattr(self, "_check_inv", False) and now - self._after_t > 0.35:
                 self._check_inv = False
                 self.check_inventory(cfg)
+                if not self.running:
+                    return
+                self.check_rod(cfg)
                 if not self.running:
                     return
             if now - self._after_t > cfg.get("fish_pause", 2.0):
@@ -464,6 +487,27 @@ class Fisher(threading.Thread):
                     self.memory.cast_result(*self.cast_choice, waited, False)
                 self.status = "No bite - casting again"
                 self.state = "CASTING"
+
+    def check_rod(self, cfg):
+        """Read the rod's uses left from the hotbar (e.g. '80/100'), learn uses per catch, warn when it's low."""
+        if not self.memory or not hasattr(self.io, "read_rod_state"):
+            return
+        st = self.io.read_rod_state()
+        if not st or st[1] is None:
+            return
+        name, cur, mx = st
+        self.rod = name or self.rod
+        cur, mx, per, left = self.memory.rod_uses(self.rod, cur, mx)
+        self.rod_state = (self.rod, cur, mx, left)
+        pct = cur / max(1, mx) * 100
+        if cur <= 0:
+            self.io.event("Rod broken", f"{self.rod} has no uses left. Fishing stopped - repair or swap it.",
+                          priority=5)
+            self.stop_fishing(f"{self.rod} is worn out (0/{mx}) - stopped")
+        elif pct <= cfg.get("rod_warn_pct", 15) and getattr(self, "_rod_warned", None) != cur // 5:
+            self._rod_warned = cur // 5
+            self.io.event("Rod wearing out", f"{self.rod}: {cur}/{mx} uses left"
+                          + (f" (about {left} more catches)" if left is not None else "") + ".", priority=4)
 
     def check_inventory(self, cfg):
         """
@@ -511,5 +555,5 @@ class Fisher(threading.Thread):
         mins = max(1e-6, (time.time() - self.started) / 60) if self.started else 0
         rate = self.caught / (mins / 60) if mins else 0
         return {"caught": self.caught, "escaped": self.escaped, "per_hour": rate, "last": self.last_fish,
-                "dropped": getattr(self, "dropped", 0),
+                "dropped": getattr(self, "dropped", 0), "rod": getattr(self, "rod_state", None),
                 "inventory": getattr(self, "inventory", None)}

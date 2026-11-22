@@ -3,7 +3,7 @@
 (() => {
 "use strict";
 const $ = id => document.getElementById(id);
-const WEB_VERSION = "Web.1.1.06";
+const WEB_VERSION = "Web.1.2.00";
 const STAGE = "Alpha";
 const CFG = window.HC_CONFIG || {};
 const esc = s => String(s ?? "").slice(0, 300).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -27,12 +27,12 @@ function showDetails(d) {
   const file = typeof d.file === "string" && /^downloads\/[\w.\-]+\.(zip|dmg)$/.test(d.file) ? d.file : null;
   const sha = typeof d.sha256 === "string" && /^[a-f0-9]{64}$/.test(d.sha256) ? d.sha256 : null;
   const isDmg = !!file && /\.dmg$/.test(file);
-  const fname = file ? file.split("/").pop() : "CH_Trucking_mac.zip";
+  const fname = file ? file.split("/").pop() : "CH_Fishing_mac.zip";
   if (file) { $("dlBtn").href = file; $("dlBtn").setAttribute("download", ""); }
   $("cmd").textContent = "shasum -a 256 ~/Downloads/" + fname;
   $("step1").innerHTML = isDmg
-    ? "<b>Open CH_Trucking.dmg</b> and drag <b>CH Trucking</b> onto the Applications folder. No unzipping needed."
-    : "<b>Open the download.</b> Safari unzips it for you; in other browsers double-click the .zip. Then drag <b>CH Trucking</b> into Applications.";
+    ? "<b>Open CH_Fishing.dmg</b> and drag <b>CH Fishing</b> onto the Applications folder. No unzipping needed."
+    : "<b>Open the download.</b> Safari unzips it for you; in other browsers double-click the .zip. Then drag <b>CH Fishing</b> into Applications.";
   if (version) { $("dlBtn").textContent = `Download ${version}${isDmg ? " (.dmg)" : ""}`; $("dlVer").innerHTML = `${esc(version)} <span class="stage">${esc(STAGE)}</span>`; $("appVerFoot").innerHTML = `Latest app: ${esc(version)} <span class="stage">${esc(STAGE)}</span>`; }
   if (d.date) $("dlDate").textContent = String(d.date).slice(0, 10);
   if (Number(d.size) > 0) $("dlSize").textContent = mb(d.size);
@@ -53,7 +53,7 @@ async function loadInfo() {
   if (r && r.status === 401) { $("unlock").classList.remove("hide"); return; }
   $("dlUnavailable").textContent = r && r.status === 404 && (await r.json().catch(() => ({}))).error
     ? "No app release has been published yet. Check back soon."
-    : "Downloads aren't available on this host. They need the CH Trucking server.";
+    : "Downloads aren't available on this host. They need the CH Fishing server.";
   $("dlUnavailable").classList.remove("hide");
 }
 
@@ -83,7 +83,7 @@ loadInfo();
   } catch (e) { $("whatsNew").innerHTML = '<p class="dim small">Changelog unavailable.</p>'; }
 })();
 
-// announcement from the site's admin (only when hosted with the CH Trucking server; ignored on static hosts)
+// announcement from the site's admin (only when hosted with the CH Fishing server; ignored on static hosts)
 (async () => {
   try {
     const r = await fetch("api/status", {cache: "no-store", credentials: "omit"});

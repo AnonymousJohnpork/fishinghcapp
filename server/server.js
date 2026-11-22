@@ -1,6 +1,6 @@
 "use strict";
 /*
- * CH Trucking website server (Pterodactyl Node.js egg). Zero dependencies: only Node's built-in modules.
+ * CH Fishing website server (Pterodactyl Node.js egg). Zero dependencies: only Node's built-in modules.
  *
  *   node server.js        (Pterodactyl: set the startup file to server/server.js, or use index.js at the repo root)
  *
@@ -142,7 +142,7 @@ const DEPLOY_KEY = String(process.env.DEPLOY_KEY || "");     // optional: lets G
 let deployFails = [];
 let codes = readJSON(F.codes, []);                          // [{id,label,hash,hint,created,expires,maxUses,uses,revoked}]
 let site = readJSON(F.site, {announcement: {text: "", level: "info", on: false, updated: 0},
-                             maintenance: {on: false, message: "We're updating CH Trucking. Back soon."}});
+                             maintenance: {on: false, message: "We're updating CH Fishing. Back soon."}});
 let stats = readJSON(F.stats, {days: {}, versions: {}, totals: {downloads: 0}});
 const active = new Map();                                   // anonymous session id -> {v, t} (memory only)
 
@@ -195,6 +195,8 @@ function updateKeyOk(req) {
 const dlFails = new Map();                                   // ip -> {n, until} (memory only)
 // session code registry (fingerprints only)
 const SESSION_CODE_TTL = 30 * 24 * 3600 * 1000;
+const STATS_DIR = path.join(DATA, "stats");
+fs.mkdirSync(STATS_DIR, {recursive: true, mode: 0o700});
 let sessionCodes = readJSON(F.sessionCodes, {}) || {};
 let sessionCodesDirty = false;
 const claimHits = new Map();                                 // in memory only, cleared every few minutes
@@ -240,7 +242,7 @@ let setupCode = null;
 if (!admin) {
   setupCode = crypto.randomBytes(6).toString("hex").toUpperCase().match(/.{4}/g).join("-");
   console.log("\n==============================================================");
-  console.log(" CH Trucking admin is not set up yet.");
+  console.log(" CH Fishing admin is not set up yet.");
   console.log(` Open ${PUBLIC_URL}/admin and enter this one-time setup code:`);
   console.log("     " + setupCode);
   console.log(" (Only shown here in the server console. Restarting makes a new one.)");
@@ -326,7 +328,7 @@ const MAINT_PAGES = new Set(["/", "/index.html", "/download.html"]);
 
 function maintenancePage() {
   const msg = str(site.maintenance.message, 300).replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
-  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><link rel="stylesheet" href="style.css"><title>CH Trucking: maintenance</title></head><body><div class="wrap"><section class="maint panel"><img src="icon.svg" alt="" width="84" height="84"><h1>Under maintenance</h1><p class="dim">${msg}</p></section></div></body></html>`;
+  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><link rel="stylesheet" href="style.css"><title>CH Fishing: maintenance</title></head><body><div class="wrap"><section class="maint panel"><img src="icon.svg" alt="" width="84" height="84"><h1>Under maintenance</h1><p class="dim">${msg}</p></section></div></body></html>`;
 }
 
 // Pages get "?v=<fingerprint>" added to their CSS/JS links, so every browser (and Cloudflare) always loads
@@ -454,7 +456,7 @@ async function handleAdmin(req, res, route) {
   }
   if (route === "/api/admin/maintenance" && req.method === "POST") {
     const b = await readJsonBody(req);
-    site.maintenance = {on: !!b.on, message: str(b.message, 300).trim() || "We're updating CH Trucking. Back soon."};
+    site.maintenance = {on: !!b.on, message: str(b.message, 300).trim() || "We're updating CH Fishing. Back soon."};
     await writeJSON(F.site, site);
     return send(res, 200, {ok: true, site});
   }
@@ -516,7 +518,7 @@ async function handleRelease(req, res) {
     if (size < 1000) throw Object.assign(new Error("file is empty or too small"), {status: 400});
     if (kind === "zip") {
       if (head.subarray(0, 4).toString("hex") !== "504b0304")
-        throw Object.assign(new Error("not a zip file. If Safari unzipped the download, right-click CH Trucking.app -> Compress, and upload that zip"), {status: 400});
+        throw Object.assign(new Error("not a zip file. If Safari unzipped the download, right-click CH Fishing.app -> Compress, and upload that zip"), {status: 400});
       const raw = await fsp.readFile(tmp);
       const clean = normalizeZip(raw);                        // drops Finder's extra files / unwraps GitHub's zip
       const inside = zipAppVersion(clean);                     // opens the zip and reads APP_VERSION
@@ -527,18 +529,18 @@ async function handleRelease(req, res) {
         hash = crypto.createHash("sha256").update(clean);
       }
     }
-    const name = kind === "zip" ? "CH_Trucking_mac.zip" : "CH_Trucking.dmg";
+    const name = kind === "zip" ? "CH_Fishing_mac.zip" : "CH_Fishing.dmg";
     await fsp.rename(tmp, path.join(DATA, "downloads", name));
     const dl = readJSON(F.downloads, null) || effective("downloads").obj || {};
     const digest = hash.digest("hex");
     const info = {...dl, version, date: today()};
     if (kind === "zip") {
-      Object.assign(info, {update_file: "downloads/CH_Trucking_mac.zip", update_size: size, update_sha256: digest});
+      Object.assign(info, {update_file: "downloads/CH_Fishing_mac.zip", update_size: size, update_sha256: digest});
       const sig = str(req.headers["x-hc-signature"], 200);
       if (sig) info.signature = sig; else delete info.signature;
-      if (!info.file || !fs.existsSync(path.join(DATA, "downloads", "CH_Trucking.dmg")) || dl.version !== version) Object.assign(info, {file: "downloads/CH_Trucking_mac.zip", size, sha256: digest});
+      if (!info.file || !fs.existsSync(path.join(DATA, "downloads", "CH_Fishing.dmg")) || dl.version !== version) Object.assign(info, {file: "downloads/CH_Fishing_mac.zip", size, sha256: digest});
     } else {
-      Object.assign(info, {file: "downloads/CH_Trucking.dmg", size, sha256: digest});
+      Object.assign(info, {file: "downloads/CH_Fishing.dmg", size, sha256: digest});
     }
     await writeJSON(F.downloads, info);
     // changelog entry for the new version (zip upload carries the notes)
@@ -584,12 +586,13 @@ function zipRead(buf, entry, max = 4 * 1024 * 1024) {
   return entry.method === 0 ? data : zlib.inflateRawSync(data, {maxOutputLength: max});
 }
 // Zips made by Finder (right-click -> Compress) add __MACOSX/ and .DS_Store files; GitHub build downloads wrap
-// CH_Trucking_mac.zip inside another zip. Both are accepted: this returns a clean CH_Trucking_mac.zip.
+// CH_Fishing_mac.zip inside another zip. Both are accepted: this returns a clean zip of just the app.
+const APP_ROOT = /^CH (Trucking|Fishing)\.app\//;          // the app's folder in the zip (old name accepted)
 const JUNK = n => n.startsWith("__MACOSX/") || n.split("/").pop() === ".DS_Store";
 function normalizeZip(buf) {
   let entries = zipEntries(buf);
-  if (!entries.some(en => en.name.startsWith("CH Trucking.app/"))) {
-    const inner = entries.find(en => !JUNK(en.name) && /(^|\/)CH_Trucking_mac[^/]*\.zip$/.test(en.name));
+  if (!entries.some(en => APP_ROOT.test(en.name))) {
+    const inner = entries.find(en => !JUNK(en.name) && /(^|\/)CH_(Trucking|Fishing)_mac[^/]*\.zip$/.test(en.name));
     if (inner) { buf = Buffer.from(zipRead(buf, inner, MAX_UPLOAD)); entries = zipEntries(buf); }
   }
   if (!entries.some(en => JUNK(en.name))) return buf;
@@ -618,11 +621,11 @@ function normalizeZip(buf) {
 function zipAppVersion(buf) {
   const entries = zipEntries(buf);
   for (const en of entries) {
-    if (!en.name.startsWith("CH Trucking.app/") || en.name.split("/").includes("..") || en.name.includes("\\"))
-      throw Object.assign(new Error("zip contains files outside CH Trucking.app"), {status: 400});
+    if (!APP_ROOT.test(en.name) || en.name.split("/").includes("..") || en.name.includes("\\"))
+      throw Object.assign(new Error("zip contains files outside the app"), {status: 400});
   }
-  const main = entries.find(en => en.name === "CH Trucking.app/Contents/Resources/hc_driver.py");
-  if (!main) throw Object.assign(new Error("zip doesn't contain CH Trucking.app"), {status: 400});
+  const main = entries.find(en => /^CH (Trucking|Fishing)\.app\/Contents\/Resources\/hc_driver\.py$/.test(en.name));
+  if (!main) throw Object.assign(new Error("zip doesn't contain CH Fishing.app"), {status: 400});
   const m = zipRead(buf, main).toString("utf8").match(/APP_VERSION = "(vA\d{1,3}\.\d{1,3}\.\d{2})"/);
   if (!m) throw Object.assign(new Error("couldn't find the app version inside the zip"), {status: 400});
   return m[1];
@@ -701,6 +704,39 @@ const server = http.createServer(async (req, res) => {
       sessionCodes[fp] = {owner: o, seen: now()}; sessionCodesDirty = true;
       return send(res, 200, {ok: true});
     }
+    // All-time stats per session code, stored ENCRYPTED with that code (the server can't read them; the
+    // dashboard decrypts them in your browser). Only the code's owner (the app that registered it) can write.
+    if (route.startsWith("/api/stats/")) {
+      const ip = clientIp(req);
+      if (claimThrottled(ip)) return sendErr(res, 429, "too many requests, wait a few minutes");
+      const isGet = route === "/api/stats/get" && req.method === "GET";
+      const b = isGet ? {fp: url.searchParams.get("fp")} : await readJsonBody(req).catch(() => ({}));
+      const fp = String(b.fp || "");
+      if (!/^[a-f0-9]{64}$/.test(fp)) return sendErr(res, 400, "bad request");
+      const file = path.join(STATS_DIR, fp + ".txt");
+      if (isGet) {
+        try { return send(res, 200, {blob: await fsp.readFile(file, "utf8")}); }
+        catch (e) { return sendErr(res, 404, "no stats yet"); }
+      }
+      if (req.method !== "POST") return sendErr(res, 405, "method not allowed");
+      const owner = String(b.owner || "");
+      if (!/^[a-f0-9]{64}$/.test(owner)) return sendErr(res, 400, "bad request");
+      const o = sha256("owner|" + owner);
+      const e = sessionCodes[fp];
+      if (e && e.owner !== o && now() - e.seen < SESSION_CODE_TTL) { claimFailed(ip); return sendErr(res, 403, "not your code"); }
+      if (route === "/api/stats/delete") {
+        await fsp.rm(file, {force: true});
+        return send(res, 200, {ok: true});
+      }
+      if (route === "/api/stats/put") {
+        const blob = String(b.blob || "");
+        if (!/^hc1\.[A-Za-z0-9+/=]{20,131072}$/.test(blob)) return sendErr(res, 400, "bad data");
+        sessionCodes[fp] = {owner: o, seen: now()}; sessionCodesDirty = true;   // using it keeps the code reserved
+        await fsp.writeFile(file, blob, {mode: 0o600});
+        return send(res, 200, {ok: true});
+      }
+      return sendErr(res, 404, "not found");
+    }
     if (route === "/api/ping" && req.method === "POST") {
       const b = await readJsonBody(req).catch(() => ({}));
       const v = VERSION_RE.test(b.v) ? b.v : "other";
@@ -725,7 +761,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (route === "/changelog.json") { const c = effective("changelog").obj; return c ? send(res, 200, c) : sendErr(res, 404, "not found"); }
 
-    const dm = route.match(/^\/downloads\/(CH_Trucking_mac\.zip|CH_Trucking\.dmg)$/);
+    const dm = route.match(/^\/downloads\/(CH_Fishing_mac\.zip|CH_Fishing\.dmg|CH_Trucking_mac\.zip|CH_Trucking\.dmg)$/);
     if (dm) {
       // gated: a browser needs an unlocked access code; the installed app sends its update key
       if (!dlAccess(req) && !updateKeyOk(req)) return sendErr(res, 403, "access code required");
@@ -748,5 +784,5 @@ const server = http.createServer(async (req, res) => {
 server.headersTimeout = 20000;
 server.requestTimeout = 10 * 60 * 1000;                     // big uploads
 const HOST = process.env.HOST || "0.0.0.0";                   // 127.0.0.1 if cloudflared runs on the same machine
-server.listen(PORT, HOST, () => console.log(`CH Trucking site running on port ${PORT}${DEV ? " (DEV: http cookies)" : ""}`));
+server.listen(PORT, HOST, () => console.log(`CH Fishing site running on port ${PORT}${DEV ? " (DEV: http cookies)" : ""}`));
 process.on("SIGTERM", async () => { await writeJSON(F.stats, stats).catch(() => {}); process.exit(0); });

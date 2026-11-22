@@ -12,27 +12,27 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="CH Trucking">
+<meta name="apple-mobile-web-app-title" content="CH Fishing">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon.svg">
 <link rel="stylesheet" href="style.css">
-<title>CH Trucking</title>
+<title>CH Fishing</title>
 </head>
 <body>
 <div class="wrap">
-<nav class="nav"><a class="brand" href="./"><img src="icon.svg" alt="" width="28" height="28">CH Trucking</a>
+<nav class="nav"><a class="brand" href="./"><img src="icon.svg" alt="" width="28" height="28">CH Fishing</a>
   <span class="links"><a href="./" aria-current="page">Dashboard</a><a href="download.html">Download</a><a class="admin-link" href="admin">Admin</a></span></nav>
 
 <div class="announce hide" id="announce" role="status"></div>
 
 <section id="join">
-  <h1>CH Trucking</h1>
+  <h1>CH Fishing</h1>
   <div class="road"></div>
   <div class="home-grid">
   <div class="panel join-panel">
     <h2>Enter session code</h2>
-    <p class="dim small">Shown in the CH Trucking app on your Mac when a session starts. Each code stops working when that session ends.</p>
+    <p class="dim small">Shown in the CH Fishing app on your Mac (Session page). Your code stays the same until you make a new one in the app.</p>
     <form id="joinForm" autocomplete="off">
       <input id="codeIn" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXXX-XXXXX" maxlength="11" aria-label="Session code" inputmode="text">
       <label class="check"><input type="checkbox" id="remember"> Remember on this device</label>
@@ -42,7 +42,7 @@
   </div>
   <div class="panel join-panel get-app">
     <h2>Get the Mac app</h2>
-    <p class="dim small">Drives the contract for you, logs every delivery, and shows your session code for this page.</p>
+    <p class="dim small">Fishes for you: casts, reels, keeps the fish you want, and shows your live stats and all-time catches here.</p>
     <img class="get-icon" src="icon.svg" alt="" width="96" height="96">
     <a class="btn" id="homeDl" href="download.html">Get the app</a>
     <div class="dim small dl-sub" id="homeDlInfo">Access code required · macOS 11 or later</div>
@@ -63,18 +63,18 @@
       <div class="panel">
         <div class="hero">
           <div>
-            <div class="dim small">Earned this session</div>
-            <div class="big num" id="earned">$0</div>
+            <div class="dim small">Fish caught this session</div>
+            <div class="big num" id="caught">0</div>
           </div>
           <div class="right">
             <div class="dim small">Per hour</div>
-            <div class="num mid" id="perHour">$0</div>
+            <div class="num mid" id="perHour">0</div>
           </div>
         </div>
         <div class="kpis">
-          <div class="kpi"><div class="num" id="trips">0</div><div class="lab">Trips</div></div>
+          <div class="kpi"><div class="num" id="escaped">0</div><div class="lab">Got away</div></div>
+          <div class="kpi"><div class="num" id="dropped">0</div><div class="lab">Dropped</div></div>
           <div class="kpi"><div class="num" id="mins">0m</div><div class="lab">Session time</div></div>
-          <div class="kpi"><div class="num" id="dist">0</div><div class="lab">Distance</div></div>
         </div>
       </div>
 
@@ -82,9 +82,10 @@
         <div class="dim small">Right now</div>
         <div class="state" id="state">Waiting for data</div>
         <div class="dim small" id="detail"></div>
-        <div class="gauge"><div class="lab"><span>Trailer load</span><span id="loadPct">–</span></div><div class="bar load"><i id="loadBar"></i></div></div>
-        <div class="gauge"><div class="lab"><span>Fuel</span><span id="fuelPct">–</span></div><div class="bar fuel" id="fuelWrap"><i id="fuelBar"></i></div></div>
-        <div class="dim small offer" id="offer"></div>
+        <div class="gauge"><div class="lab"><span>Progress</span><span id="progPct">–</span></div><div class="bar load"><i id="progBar"></i></div></div>
+        <div class="gauge"><div class="lab"><span>Tension</span><span id="tensPct">–</span></div><div class="bar fuel" id="tensWrap"><i id="tensBar"></i></div></div>
+        <div class="dim small offer" id="lastFish"></div>
+        <div class="dim small" id="invLine"></div>
       </div>
 
       <div class="panel">
@@ -101,10 +102,21 @@
 
     <div class="col">
       <div class="panel">
-        <h2>Trips</h2>
-        <table><thead><tr><th>Time</th><th>Distance</th><th class="r">Min</th><th class="r">Earned</th></tr></thead>
-        <tbody id="tripRows"></tbody></table>
-        <div class="empty" id="noTrips">No deliveries yet this session.</div>
+        <h2>All time</h2>
+        <div class="kpis">
+          <div class="kpi"><div class="num" id="lifeFish">–</div><div class="lab">Fish caught</div></div>
+          <div class="kpi"><div class="num" id="lifeTime">–</div><div class="lab">Time fishing</div></div>
+          <div class="kpi"><div class="num" id="lifeSessions">–</div><div class="lab">Sessions</div></div>
+        </div>
+        <table class="species"><thead><tr><th>Fish</th><th class="r">Caught</th><th class="r">Biggest</th></tr></thead>
+        <tbody id="speciesRows"></tbody></table>
+        <div class="empty" id="noLife">All-time stats show here after your first catch (saved for your code, encrypted).</div>
+      </div>
+      <div class="panel">
+        <h2>Catches this session</h2>
+        <table><thead><tr><th>Time</th><th>Fish</th><th class="r">Kept</th></tr></thead>
+        <tbody id="catchRows"></tbody></table>
+        <div class="empty" id="noCatches">No fish yet this session.</div>
       </div>
       <div class="panel">
         <h2>Activity</h2>

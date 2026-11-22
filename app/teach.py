@@ -106,7 +106,7 @@ def fetch_link(url, progress):
     """Download a link to a temp file. Pages: finds the video (or picture) on the page. Returns (path, kind)."""
     if re.search(r"(youtube\.com|youtu\.be|tiktok\.com|instagram\.com)", url, re.I):
         raise ValueError("this site doesn't allow direct downloads - save the clip and add the file instead")
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (CH Trucking)"})
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (CH Fishing)"})
     with net.urlopen(req, timeout=30) as r:
         ctype = (r.headers.get("Content-Type") or "").lower()
         if "text/html" in ctype:

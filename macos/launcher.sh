@@ -20,8 +20,18 @@ export HC_DATA_DIR="$SUPPORT"
 exec >>"$LOG" 2>&1
 echo "=== $(date) ==="
 
-alert() { /usr/bin/osascript -e "display dialog \"$1\" with title \"CH Trucking\" buttons {\"OK\"} default button 1 with icon caution" >/dev/null; }
-note()  { /usr/bin/osascript -e "display notification \"$1\" with title \"CH Trucking\""; }
+alert() { /usr/bin/osascript -e "display dialog \"$1\" with title \"CH Fishing\" buttons {\"OK\"} default button 1 with icon caution" >/dev/null; }
+note()  { /usr/bin/osascript -e "display notification \"$1\" with title \"CH Fishing\""; }
+
+# Renamed app: an older update installed us as "CH Trucking.app" - become "CH Fishing.app" and reopen.
+BUNDLE="$(cd "$RES/../.." && pwd)"
+if [[ "$BUNDLE" == */"CH Trucking.app" ]] && [[ "$BUNDLE" != *AppTranslocation* ]]; then
+  NEWB="$(dirname "$BUNDLE")/CH Fishing.app"
+  if [ ! -e "$NEWB" ] && mv "$BUNDLE" "$NEWB" 2>/dev/null; then
+    /usr/bin/open "$NEWB"
+    exit 0
+  fi
+fi
 
 # Built-in installer: when opened from Downloads (or anywhere outside Applications), offer to install into
 # Applications. Updates then replace that installed copy in place. Asked once; "Not now" is remembered.
@@ -32,19 +42,19 @@ case "$BUNDLE" in
     # Opened straight from Downloads, macOS runs a hidden read-only copy ("AppTranslocation") that can never be
     # updated, so always offer to install in that case.
     if [ ! -f "$SUPPORT/.install-declined" ] || [[ "$BUNDLE" == *"/AppTranslocation/"* ]]; then
-      ANSWER="$(/usr/bin/osascript -e 'button returned of (display dialog "Install CH Trucking in your Applications folder?\n\nIt will start from Launchpad and Spotlight, and in-app updates will keep it current." with title "CH Trucking" buttons {"Not now", "Install"} default button "Install" with icon note)' 2>/dev/null)"
+      ANSWER="$(/usr/bin/osascript -e 'button returned of (display dialog "Install CH Fishing in your Applications folder?\n\nIt will start from Launchpad and Spotlight, and in-app updates will keep it current." with title "CH Trucking" buttons {"Not now", "Install"} default button "Install" with icon note)' 2>/dev/null)"
       if [ "$ANSWER" = "Install" ]; then
         DEST="/Applications"
         [ -w "$DEST" ] || { DEST="$HOME/Applications"; mkdir -p "$DEST"; }
-        rm -rf "$DEST/CH Trucking.app.new"
-        if /usr/bin/ditto "$BUNDLE" "$DEST/CH Trucking.app.new"; then
-          rm -rf "$DEST/CH Trucking.app" && mv "$DEST/CH Trucking.app.new" "$DEST/CH Trucking.app"
-          /usr/bin/xattr -dr com.apple.quarantine "$DEST/CH Trucking.app" 2>/dev/null
+        rm -rf "$DEST/CH Fishing.app.new"
+        if /usr/bin/ditto "$BUNDLE" "$DEST/CH Fishing.app.new"; then
+          rm -rf "$DEST/CH Fishing.app" "$DEST/CH Trucking.app" && mv "$DEST/CH Fishing.app.new" "$DEST/CH Fishing.app"
+          /usr/bin/xattr -dr com.apple.quarantine "$DEST/CH Fishing.app" 2>/dev/null
           note "Installed in $DEST. You can delete the downloaded copy."
-          /usr/bin/open "$DEST/CH Trucking.app"
+          /usr/bin/open "$DEST/CH Fishing.app"
           exit 0
         else
-          alert "Couldn't copy CH Trucking into $DEST. Drag it into Applications yourself, then open it from there."
+          alert "Couldn't copy CH Fishing into $DEST. Drag it into Applications yourself, then open it from there."
         fi
       else
         touch "$SUPPORT/.install-declined"
@@ -107,7 +117,7 @@ JXA
     fi
   fi
   if [ -z "$PY" ]; then
-    alert "CH Trucking couldn't set up Python automatically (it needs internet the first time).\n\nInstall Python 3 from python.org (macOS installer), then open CH Trucking again."
+    alert "CH Fishing couldn't set up Python automatically (it needs internet the first time).\n\nInstall Python 3 from python.org (macOS installer), then open CH Trucking again."
     open "https://www.python.org/downloads/macos/"
     exit 1
   fi
@@ -125,4 +135,4 @@ JXA
   echo "$STAMP" > "$READY"
 fi
 
-"$VENV/bin/python3" -I "$RES/hc_driver.py" || alert "CH Trucking closed with an error.\n\nDetails are in ~/Library/Logs/CH Trucking.log"
+"$VENV/bin/python3" -I "$RES/hc_driver.py" || alert "CH Fishing closed with an error.\n\nDetails are in ~/Library/Logs/CH Trucking.log"

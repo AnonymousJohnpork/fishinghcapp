@@ -65,7 +65,7 @@ def load_modules():
     import route_memory as _route_memory
     learn, route_memory = _learn, _route_memory
 
-APP_VERSION = "vA1.4.09"
+APP_VERSION = "vA1.5.00"
 RELEASE_STAGE = "Alpha"          # shown next to the version; APP_VERSION itself stays plain for update checks
 APP_LABEL = f"{APP_VERSION} {RELEASE_STAGE}"
 UPDATE_EVERY_S = 180             # check the website for a new version every 3 minutes (downloads.json is ~300 bytes)
@@ -128,6 +128,7 @@ DEFAULT_CONFIG = {
     "fish_recast_s": 45,              # no bite after this many seconds: cast again
     "inv_check": True,                # after each catch: open inventory (G), read the units, close it
     "inv_warn_pct": 85,               # phone alert when inventory is this full
+    "rod_warn_pct": 15,               # phone alert when the rod has this % of uses left
     "drop_enabled": True,             # drop fish that aren't on the keep list (inventory: click fish, E)
     "keep_fish": ["shark", "orca", "jellyfish", "anglerfish"],   # keep a fish if its name contains one of these
     "mod_watch": True,                # alert at once when a moderation message / activity check appears
@@ -311,6 +312,20 @@ class FishIO:
         except Exception:
             return False
 
+    def read_rod_state(self):
+        """(rod name, uses left, max uses) from the hotbar: the label above it and '80/100' in the rod's slot."""
+        if not hud.HAVE_OCR or not hud.roblox_found():
+            return None
+        import re
+        lines = self._ocr_region((0.30, 0.85, 0.70, 0.99), 2.0)
+        name = next((t.strip()[:40] for t, _ in lines if "rod" in t.lower()), None)
+        nums = [(b[0], int(m.group(1)), int(m.group(2))) for t, b in lines
+                for m in [re.search(r"(\d{1,4})\s*/\s*(\d{1,4})", t)] if m and 0 < int(m.group(2)) <= 5000]
+        if not nums:
+            return (name, None, None) if name else None
+        x, cur, mx = min(nums)                      # slot 1 (leftmost) holds the rod
+        return name, min(cur, mx), mx
+
     def read_rod(self):
         """Name of the tool in hand, from the label above the hotbar (e.g. 'Old Fishing Rod')."""
         if not hud.HAVE_OCR or not hud.roblox_found():
@@ -365,6 +380,9 @@ class FishIO:
         text = " ".join(t for t, _ in hud.ocr_lines(img, upscale=1, fast=False))
         m = re.search(r"landed an? (.+?\(\s*[\d.]+\s*lb\))", text, re.I)
         return m.group(1).strip() if m else None
+
+    def add_catch(self, name, kept=None):
+        self.app.session.add_catch(name, kept)
 
     def catch_popup(self, name):
         self.app.fish_popup = (time.time(), name)        # shown by the window
@@ -575,7 +593,7 @@ class ModWatch(threading.Thread):
                                    "- answer it in Roblox now.", tags=["rotating_light"], priority=5)
         except Exception:
             pass
-        notify("CH Trucking: moderation message", snippet)
+        notify("CH Fishing: moderation message", snippet)
         for _ in range(3):
             beep("Sosumi")
             time.sleep(0.4)
@@ -880,6 +898,8 @@ class Sensors(threading.Thread):
     def step(self, sct):
         if not hud.roblox_found():
             return 2.0                                   # Roblox not open: nothing to read
+        if self.app.cfg.get("mode") == "Fishing" and not self.active():
+            return 1.0                                   # fishing app: driving sensors stay off
         a = self.app.cfg["anchors"]
         win = hud.window_bounds()
         now = time.time()
@@ -1943,7 +1963,7 @@ GUIDE = [
     ("i", ("Dirt", "Prefers grey roads and slows down on brown dirt paths.")),
     ("h", "Safety and alerts"),
     ("i", ("Police check", "Every 5 s on straight road it glances back (right-mouse camera drag). If it sees red and blue lights twice, it pulls over to the right, stops, puts the hazards on and sends a phone alert. Use Test look-back in Tuning to set the drag distance.")),
-    ("i", ("Phone alerts", "Session & stats shows a code. Open the website on your phone with it for live stats and alerts (fuel, traffic stop, road blocked, deliveries).")),
+    ("i", ("Phone dashboard", "The Session page shows your code (it stays the same until you press New code). Open the website on your phone with it for live fishing stats and alerts: catches, keepers, inventory space, moderation messages.")),
     ("i", ("Fuel", "Alerts when fuel is low and stops before it runs out.")),
     ("h", "Learning"),
     ("i", ("From you", "Drive yourself with the app open: it learns how fast you take bends, how hard you steer, how early you brake, and where you shift.")),
@@ -1960,8 +1980,8 @@ GUIDE = [
     ("i", ("Dark grey", "road it drives on")), ("i", ("Light grey", "sidewalk (never treated as road)")), ("i", ("Pink", "GPS route")), ("i", ("Brown", "dirt")), ("i", ("Green", "where it's steering")),
     ("h", "Fixing problems"),
     ("i", ("Map not found", "Press Find minimap, or hover the minimap corners and press F8 / F9.")),
-    ("i", ("Can't see the screen", "Allow Screen Recording for CH Trucking in System Settings -> Privacy & Security, then reopen the app.")),
-    ("i", ("Keys don't work", "Allow Accessibility for CH Trucking in the same place.")),
+    ("i", ("Can't see the screen", "Allow Screen Recording for CH Fishing in System Settings -> Privacy & Security, then reopen the app.")),
+    ("i", ("Keys don't work", "Allow Accessibility for CH Fishing in the same place.")),
     ("i", ("Updates", "The app checks your site every few minutes. A new version shows an announcement with what's new and an Install now button (it waits until you're not driving).")),
     ("i", ("Fullscreen Roblox", "Works with Roblox fullscreen: the window floats on top of the game on every Space (Session page option), so clicking it doesn't switch you away. Or just press F10 while in the game.")),
 ]

@@ -158,7 +158,8 @@ class Updater:
             for zi in z.infolist():
                 name = zi.filename
                 mode = (zi.external_attr >> 16) & 0o170000
-                if (not name.startswith("CH Trucking.app/") or name.startswith("/") or ".." in name.split("/")
+                if (not (name.startswith("CH Trucking.app/") or name.startswith("CH Fishing.app/"))
+                        or name.startswith("/") or ".." in name.split("/")
                         or "\\" in name or mode == stat.S_IFLNK):
                     raise UpdateError(f"unsafe file in update: {name[:60]}")
             z.extractall(dest)
@@ -166,7 +167,9 @@ class Updater:
                 perm = (zi.external_attr >> 16) & 0o777
                 if perm and not zi.is_dir():
                     os.chmod(os.path.join(dest, zi.filename), perm)
-        new_app = os.path.join(dest, "CH Trucking.app")
+        new_app = os.path.join(dest, "CH Fishing.app")
+        if not os.path.isdir(new_app):
+            new_app = os.path.join(dest, "CH Trucking.app")          # update zips keep the old folder name
         src = os.path.join(new_app, "Contents", "Resources", "hc_driver.py")
         try:
             with open(src) as f:
@@ -207,7 +210,7 @@ class Updater:
     def install_and_relaunch(self, new_app):
         """Starts a helper that waits for this app to quit, swaps the bundle, checks it, and reopens it."""
         folder, bundle = self.install_target()
-        target = os.path.join(folder, "CH Trucking.app")
+        target = os.path.join(folder, "CH Fishing.app")
         old = target if os.path.isdir(target) else bundle      # what gets replaced
         log = os.path.join(os.environ.get("HC_DATA_DIR", tempfile.gettempdir()), "update.log")
         want = self.current_offer_version or ""
@@ -228,6 +231,10 @@ swap() {
 if ! swap; then
   echo "normal swap failed - asking for permission"
   /usr/bin/osascript -e "do shell script \"rm -rf '$BACKUP'; [ -d '$TARGET' ] && mv '$TARGET' '$BACKUP'; mv '$NEW' '$TARGET' && rm -rf '$BACKUP'; chown -R $(id -u) '$TARGET'\" with administrator privileges" || echo "permission refused"
+fi
+# renamed app (CH Trucking.app -> CH Fishing.app): remove the old copy once the new one is in place
+if [ -d "$TARGET" ] && [ "$OLD" != "$TARGET" ] && [ -d "$OLD" ] && [[ "$OLD" != *AppTranslocation* ]] && [[ "$OLD" == *.app ]]; then
+  rm -rf "$OLD"
 fi
 GOT="$(grep -m1 -o 'APP_VERSION = "[^"]*"' "$TARGET/Contents/Resources/hc_driver.py" 2>/dev/null | cut -d'"' -f2)"
 echo "installed version: $GOT"
@@ -287,6 +294,19 @@ class SiteLink:
             return False if e.code == 409 else None
         except Exception:
             return None
+
+    def stats(self, action, fp, owner=None, blob=None):
+        """Your encrypted all-time stats on the website: action 'put' / 'delete'. True if it worked."""
+        if not self.base:
+            return False
+        body = json.dumps({k: v for k, v in (("fp", fp), ("owner", owner), ("blob", blob)) if v is not None}).encode()
+        req = urllib.request.Request(self.base + f"api/stats/{action}", data=body, method="POST",
+                                     headers={"Content-Type": "application/json", "User-Agent": "hc-driver"})
+        try:
+            net.urlopen(req, timeout=10).read(256)
+            return True
+        except Exception:
+            return False
 
     def ping(self, payload):
         if not self.base:

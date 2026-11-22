@@ -1,10 +1,10 @@
-// CH Trucking dashboard. No tracking, no analytics, no third-party requests except the relay.
+// CH Fishing dashboard. No tracking, no analytics, no third-party requests except the relay.
 // Data from the relay is end-to-end encrypted (AES-256-GCM, key = PBKDF2 of the session code)
 // and is validated and escaped before it is shown.
 (() => {
 "use strict";
 const $ = id => document.getElementById(id);
-const WEB_VERSION = "Web.1.1.06";
+const WEB_VERSION = "Web.1.2.00";
 const STAGE = "Alpha";                    // release stage shown next to versions (versions themselves stay plain)
 const RELAY = String((window.HC_CONFIG || {}).relay || "https://ntfy.sh").replace(/\/+$/, "");
 const ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -53,7 +53,14 @@ function validate(st) {
     live: {state: String(lv.state || "").slice(0, 40), detail: String(lv.detail || "").slice(0, 120),
            load: lv.load == null ? null : Math.min(1, Math.max(0, num(lv.load))),
            fuel: lv.fuel == null ? null : Math.min(1, Math.max(0, num(lv.fuel))),
-           speed: lv.speed == null ? null : num(lv.speed), offer},
+           speed: lv.speed == null ? null : num(lv.speed), offer,
+           caught: num(lv.caught), escaped: num(lv.escaped), dropped: num(lv.dropped), per_hour: num(lv.per_hour),
+           last_fish: String(lv.last_fish || "").slice(0, 60), inv_used: lv.inv_used == null ? null : num(lv.inv_used),
+           inv_total: lv.inv_total == null ? null : num(lv.inv_total),
+           tension: lv.tension == null ? null : Math.min(1, Math.max(0, num(lv.tension))),
+           progress: lv.progress == null ? null : Math.min(1, Math.max(0, num(lv.progress)))},
+    catches: (Array.isArray(st.catches) ? st.catches : []).slice(-30).map(c => ({t: num(c.t), name: String(c.name || "").slice(0, 60),
+           kept: c.kept === true ? true : c.kept === false ? false : null})),
     trips: (Array.isArray(st.trips) ? st.trips : []).slice(-30).map(t => ({end: num(t.end), minutes: num(t.minutes),
            earned: t.earned == null ? null : num(t.earned), distance: t.distance == null ? null : num(t.distance), unit: String(t.unit || "").slice(0, 10)})),
     events: (Array.isArray(st.events) ? st.events : []).slice(-20).map(e => ({t: num(e.t), title: String(e.title || "").slice(0, 40), message: String(e.message || "").slice(0, 140)}))
@@ -70,27 +77,28 @@ function render(raw) {
   if (!st) return;
   lastSeen = Date.now();
   const s = st.summary, lv = st.live;
-  $("earned").textContent = money(s.earned);
-  $("perHour").textContent = money(s.per_hour);
-  $("trips").textContent = String(Math.round(s.trips));
+  $("caught").textContent = String(Math.round(lv.caught));
+  $("perHour").textContent = String(Math.round(lv.per_hour));
+  $("escaped").textContent = String(Math.round(lv.escaped));
+  $("dropped").textContent = String(Math.round(lv.dropped));
   const m = Math.round(s.minutes);
   $("mins").textContent = m >= 60 ? Math.floor(m / 60) + "h " + (m % 60) + "m" : m + "m";
-  $("dist").textContent = s.distance.toFixed(1);
-  $("state").textContent = st.ended ? "Session ended" : (lv.state || "Idle");
-  $("detail").textContent = st.ended ? "Start a new session in the Mac app to get a new code." : ((lv.speed != null ? lv.speed + " mph · " : "") + lv.detail);
+  $("state").textContent = st.ended ? "Session paused" : (lv.state || "Idle");
+  $("detail").textContent = st.ended ? "Start fishing in the Mac app - your code stays the same." : lv.detail;
   const pct = v => v == null ? "–" : Math.round(v * 100) + "%";
-  $("loadBar").style.width = lv.load == null ? "0" : pct(lv.load); $("loadPct").textContent = pct(lv.load);
-  $("fuelBar").style.width = lv.fuel == null ? "0" : pct(lv.fuel); $("fuelPct").textContent = pct(lv.fuel);
-  $("fuelWrap").classList.toggle("low", lv.fuel != null && lv.fuel < 0.2);
-  $("offer").textContent = lv.offer ? `Current contract: ${money(lv.offer.price)} · ${lv.offer.distance} ${lv.offer.unit}` : "";
-  const trips = st.trips.slice().reverse();
-  $("noTrips").classList.toggle("hide", trips.length > 0);
-  $("tripRows").innerHTML = trips.map(t => `<tr><td>${esc(hhmm(t.end))}</td><td>${t.distance != null ? esc(t.distance + " " + t.unit) : "–"}</td><td class="r">${Math.round(t.minutes)}</td><td class="r">${t.earned == null ? "–" : esc(money(t.earned))}</td></tr>`).join("");
+  $("progBar").style.width = lv.progress == null ? "0" : pct(lv.progress); $("progPct").textContent = pct(lv.progress);
+  $("tensBar").style.width = lv.tension == null ? "0" : pct(lv.tension); $("tensPct").textContent = pct(lv.tension);
+  $("tensWrap").classList.toggle("low", lv.tension != null && lv.tension > 0.8);
+  $("lastFish").textContent = lv.last_fish ? "Last catch: " + lv.last_fish : "";
+  $("invLine").textContent = lv.inv_used != null && lv.inv_total ? `Inventory: ${lv.inv_used}/${lv.inv_total} units` : "";
+  const cs = st.catches.slice().reverse();
+  $("noCatches").classList.toggle("hide", cs.length > 0);
+  $("catchRows").innerHTML = cs.map(c => `<tr><td>${esc(hhmm(c.t))}</td><td>${esc(c.name)}</td><td class="r">${c.kept === true ? "Kept" : c.kept === false ? "Dropped" : "–"}</td></tr>`).join("");
   const ev = st.events.slice().reverse();
   $("feed").innerHTML = ev.length ? ev.map(e => `<li><time>${esc(hhmm(e.t))}</time><div><b>${esc(e.title)}</b><br><span class="dim">${esc(e.message)}</span></div></li>`).join("") : '<li class="empty">Nothing yet.</li>';
   for (const e of st.events) {
     if (e.t > lastEventT) {
-      if (lastEventT && notifyOn) try { new Notification("CH Trucking: " + e.title, {body: e.message}); } catch (x) {}
+      if (lastEventT && notifyOn) try { new Notification("CH Fishing: " + e.title, {body: e.message}); } catch (x) {}
       lastEventT = e.t;
     }
   }
@@ -169,13 +177,39 @@ async function connectRelay() {
 }
 
 async function tryLocal() {
-  // When this page is served by the CH Trucking app on your Mac (home Wi-Fi), read it directly.
+  // When this page is served by the CH Fishing app on your Mac (home Wi-Fi), read it directly.
   try {
     const r = await fetch("api/state?code=" + encodeURIComponent(norm(code)), {cache: "no-store", credentials: "omit"});
     if (!r.ok) return false;
     render(await r.json()); setConn("Live (Wi-Fi)", true); return true;
   } catch (x) { return false; }
 }
+
+// ---------------------------------------------------------------- all-time stats (saved for your code, encrypted)
+async function loadLife() {
+  if (!code || !hasCrypto) return;
+  try {
+    const d = await crypto.subtle.digest("SHA-256", enc.encode("chcode|" + norm(code)));
+    const fp = [...new Uint8Array(d)].map(b => b.toString(16).padStart(2, "0")).join("");
+    const r = await fetch("api/stats/get?fp=" + fp, {cache: "no-store", credentials: "omit"});
+    if (!r.ok) return;
+    const j = await r.json();
+    const k = key || await deriveKey(code);
+    const life = await decrypt(k, j.blob);
+    if (!life || life.v !== 1) return;
+    const L = life.life || {};
+    const secs = num(L.seconds), h = Math.floor(secs / 3600), mm = Math.round((secs % 3600) / 60);
+    $("lifeFish").textContent = String(Math.round(num(L.caught)));
+    $("lifeTime").textContent = h ? `${h}h ${mm}m` : `${mm}m`;
+    $("lifeSessions").textContent = String((Array.isArray(L.sessions) ? L.sessions : []).length);
+    const sp = Object.entries(life.species && typeof life.species === "object" ? life.species : {})
+      .map(([n, v]) => ({n: String(n).slice(0, 60), c: num(v && v.n), b: v && v.best != null ? num(v.best) : null}))
+      .sort((a, b) => b.c - a.c).slice(0, 40);
+    $("noLife").classList.toggle("hide", sp.length > 0 || num(L.caught) > 0);
+    $("speciesRows").innerHTML = sp.map(x => `<tr><td>${esc(x.n)}</td><td class="r">${x.c}</td><td class="r">${x.b == null ? "–" : esc(x.b + " lb")}</td></tr>`).join("");
+  } catch (x) { /* no stats yet, or not readable */ }
+}
+setInterval(() => { if (code) loadLife(); }, 120000);
 
 async function open(c) {
   code = fmtCode(c);
@@ -190,6 +224,8 @@ async function open(c) {
     $("topicOut").textContent = "Shown in the Mac app";
     $("ntfyLink").classList.add("hide");
   }
+  if (hasCrypto && !key) key = await deriveKey(code);
+  loadLife();
   if (await tryLocal()) {
     clearInterval(pollT);
     pollT = setInterval(async () => { if (!(await tryLocal())) { clearInterval(pollT); connectRelay(); } }, 3000);
@@ -230,7 +266,7 @@ else { const last = store.get("hc_code"); if (last) { $("codeIn").value = fmtCod
   } catch (x) { /* keep the default text */ }
 })();
 
-// announcement from the site's admin (only when hosted with the CH Trucking server; ignored on static hosts)
+// announcement from the site's admin (only when hosted with the CH Fishing server; ignored on static hosts)
 (async () => {
   try {
     const r = await fetch("api/status", {cache: "no-store", credentials: "omit"});
