@@ -58,11 +58,32 @@ def window_bounds():
     except Exception:
         best = None
     found = best is not None
+    elsewhere = False
+    if not found:
+        # Not on this screen: is it open in another Space (e.g. fullscreen Roblox while you look at this app)?
+        try:
+            for w in Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionAll, Quartz.kCGNullWindowID) or []:
+                if "roblox" in str(w.get("kCGWindowOwnerName", "")).lower() and w.get("kCGWindowLayer", 1) == 0:
+                    b = w.get("kCGWindowBounds", {})
+                    if int(b.get("Width", 0)) > 300 and int(b.get("Height", 0)) > 300:
+                        elsewhere = True
+                        break
+        except Exception:
+            pass
     if best is None:
         r = Quartz.CGDisplayBounds(Quartz.CGMainDisplayID())
         best = (int(r.origin.x), int(r.origin.y), int(r.size.width), int(r.size.height))
-    _win_cache.update(t=time.time(), b=best, found=found)
+    else:
+        # fullscreen Roblox: the window covers the whole display (menu bar hidden) - that's fine to read
+        pass
+    _win_cache.update(t=time.time(), b=best, found=found, elsewhere=elsewhere)
     return best
+
+
+def roblox_elsewhere():
+    """True if Roblox is open but not on the current screen/Space (typically fullscreen in its own Space)."""
+    window_bounds()
+    return bool(_win_cache.get("elsewhere"))
 
 
 def screen_capture_allowed():

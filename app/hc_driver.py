@@ -65,7 +65,7 @@ def load_modules():
     import route_memory as _route_memory
     learn, route_memory = _learn, _route_memory
 
-APP_VERSION = "vA1.3.03"
+APP_VERSION = "vA1.3.04"
 RELEASE_STAGE = "Alpha"          # shown next to the version; APP_VERSION itself stays plain for update checks
 APP_LABEL = f"{APP_VERSION} {RELEASE_STAGE}"
 UPDATE_EVERY_S = 180             # check the website for a new version every 3 minutes (downloads.json is ~300 bytes)
@@ -119,6 +119,7 @@ DEFAULT_CONFIG = {
     "avoid_trees": True,              # nudge away from trees next to the path
     "prefer_roads": True,
     "watch_road": True,
+    "over_fullscreen": True,          # show the window on top of fullscreen Roblox (all Spaces)
     "limit_mode": "Read signs",       # Read signs (remembered until the next sign) / Manual / Off (top speed)
     "manual_limit": 35,
     "gearbox": "Manual",              # Manual: the app shifts with R (up) / F (down). Automatic: game shifts
@@ -217,6 +218,35 @@ def drag_camera(x, y, dx, steps=8):
         time.sleep(0.012)
     post(Quartz.kCGEventRightMouseUp, x + dx)
     Quartz.CGWarpMouseCursorPosition(old)
+
+
+def float_over_fullscreen(win_id, on=True):
+    """
+    Let the app's window show on top of fullscreen Roblox (in Roblox's own Space) and on every Space.
+    Clicking it then doesn't switch you away from the game, so Roblox stays on screen and readable.
+    The app hides its Dock icon while this is on (macOS only allows this for accessory apps).
+    """
+    try:
+        import objc
+        from AppKit import NSApplication
+        view = objc.objc_object(c_void_p=int(win_id))
+        w = view.window()
+        if w is None:
+            return False
+        NSApplication.sharedApplication().setActivationPolicy_(1 if on else 0)   # 1 accessory, 0 regular
+        # CanJoinAllSpaces (1) | FullScreenAuxiliary (256); level 3 = floating
+        w.setCollectionBehavior_((1 | 256) if on else 0)
+        w.setLevel_(3 if on else 0)
+        return True
+    except Exception:
+        return False
+
+
+def notify(title, text):
+    """macOS notification (shows even when the app is behind the game)."""
+    t = text.replace('"', "'")[:200]
+    subprocess.Popen(["osascript", "-e", f'display notification "{t}" with title "{title}"'],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def beep(sound="Glass"):
@@ -652,7 +682,7 @@ class Driver(threading.Thread):
         """Why the map can't be read right now (None = fine). Also re-finds the minimap when it's lost."""
         now = time.time()
         if not hud.roblox_found():
-            return "no-roblox"
+            return "roblox-elsewhere" if hud.roblox_elsewhere() else "no-roblox"
         if hud.looks_blank(img):
             return "no-permission"
         lost = getattr(self, "route_px", 0) == 0 and getattr(self, "road_px", 0) < 15
@@ -786,7 +816,7 @@ class Driver(threading.Thread):
         cfg = self.app.cfg
         if not self.running and not hud.roblox_found():
             self.status = self.status if self.status != "Idle" else "Waiting for Roblox…"
-            self.map_problem = "no-roblox"
+            self.map_problem = "roblox-elsewhere" if hud.roblox_elsewhere() else "no-roblox"
             return
         if getattr(self, "_want_locate", True) and hud.roblox_found():
             self._want_locate = False
@@ -1569,7 +1599,8 @@ GUIDE = [
     ("i", ("Map not found", "Press Find minimap, or hover the minimap corners and press F8 / F9.")),
     ("i", ("Can't see the screen", "Allow Screen Recording for CH Trucking in System Settings -> Privacy & Security, then reopen the app.")),
     ("i", ("Keys don't work", "Allow Accessibility for CH Trucking in the same place.")),
-    ("i", ("Updates", "The app checks for updates and installs them with one click.")),
+    ("i", ("Updates", "The app checks your site every few minutes. A new version shows an announcement with what's new and an Install now button (it waits until you're not driving).")),
+    ("i", ("Fullscreen Roblox", "Works with Roblox fullscreen: the window floats on top of the game on every Space (Session page option), so clicking it doesn't switch you away. Or just press F10 while in the game.")),
 ]
 
 

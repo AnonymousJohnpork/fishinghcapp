@@ -4,6 +4,12 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.3.04 (2026-11-21): Update announcements + fullscreen Roblox
+- New version announcement: a window with what's new and an Install now button, plus a macOS notification (waits until you're not driving)
+- Checks for updates every 3 minutes (was every 6 hours) - each check is only a few hundred bytes
+- Works with fullscreen Roblox: the app's window floats on top of the game on every Space, so clicking it doesn't switch you away (option on the Session page)
+- Tells you when Roblox is fullscreen in another Space instead of saying it can't find it
+
 ### vA1.3.03 (2026-11-21): Faster update alerts
 - Checks your website for a new version every 3 minutes (was every 6 hours), so new versions show up within minutes
 - The update bar appears again for each new version, and the Dock icon bounces if the window is in the background

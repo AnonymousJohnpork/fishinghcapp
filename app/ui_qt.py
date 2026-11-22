@@ -424,6 +424,12 @@ class Window(QMainWindow):
         top.setChecked(self.cfg.get("always_on_top", True))
         top.toggled.connect(self.set_on_top)
         vl.addWidget(top)
+        fs = QCheckBox("Show over fullscreen Roblox (hides the Dock icon)")
+        fs.setToolTip("The window appears on top of fullscreen Roblox and on every Space, so clicking it never "
+                      "switches you away from the game")
+        fs.setChecked(self.cfg.get("over_fullscreen", True))
+        fs.toggled.connect(self.set_over_fullscreen)
+        vl.addWidget(fs)
         lay.addWidget(v)
 
     def page_learn(self, lay):
@@ -659,6 +665,54 @@ class Window(QMainWindow):
         self.set_cfg("always_on_top", bool(on))
         self.setWindowFlag(Qt.WindowStaysOnTopHint, bool(on))
         self.show()
+        QTimer.singleShot(100, self.apply_fullscreen_overlay)
+
+    def set_over_fullscreen(self, on):
+        self.set_cfg("over_fullscreen", bool(on))
+        self.apply_fullscreen_overlay()
+
+    def apply_fullscreen_overlay(self):
+        if QGuiApplication.platformName() != "cocoa":       # only on a real Mac screen (not the build check)
+            return
+        core.float_over_fullscreen(self.winId(), bool(self.cfg.get("over_fullscreen", True)))
+
+    # ---------------------------------------------------------------- update announcement
+    def announce_update(self, info):
+        """A new version was found: notification + a 'what's new' announcement (not while driving)."""
+        ver = info["version"]
+        core.notify("CH Trucking update", f"{ver} is available. Open CH Trucking to install it.")
+
+        def work():
+            notes = []
+            try:
+                import json as _json
+                data, _ = core.updater._fetch(self.site.base + "changelog.json", 256 * 1024) if self.site.base \
+                    else (b"{}", None)
+                for r in (_json.loads(data).get("app") or []):
+                    if r.get("version") == ver:
+                        notes = [str(r.get("title", ""))] + [str(c) for c in r.get("changes", [])][:12]
+                        break
+            except Exception:
+                pass
+            self._pending_announce = (ver, notes)
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_announcement(self):
+        ver, notes = self._pending_announce
+        self._pending_announce = None
+        box = QMessageBox(self)
+        box.setWindowTitle("Update available")
+        box.setIconPixmap(QPixmap(os.path.join(core.HERE, "AppIcon.png")).scaled(64, 64, Qt.KeepAspectRatio,
+                                                                                  Qt.SmoothTransformation))
+        box.setText(f"<b>CH Trucking {ver} is available</b><br>You have {core.APP_VERSION}.")
+        if notes:
+            title, changes = notes[0], notes[1:]
+            box.setInformativeText(f"<b>{title}</b><ul>" + "".join(f"<li>{c}</li>" for c in changes) + "</ul>")
+        inst = box.addButton("Install now", QMessageBox.AcceptRole)
+        box.addButton("Later", QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is inst:
+            self.install_update(confirm=False)
 
     def ask(self, title, text):
         return QMessageBox.question(self, title, text) == QMessageBox.Yes
@@ -806,11 +860,11 @@ class Window(QMainWindow):
         threading.Thread(target=work, daemon=True).start()
         QTimer.singleShot(5 * 60 * 1000 if sess.active else 10 * 60 * 1000, self.site_loop)
 
-    def install_update(self):
+    def install_update(self, confirm=True):
         info = self.upd_info
         if not info or self.upd_busy:
             return
-        if not self.ask("Install update", f"Install CH Trucking {info['version']}?\n\nDriving stops, the update is "
+        if confirm and not self.ask("Install update", f"Install CH Trucking {info['version']}?\n\nDriving stops, the update is "
                         "downloaded and checked, then the app restarts by itself."):
             return
         self.driver.stop("Updating", sound=None)
@@ -848,8 +902,11 @@ class Window(QMainWindow):
             if getattr(self, "_upd_shown", None) != self.upd_info["version"]:   # each new version shows once
                 self._upd_shown = self.upd_info["version"]
                 self.banner.show()
+                self.announce_update(self.upd_info)
                 if not self.isActiveWindow():
                     QApplication.alert(self, 0)                                 # bounce the Dock icon
+        if getattr(self, "_pending_announce", None) and not self.driver.running and not self.upd_busy:
+            self.show_announcement()                  # waits until you're not driving
         if self.upd_msg:
             self.upd_status.setText(self.upd_msg)
         st = self.site_status
@@ -895,6 +952,8 @@ class Window(QMainWindow):
         msgs = {"no-permission": "Can't see the screen: allow Screen Recording for CH Trucking in System Settings → "
                                  "Privacy & Security, then quit and reopen the app.",
                 "no-roblox": "Roblox isn't visible on this screen. Bring Roblox to the front.",
+                "roblox-elsewhere": "Roblox is fullscreen in another Space. Switch to Roblox: this window floats "
+                                    "on top of it there and keeps reading the game (press F10 to drive).",
                 "no-minimap": "Can't find the minimap. Make sure it's showing, then press Find minimap."}
         self.health.setText(msgs.get(prob, ""))
         self.health_btn.setText("Open settings" if prob == "no-permission" else "Find minimap")
@@ -994,6 +1053,7 @@ def main(core_module):
         return 1
     win = Window()
     win.show()
+    QTimer.singleShot(300, win.apply_fullscreen_overlay)
     if splash:
         splash.finish(win)
     if os.environ.get("CH_SMOKE") == "1":            # automatic build check: open, render, screenshot, quit
