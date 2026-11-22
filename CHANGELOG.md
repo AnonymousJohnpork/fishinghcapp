@@ -4,6 +4,12 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.4.01 (2026-11-21): Smarter tension + inventory alerts
+- Tension control watches how fast the tension is rising (it speeds up as the bar gets redder) and lets go early enough, 45 readings a second
+- Phone alert for every fish caught; a session starts by itself when you start fishing so alerts always arrive
+- Checks inventory space after each catch (opens and closes the inventory with G): phone alert when it's nearly full, stops fishing when it's full
+- Fishing page shows your inventory units and has settings for the inventory check
+
 ### vA1.4.00 (2026-11-21): Fishing
 - New Fishing mode (now the main page): casts towards the sea, waits for a bite, reels the fish in and casts again
 - Reads the fishing panel 30 times a second: holds reel while the tension is safe, lets go before the red line, eases off when the fish is about to run and lets go completely while it runs

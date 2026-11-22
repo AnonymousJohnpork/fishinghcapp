@@ -114,6 +114,12 @@ def read_panel(img, cache=None):
         x += 1
     fill_end = x
     out["tension"] = max(0.0, (fill_end - start) / span)
+    # overall colour of the fill: share of red vs green (the bar turns redder as it gets touchier)
+    if fill_end - start >= 6:
+        e = z[max(0, ty - 1):ty + 2, start:fill_end].reshape(-1, 3).astype(float).mean(axis=0)
+        out["hue"] = float(e[0] / max(1.0, e[0] + e[1]))
+    else:
+        out["hue"] = None
     if best_blue:
         out["progress"] = max(0.0, min(1.05, (best_blue[1] - start) / track))
     # mood from the colour at the start of the tension fill
@@ -134,24 +140,56 @@ def read_panel(img, cache=None):
 
 
 class Reeler:
-    """Decides, frame by frame, whether to hold the reel button. Learns safer limits after an escape."""
+    """
+    Decides, frame by frame, whether to hold the reel button.
+    Tension speeds up as the bar gets redder, so it doesn't just look at where the tension IS, but where it
+    WILL BE a moment from now (speed x reaction time, longer when the bar is red), and lets go early enough.
+    Learns safer limits after an escape.
+    """
 
-    def __init__(self, limit_hi=0.78, limit_lo=0.62):
+    LAG = 0.22                                     # s: screen capture + key press + game reaction
+
+    def __init__(self, limit_hi=0.78, limit_lo=0.60):
         self.hi, self.lo = limit_hi, limit_lo
         self.holding = False
+        self.hist = []                             # (time, tension)
+        self.speed = 0.0                           # tension per second (smoothed)
+        self.peak_speed = 0.0
 
-    def step(self, st):
+    def reset(self):
+        self.holding, self.hist, self.speed, self.hues, self.red = False, [], 0.0, [], 0.0
+
+    def step(self, st, now=None):
+        import time as _t
+        now = _t.time() if now is None else now
         t, mood = st["tension"], st["mood"]
+        # "redder than usual": compare the fill colour with how it looked earlier in this fight
+        hue = st.get("hue")
+        red = 0.0
+        if hue is not None and mood == "reel":
+            self.hues = (getattr(self, "hues", []) + [hue])[-120:]
+            base = sorted(self.hues)[len(self.hues) // 4]          # a typical calm reading
+            red = max(0.0, min(1.0, (hue - base) * 5))
+        self.red = red
+        self.hist = [h for h in self.hist if now - h[0] < 0.3] + [(now, t)]
+        if len(self.hist) >= 3 and self.hist[-1][0] - self.hist[0][0] > 0.05:
+            v = (self.hist[-1][1] - self.hist[0][1]) / (self.hist[-1][0] - self.hist[0][0])
+            self.speed = self.speed * 0.5 + v * 0.5
+        if self.holding:
+            self.peak_speed = max(self.peak_speed * 0.98, self.speed)
+        # where the tension will be by the time a "let go" takes effect (longer look-ahead when red)
+        ahead = t + max(0.0, self.speed) * self.LAG * (1.0 + 1.5 * red)
+        hi = self.hi - 0.10 * red                  # red bar = touchy: stop earlier
         if mood == "run":                          # "Ease off, it's running!" - let go completely
             self.holding = False
         elif mood == "warn":                       # "It's about to run" - ease off early, keep tension low
-            self.holding = t < self.lo * 0.55
+            self.holding = ahead < self.lo * 0.55
         else:
-            if self.holding and t >= self.hi:
+            if self.holding and (t >= hi or ahead >= hi):
                 self.holding = False
-            elif not self.holding and t <= self.lo:
-                self.holding = True
-        if t >= 0.92:                              # never near the red line
+            elif not self.holding and t <= self.lo and self.speed <= 0.15:
+                self.holding = True                # only grab again once it has settled / is falling
+        if t >= 0.90 or ahead >= 0.93:             # never near the red line
             self.holding = False
         return self.holding
 
@@ -212,6 +250,7 @@ class Fisher(threading.Thread):
     def start_fishing(self):
         self.running, self.state, self.started = True, "CASTING", self.started or time.time()
         self.status = "Fishing"
+        self.io.ensure_session()                    # phone alerts need a session: start one if needed
 
     def stop_fishing(self, why="Stopped"):
         self.running = False
@@ -230,7 +269,7 @@ class Fisher(threading.Thread):
             except Exception as e:                  # never leave the button held
                 self.stop_fishing(f"Error: {e}")
             busy = self.running and self.state == "REELING"
-            idle = 0.3 if not self.running else (1 / 30 if busy else 0.1)
+            idle = 0.3 if not self.running else (1 / 45 if busy else 0.1)   # 45x a second while reeling
             time.sleep(max(0.0, idle - (time.time() - t0)))
 
     def tick(self, now):
@@ -244,9 +283,10 @@ class Fisher(threading.Thread):
         if st["visible"] and (self.state == "REELING" or self._vis_n >= 3):   # 3 frames in a row: really there
             if self.state != "REELING":
                 self.state, self.max_progress = "REELING", 0.0
+                self.reel.reset()
                 self.io.event("Fish on!", "A fish is on the line - reeling it in.", quiet=True)
             self.max_progress = max(self.max_progress, st["progress"])
-            hold = self.reel.step(st)
+            hold = self.reel.step(st, now)
             self.io.reel(hold)
             self.status = (f"Reeling - progress {st['progress'] * 100:.0f}%, tension {st['tension'] * 100:.0f}%"
                            + {"warn": " (about to run: easing off)", "run": " (it's running: letting go)"}.get(
@@ -268,7 +308,9 @@ class Fisher(threading.Thread):
                 self.last_fish = name
                 self.state, self.status = "CAUGHT", "Caught " + (name or "a fish") + "!"
                 self.io.catch_popup(name)
-                self.io.event("Fish caught", f"You landed {name or 'a fish'}. Total this session: {self.caught}.")
+                self.io.event("Fish caught", f"You landed {name or 'a fish'}. Total this session: {self.caught}.",
+                              priority=4)
+                self._check_inv = cfg.get("inv_check", True)
             else:
                 self.escaped += 1
                 self.reel.escaped()
@@ -278,6 +320,11 @@ class Fisher(threading.Thread):
             self._after_t = now
             return
         if self.state == "CAUGHT":
+            if getattr(self, "_check_inv", False) and now - self._after_t > 1.0:
+                self._check_inv = False
+                self.check_inventory(cfg)
+                if not self.running:
+                    return
             if now - self._after_t > cfg.get("fish_pause", 2.0):
                 self.state = "CASTING"
             return
@@ -293,7 +340,27 @@ class Fisher(threading.Thread):
                 self.status = "No bite - casting again"
                 self.state = "CASTING"
 
+    def check_inventory(self, cfg):
+        """Open the inventory (G), read 'NN units used / MM units', close it (G). Alerts when nearly full."""
+        self.status = "Checking inventory space"
+        got = self.io.check_inventory()
+        if not got:
+            return
+        used, total = got
+        self.inventory = (used, total)
+        pct = used / max(1, total) * 100
+        warn = cfg.get("inv_warn_pct", 85)
+        if used >= total:
+            self.io.event("Inventory full", f"Inventory is full ({used}/{total} units). Fishing stopped - "
+                          "sell or store your fish.", priority=5)
+            self.stop_fishing(f"Inventory full ({used}/{total} units) - stopped")
+        elif pct >= warn and getattr(self, "_inv_warned", None) != used:
+            self._inv_warned = used
+            self.io.event("Inventory nearly full", f"Inventory {used}/{total} units ({pct:.0f}%). Make room soon.",
+                          priority=4)
+
     def summary(self):
         mins = max(1e-6, (time.time() - self.started) / 60) if self.started else 0
         rate = self.caught / (mins / 60) if mins else 0
-        return {"caught": self.caught, "escaped": self.escaped, "per_hour": rate, "last": self.last_fish}
+        return {"caught": self.caught, "escaped": self.escaped, "per_hour": rate, "last": self.last_fish,
+                "inventory": getattr(self, "inventory", None)}

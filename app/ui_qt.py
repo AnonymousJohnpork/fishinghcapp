@@ -309,7 +309,10 @@ class Window(QMainWindow):
                            "3. When the fishing panel shows, it holds the reel button while the tension is "
                            "comfortable and lets go before the red line. \"About to run\": it eases off early. "
                            "\"It's running\": it lets go completely.\n"
-                           "4. Progress full = caught: a pop-up shows, your phone gets an alert, and it casts again.\n"
+                           "4. Progress full = caught: a pop-up shows, your phone gets an alert, it checks your "
+                           "inventory space (G), and casts again. Nearly full: phone alert. Full: it stops.\n"
+                           "Tension climbs faster when the bar is red, so it watches how fast it's rising and lets "
+                           "go early enough - not just when it's already high.\n"
                            "After an escape it reels more carefully; clean catches speed it back up.", "dim", wrap=True))
         lay.addWidget(hw)
 
@@ -326,6 +329,10 @@ class Window(QMainWindow):
                     lambda v: self.set_cfg("fish_pause", round(v, 1)))
         self.slider(g, 3, "Cast again if no bite after (s)", 10, 180, 5, lambda: self.cfg.get("fish_recast_s", 45),
                     lambda v: self.set_cfg("fish_recast_s", int(v)))
+        inv = self.flag("Check inventory space after each catch (presses G twice)", "inv_check")
+        g.addWidget(inv, 4, 0, 1, 3)
+        self.slider(g, 5, "Phone alert when inventory is (%) full", 50, 100, 5,
+                    lambda: self.cfg.get("inv_warn_pct", 85), lambda v: self.set_cfg("inv_warn_pct", int(v)))
         g.setColumnStretch(1, 1)
         sg.addLayout(g)
         tb = QPushButton("Test cast now")
@@ -350,7 +357,10 @@ class Window(QMainWindow):
         self.fish_reel.setText(("reeling" if f.io.held else "letting go") if f.state == "REELING" else "")
         sm = f.summary()
         self.fish_stats.setText(f"{sm['caught']} caught · {sm['escaped']} got away · {sm['per_hour']:.0f} per hour")
-        self.fish_last.setText(f"Last catch: {sm['last']}" if sm["last"] else "")
+        inv = sm.get("inventory")
+        self.fish_last.setText("   ".join(x for x in (
+            f"Last catch: {sm['last']}" if sm["last"] else "",
+            f"Inventory: {inv[0]}/{inv[1]} units ({inv[0] / max(1, inv[1]) * 100:.0f}%)" if inv else "") if x))
         self.fish_health.setText("" if core.hud.roblox_found() else
                                  ("Roblox is fullscreen in another Space - switch to it." if core.hud.roblox_elsewhere()
                                   else "Roblox isn't visible on this screen."))

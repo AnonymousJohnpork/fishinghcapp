@@ -65,7 +65,7 @@ def load_modules():
     import route_memory as _route_memory
     learn, route_memory = _learn, _route_memory
 
-APP_VERSION = "vA1.4.00"
+APP_VERSION = "vA1.4.01"
 RELEASE_STAGE = "Alpha"          # shown next to the version; APP_VERSION itself stays plain for update checks
 APP_LABEL = f"{APP_VERSION} {RELEASE_STAGE}"
 UPDATE_EVERY_S = 180             # check the website for a new version every 3 minutes (downloads.json is ~300 bytes)
@@ -124,6 +124,8 @@ DEFAULT_CONFIG = {
     "cast_hold": 0.6,                 # seconds to hold when casting
     "fish_pause": 2.0,                # seconds after a catch before casting again
     "fish_recast_s": 45,              # no bite after this many seconds: cast again
+    "inv_check": True,                # after each catch: open inventory (G), read the units, close it
+    "inv_warn_pct": 85,               # phone alert when inventory is this full
     "over_fullscreen": True,          # show the window on top of fullscreen Roblox (all Spaces)
     "limit_mode": "Read signs",       # Read signs (remembered until the next sign) / Manual / Off (top speed)
     "manual_limit": 35,
@@ -326,8 +328,41 @@ class FishIO:
         self.app.fish_popup = (time.time(), name)        # shown by the window
         beep("Glass")
 
-    def event(self, title, msg, quiet=False):
-        self.app.session.event(title, msg, tags=["fish"], priority=2 if quiet else 3)
+    def event(self, title, msg, quiet=False, priority=None):
+        if priority is None:
+            priority = 2 if quiet else 3
+        self.app.session.event(title, msg, tags=["fish"], priority=priority)
+
+    def ensure_session(self):
+        if not self.app.session.active:
+            self.app.session.start()
+
+    def check_inventory(self):
+        """Press G, read 'NN units used / MM units' from the inventory window, press G again. (used, total)."""
+        if not hud.HAVE_OCR:
+            return None
+        import re
+        win = hud.window_bounds()
+        self.keys.set(5, True); time.sleep(0.05); self.keys.set(5, False)          # G = open inventory
+        try:
+            for _ in range(4):                                                     # give the window time to open
+                time.sleep(0.35)
+                img = hud.grab_pts(self._sct(), hud.frame_region(win, (0.15, 0.15, 0.95, 0.85)), 1.0)
+                lines = hud.ocr_lines(img, upscale=1, fast=False)
+                # your inventory is the left window (a boat's inventory may show on the right)
+                used = [(b[0], b, int(m.group(1))) for t, b in lines
+                        for m in [re.search(r"(\d+)\s*units?\s*used", t, re.I)] if m]
+                if not used:
+                    continue
+                x, ub, n = min(used)
+                totals = [(abs(b[0] - ub[0]) + abs(b[1] - ub[3]), int(m.group(1))) for t, b in lines
+                          for m in [re.search(r"/\s*(\d+)\s*units?", t, re.I)] if m]
+                if totals:
+                    return n, min(totals)[1]
+            return None
+        finally:
+            time.sleep(0.1)
+            self.keys.set(5, True); time.sleep(0.05); self.keys.set(5, False)      # G = close it
 
 
 def notify(title, text):
@@ -1667,6 +1702,9 @@ GUIDE = [
     ("i", ("Casting", "It aims the mouse at open water and casts. No bite after a while (Fishing settings): it casts again.")),
     ("i", ("Reeling", "When the fishing panel shows it holds the reel button while the tension is comfortable and lets go before the red line. 'About to run': it eases off early. 'It's running': it lets go completely.")),
     ("i", ("Caught", "Progress bar full = fish caught: a pop-up shows in the app, your phone gets an alert with the fish's name, then it casts a new line towards the sea.")),
+    ("i", ("Tension", "Tension climbs faster as the bar gets redder. The app reads the bar 45 times a second, works out how fast it's rising, and lets go early enough to stay clear of the red line.")),
+    ("i", ("Phone alerts", "Every catch sends a phone alert (a session starts by itself when you start fishing).")),
+    ("i", ("Inventory", "After each catch it opens the inventory (G), reads 'units used', and closes it. Nearly full: phone alert. Full: it stops fishing and tells you.")),
     ("i", ("Escapes", "If a fish gets away it reels more carefully; clean catches speed it back up.")),
     ("i", ("Reel button", "Fishing settings: Left mouse (default), Space or E, whichever the game uses to reel.")),
     ("h", "Getting started (trucking)"),

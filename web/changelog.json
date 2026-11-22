@@ -1,6 +1,17 @@
 {
   "app": [
     {
+      "version": "vA1.4.01",
+      "date": "2026-11-21",
+      "title": "Smarter tension + inventory alerts",
+      "changes": [
+        "Tension control watches how fast the tension is rising (it speeds up as the bar gets redder) and lets go early enough, 45 readings a second",
+        "Phone alert for every fish caught; a session starts by itself when you start fishing so alerts always arrive",
+        "Checks inventory space after each catch (opens and closes the inventory with G): phone alert when it's nearly full, stops fishing when it's full",
+        "Fishing page shows your inventory units and has settings for the inventory check"
+      ]
+    },
+    {
       "version": "vA1.4.00",
       "date": "2026-11-21",
       "title": "Fishing",
