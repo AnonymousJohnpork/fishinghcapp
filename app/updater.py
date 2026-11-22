@@ -224,49 +224,73 @@ class Updater:
         log = os.path.join(os.environ.get("HC_DATA_DIR", tempfile.gettempdir()), "update.log")
         want = self.current_offer_version or ""
         script = os.path.join(os.path.dirname(new_app), "swap.sh")
-        with open(script, "w") as f:
-            f.write('''#!/bin/bash
-PID="$1"; OLD="$2"; NEW="$3"; TARGET="$4"; LOG="$5"; WANT="$6"; BACKUP="$TARGET.previous"
+        write_swap_scripts(os.path.dirname(new_app))
+        subprocess.Popen(["/bin/bash", script, str(os.getpid()), old, new_app, target, log, want],
+                         start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+# The helper that replaces the app after it quits. Raw strings: the files get exactly this text (an escaped quote
+# lost on the way broke the password step in vA1.6.04-1.6.09: "syntax error near unexpected token `then'").
+SWAP_SH = r'''#!/bin/bash
+PID="$1"; OLD="$2"; NEW="$3"; TARGET="$4"; LOG="$5"; WANT="$6"
+BACKUP="$TARGET.previous-$$"                      # a new name every time: a stuck old copy can't block it
+ADMIN="$(cd "$(dirname "$0")" && pwd)/admin.sh"
+OSA="${HC_OSASCRIPT:-/usr/bin/osascript}"
 exec >>"$LOG" 2>&1
 echo "=== $(date) update to $WANT: $OLD -> $TARGET"
 for i in $(seq 1 300); do kill -0 "$PID" 2>/dev/null || break; sleep 0.2; done   # up to 60 s (it saves first)
 /usr/bin/xattr -dr com.apple.quarantine "$NEW" 2>/dev/null
 version_of() { grep -m1 -o 'APP_VERSION = "[^"]*"' "$1/Contents/Resources/hc_driver.py" 2>/dev/null | cut -d'"' -f2; }
 swap() {
-  [ -d "$NEW" ] || return 0                       # already moved in (a second try must not undo it)
-  rm -rf "$BACKUP" 2>/dev/null
+  [ -d "$NEW" ] || return 0
   if [ -d "$TARGET" ]; then mv "$TARGET" "$BACKUP" || return 1; fi
   mv "$NEW" "$TARGET" || { [ -d "$BACKUP" ] && mv "$BACKUP" "$TARGET"; return 1; }
-  rm -rf "$BACKUP" 2>/dev/null || echo "(couldn't delete the old copy yet: $BACKUP)"
-  return 0                                        # the new app is in place: that's what counts
+  return 0
 }
 if ! swap; then
-  echo "normal swap failed - asking for permission"
-  /usr/bin/osascript -e "do shell script \"if [ -d '$NEW' ]; then rm -rf '$BACKUP'; [ -d '$TARGET' ] && mv '$TARGET' '$BACKUP'; mv '$NEW' '$TARGET'; fi; [ -d '$TARGET' ] || mv '$BACKUP' '$TARGET'; chown -R $(id -u) '$TARGET'\" with administrator privileges" || echo "permission refused"
-fi
-# the old copy left behind (owned by the system after a .pkg install): remove it with permission, once
-if [ -d "$BACKUP" ] && [ "$(version_of "$TARGET")" = "$WANT" ]; then
-  rm -rf "$BACKUP" 2>/dev/null || /usr/bin/osascript -e "do shell script \"rm -rf '$BACKUP'; chown -R $(id -u) '$TARGET'\" with administrator privileges" || true
+  echo "normal swap failed - asking for your password"
+  "$OSA" -e "do shell script \"/bin/bash '$ADMIN' swap '$NEW' '$TARGET' '$BACKUP' $(id -u)\" with administrator privileges" || echo "permission refused"
 fi
 [ -d "$TARGET" ] || { [ -d "$BACKUP" ] && mv "$BACKUP" "$TARGET"; }   # never leave you without an app
-# renamed app (CH Trucking.app -> CH Fishing.app): remove the old copy once the new one is in place
+for d in "$TARGET".previous*; do [ -e "$d" ] && rm -rf "$d" 2>/dev/null; done
+LEFT="$(ls -d "$TARGET".previous* 2>/dev/null | head -1)"
+if [ -n "$LEFT" ] && [ "$(version_of "$TARGET")" = "$WANT" ]; then
+  echo "old copies owned by the system - asking for your password once to remove them"
+  "$OSA" -e "do shell script \"/bin/bash '$ADMIN' clean '' '$TARGET' '' $(id -u)\" with administrator privileges" || echo "(still there: $LEFT)"
+fi
 if [ -d "$TARGET" ] && [ "$OLD" != "$TARGET" ] && [ -d "$OLD" ] && [[ "$OLD" != *AppTranslocation* ]] && [[ "$OLD" == *.app ]]; then
   rm -rf "$OLD"
 fi
 GOT="$(version_of "$TARGET")"
 echo "installed version: $GOT"
-ls -ld "$TARGET" "$BACKUP" 2>/dev/null
 if [ -n "$WANT" ] && [ "$GOT" != "$WANT" ]; then
   echo "FAILED"; touch "$(dirname "$LOG")/update-failed"
 else
   rm -f "$(dirname "$LOG")/update-failed"
 fi
 /usr/bin/xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null
-/usr/bin/open "$TARGET"
-''')
-        os.chmod(script, 0o700)
-        subprocess.Popen(["/bin/bash", script, str(os.getpid()), old, new_app, target, log, want],
-                         start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+[ -n "$HC_NO_OPEN" ] || /usr/bin/open "$TARGET"
+'''
+
+# run with your password (macOS asks): move the new app in, remove old copies, give the app back to you
+ADMIN_SH = r'''#!/bin/bash
+ACT="$1"; NEW="$2"; TARGET="$3"; BACKUP="$4"; U="$5"
+if [ "$ACT" = swap ] && [ -d "$NEW" ]; then
+  if [ -d "$TARGET" ]; then mv "$TARGET" "$BACKUP"; fi
+  mv "$NEW" "$TARGET" || { [ -d "$BACKUP" ] && mv "$BACKUP" "$TARGET"; }
+fi
+[ -d "$TARGET" ] && rm -rf "$TARGET".previous*
+[ -d "$TARGET" ] && [ -n "$U" ] && chown -R "$U" "$TARGET"
+exit 0
+'''
+
+
+def write_swap_scripts(folder):
+    for name, text in (("swap.sh", SWAP_SH), ("admin.sh", ADMIN_SH)):
+        path = os.path.join(folder, name)
+        with open(path, "w") as f:
+            f.write(text)
+        os.chmod(path, 0o700)
 
 
 class SiteLink:

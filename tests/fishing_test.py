@@ -480,6 +480,15 @@ checks += [("manual mode: the app presses nothing", mio.reel_calls == 0),
            ("manual mode: back to normal when switched off", (mf.stop_manual(), mf.state)[1] == "IDLE"
             and not mf.manual)]
 
+# the update helper the app really writes must be valid bash (vA1.6.04-1.6.09 wrote a broken password step:
+# "syntax error near unexpected token `then'") - and its admin step must not depend on nested quotes surviving
+import subprocess as _sp  # noqa: E402
+import updater as _upd  # noqa: E402
+_ud = tempfile.mkdtemp()
+_upd.write_swap_scripts(_ud)
+checks.append(("update helper scripts the app writes are valid bash",
+               all(_sp.run(["bash", "-n", os.path.join(_ud, n)]).returncode == 0 for n in ("swap.sh", "admin.sh"))
+               and "previous-$$" in open(os.path.join(_ud, "swap.sh")).read()))
 # learning from every fight
 import fish_memory as _fm  # noqa: E402
 import tempfile as _tf  # noqa: E402

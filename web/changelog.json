@@ -1,6 +1,16 @@
 {
   "app": [
     {
+      "version": "vA1.6.10",
+      "date": "2026-11-22",
+      "title": "Updates install properly",
+      "changes": [
+        "Fixed: updates didn't install - an old copy left in Applications (owned by the system after the installer package) blocked every update, and the password step meant to clear it had a quoting bug",
+        "Each update now uses a new backup name, so a stuck old copy can never block it; old copies are removed after a successful update (one password prompt)",
+        "If you cancel the password prompt, your current app stays in place and working, and the app tells you the update didn't install"
+      ]
+    },
+    {
       "version": "vA1.6.09",
       "date": "2026-11-22",
       "title": "Manual mode + update fix",

@@ -4,6 +4,11 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.6.10 (2026-11-22): Updates install properly
+- Fixed: updates didn't install - an old copy left in Applications (owned by the system after the installer package) blocked every update, and the password step meant to clear it had a quoting bug
+- Each update now uses a new backup name, so a stuck old copy can never block it; old copies are removed after a successful update (one password prompt)
+- If you cancel the password prompt, your current app stays in place and working, and the app tells you the update didn't install
+
 ### vA1.6.09 (2026-11-22): Manual mode + update fix
 - New Manual mode (Fishing page / 'Manual' in the corner window): a session runs - code, phone dashboard, alerts, stats - but you do everything and the app presses nothing; it learns from how you cast (hold, aim, how fast you get a bite) and how you reel (where you ease off, let go and press again), and how hard each fish pulls
 - Updates can't be fooled by a cache any more: the app asks for the version list and the update file with a unique address, so an old cached copy (it was offering vA1.4.09) can never be used
