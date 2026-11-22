@@ -345,10 +345,8 @@ class Window(QMainWindow):
         self.nav.setObjectName("sidebar")
         self.nav.setIconSize(QSize(18, 18))
         self.PAGES = ("Fishing", "Boats", "Stats", "Session", "Learn", "Settings", "Guide")
-        icons = {"Fishing": "🎣", "Boats": "⛵", "Stats": "📊", "Session": "📱", "Learn": "🧠", "Settings": "⚙️",
-                 "Guide": "📖"}
         for name in self.PAGES:
-            it = QListWidgetItem(f"{icons[name]}   {name}", self.nav)
+            it = QListWidgetItem(name, self.nav)
             it.setData(Qt.UserRole, name)
         sl_.addWidget(self.nav, 1)
         sc_ = QFrame()
@@ -455,7 +453,7 @@ class Window(QMainWindow):
         row.addWidget(ex, 1)
         hd = QPushButton("Hide")
         hd.setObjectName("ghost")
-        hd.setToolTip("Hide this window - fishing and your session keep going. F9 or the 🐟 in the menu bar brings it back.")
+        hd.setToolTip("Hide this window - fishing and your session keep going. F9 or the fish icon in the menu bar brings it back.")
         hd.clicked.connect(self.hide_window)
         row.addWidget(hd, 1)
         lay.addLayout(row)
@@ -624,7 +622,7 @@ class Window(QMainWindow):
                      "MANUAL": "Manual mode (you play)", "MANUAL_REEL": "Manual: you're reeling"}
             self.mini_title.setText(names.get(f.state, f.state))
             self.mini_code.setText(self.code_text())
-            self.mini_big.setText(f"{f.caught} 🐟")
+            self.mini_big.setText(f"{f.caught} caught")
             self.mini_status.setText(f.status)
             self.mini_bar.setValue(int(min(1.0, f.panel.get("tension", 0) if f.state in ("REELING", "MANUAL_REEL") else 0) * 100))
             want = {"warn": "t_warn", "run": "t_run"}.get((f.panel or {}).get("mood"), "t_reel")
@@ -687,7 +685,7 @@ class Window(QMainWindow):
         left.addLayout(st_row)
         left.addWidget(self.fish_status)
         row.addLayout(left, 1)
-        self.fish_count = label("0 🐟", "big")
+        self.fish_count = label("0", "big")
         self.fish_count.setAlignment(Qt.AlignRight)
         row.addWidget(self.fish_count)
         tl.addLayout(row)
@@ -1433,7 +1431,7 @@ class Window(QMainWindow):
             self._watch_t = now
             self.refresh_watch_panel()
         self.fish_status.setText(f.status)
-        self.fish_count.setText(f"{f.caught} 🐟")
+        self.fish_count.setText(str(f.caught))
         st = f.panel if f.state in ("REELING", "MANUAL_REEL") else {"tension": 0, "progress": 0, "mood": None}
         self.fish_prog.setValue(int(min(1.0, st["progress"]) * 100))
         self.fish_tens.setValue(int(min(1.0, st["tension"]) * 100))
@@ -1480,7 +1478,7 @@ class Window(QMainWindow):
         if self.fish_popup:
             t, name = self.fish_popup
             self.fish_popup = None
-            self.show_toast("🎣  Fish caught!", name or "Nice catch.")
+            self.show_toast("Fish caught!", name or "Nice catch.")
         if now - getattr(self, "_stats_t", now - 60) > 300:             # every 5 minutes: everything to the database
             self._stats_t = now
             self.sync_stats()
