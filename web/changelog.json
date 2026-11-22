@@ -6,7 +6,9 @@
       "title": "Fix: fishing stopped after each catch",
       "changes": [
         "Fixed: fishing stopped after every catch with 'Object of type bool is not JSON serializable' (a fight-record value couldn't be saved)",
-        "Learning and logging after a catch can no longer stop fishing - if one ever fails, it's noted and fishing carries on"
+        "Learning and logging after a catch can no longer stop fishing - if one ever fails, it's noted and fishing carries on",
+        "Reads the orange 'It's about to run. Get ready!' tension bar from its colours (it can come at only ~40% tension) and reels slowly and carefully through it, instead of treating it as normal reeling",
+        "The corner window's numbers keep up while reeling (they lagged about a second behind)"
       ]
     },
     {

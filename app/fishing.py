@@ -159,16 +159,26 @@ def read_panel(img, cache=None):
         out["hue"] = None
     if best_blue:
         out["progress"] = max(0.0, min(1.05, (best_blue[1] - start) / track))
-    # mood from the colour at the start of the tension fill
+    # mood from the colours of the tension fill. The game shifts the whole gradient warmer as the fish gets
+    # ready to run: calm = green -> yellow (~40% of the fill orange/red), "It's about to run. Get ready!" =
+    # olive -> orange (~62-67%), "Ease off, it's running!" = dark brown -> red (~80%+). Measured on the screens
+    # of 2026-11-22: the orange warning can come at only ~40% tension - it's the fish, not just the tension.
     px = z[ty, min(start + 3, mx - 2)]
     pr, pg, pb = int(px[0]), int(px[1]), int(px[2])
+    warm = None
+    if fill_end - start >= 12:
+        row = z[max(0, ty - 1):ty + 2, start + 2:fill_end - 2].mean(axis=0)
+        R, G = row[:, 0], row[:, 1]
+        warm = float(((R > 140) & (G < R * 0.78)).mean())
+    out["warmth"] = warm
+    out["orange"] = 0.0 if warm is None else float(max(0.0, min(1.0, (warm - 0.45) / 0.17)))
     if fill_end - start < 4:
         out["mood"] = "reel"
-    elif max(pr, pg, pb) < 130:                    # dark brown start: "Ease off, it's running!"
+    elif max(pr, pg, pb) < 130 or (warm is not None and warm >= 0.78):   # "Ease off, it's running!"
         out["mood"] = "run"
-    elif pg > 175 and pr < 150:
-        out["mood"] = "reel"
-    elif pg > 115 and pb < 60 and pg >= pr - 20:
+    elif warm is not None and warm >= 0.52:        # orange: "It's about to run. Get ready!"
+        out["mood"] = "warn"
+    elif warm is None and pg < 185 and pg > 115 and pg >= pr + 20:   # (short fill: by the start colour)
         out["mood"] = "warn"
     else:
         out["mood"] = "reel"
@@ -240,8 +250,12 @@ class Reeler:
             self.hues = (getattr(self, "hues", []) + [hue])[-120:]
             base = sorted(self.hues)[len(self.hues) // 4]          # a typical calm reading
             red = max(0.0, min(1.0, (hue - base) * 5))
-        if mood in ("warn", "run") or t >= 0.6:
+        if mood == "run" or t >= 0.6:
             red = max(red, min(1.0, (t - 0.45) * 3))               # high on the bar = the red end
+        # orange warning ("about to run"): reel slower and carefully - lower zones, lighter clicks, look further
+        orange = float(st.get("orange") or 0.0)
+        careful = 1.0 if mood == "warn" else min(1.0, orange * 1.5)
+        self.careful = careful
         self.red = red
         # speed over a short window - shorter (quicker to react) when it's high / red
         win = 0.15 if (t >= 0.45 or red > 0.3) else 0.3
@@ -269,8 +283,8 @@ class Reeler:
             base = self.strong_at
             self.strength = max(0.0, min(1.0, (self.push - base) / base))
         S = self.strength
-        care = 0.08 * S + (getattr(self, "strong_care", 0.0) if S >= 0.5 else 0.0)
-        lead = self.lead * (1.0 + 0.8 * S)
+        care = 0.08 * S + (getattr(self, "strong_care", 0.0) if S >= 0.5 else 0.0) + 0.10 * careful
+        lead = self.lead * (1.0 + 0.8 * S + 0.5 * careful)
         # The screen shows the tension as it was a moment ago (capture + game delay ~ lead). Predict where it is
         # NOW from our own clicks in that window: held time x how hard this fish pulls, minus the drop while
         # let go. That's what stops a hard-pulling fish shooting into the red before the screen shows it.
@@ -296,11 +310,11 @@ class Reeler:
         was = self.holding
         backing = self.backing
         if not backing:
-            if ahead >= release or mood == "run" or (mood == "warn" and t >= 0.35):
+            if ahead >= release or mood == "run":
                 backing = True
                 self.backs += 1
         else:
-            calm = mood != "run" and not (mood == "warn" and t >= 0.35)
+            calm = mood != "run"
             # reel again once it's back down - before it sinks away (don't wait for it to stop falling)
             if calm and (t <= resume or (t <= resume + 0.05 and self.speed < -0.3)):
                 backing = False
@@ -340,8 +354,8 @@ class Reeler:
                 hi_d = min(hi_d, 0.6)
             self.duty = getattr(self, "duty", 0.7) + 0.6 * (v_goal - self.speed)
             self.duty = max(lo_d, min(hi_d, self.duty))
-            if mood == "warn":
-                self.duty = min(self.duty, 0.15)
+            if careful > 0:                                  # orange: slow, careful clicks
+                self.duty = min(self.duty, 0.45 - 0.25 * careful)
         return self.holding
 
     def press(self, now, period=0.30):
@@ -525,7 +539,8 @@ class Fisher(threading.Thread):
             if self.running:
                 hot = busy and (self.panel.get("tension", 0) >= 0.4 or self.panel.get("mood") in ("warn", "run"))
                 # reeling: as fast as the Mac can read when it's high / red, 60x a second otherwise; ~7x waiting
-                idle = 0.0 if hot else 1 / 60 if busy else 0.15
+                # (a tiny 3 ms pause even when hot: lets the window and key presses keep up)
+                idle = 0.003 if hot else 1 / 60 if busy else 0.15
             else:
                 idle = 0.05 if self.panel.get("visible") else 0.6   # watching you reel by hand
             time.sleep(max(0.0, idle - (time.time() - t0)))
@@ -586,7 +601,7 @@ class Fisher(threading.Thread):
                 self.status = "The bars aren't moving - is Roblox focused? Try another 'Reel with' button."
                 return
             self.status = (f"Reeling - progress {st['progress'] * 100:.0f}%, tension {st['tension'] * 100:.0f}%"
-                           + ({"warn": " (about to run: letting go)", "run": " (it's running: letting go)"}.get(
+                           + ({"warn": " (orange - about to run: reeling slowly)", "run": " (it's running: letting go)"}.get(
                                st["mood"]) or (f" (letting go until {self.reel.resume_at * 100:.0f}%)"
                                                if getattr(self.reel, "backing", False) else
                                                " (easing off)" if st["tension"] >= self.reel.ease else "")))

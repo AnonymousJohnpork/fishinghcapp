@@ -128,6 +128,11 @@ checks = [("night, empty bars: seen, tension 0, reel", (lambda r: r["visible"] a
               shot("panel_day_reel.png"))),
           ("day: fish running detected", shot("panel_day_running.png")["mood"] == "run"),
           ("inventory screen isn't the fishing panel", not shot("no_panel_inventory.png")["visible"]),
+          ("orange warning at 43% tension read as 'about to run' (2026-11-22 screenshot)",
+           (lambda r: r["visible"] and r["mood"] == "warn" and 0.38 < r["tension"] < 0.48 and r["orange"] > 0.6)(
+               shot("panel_orange_warn_43.png"))),
+          ("calm green-yellow bar at 57% stays 'reel'",
+           (lambda r: r["mood"] == "reel" and r["orange"] < 0.3)(shot("panel_clip_calm_57.png"))),
           ("clip: 86% fill right by the red line still read", (lambda r: r["visible"] and 0.8 < r["tension"] < 0.92)(
               shot("panel_clip_warn_86.png"))),
           ("clip: red fill touching the red line still seen (full tension, running)", (lambda c: (
@@ -272,6 +277,51 @@ try:
 except TypeError:
     _ok = False
 checks.append(("fight record saves with numpy screen readings (no 'bool is not JSON serializable')", _ok))
+# orange spells: every few seconds the fish gets "about to run" for a while; then reeling raises the tension much
+# faster and reeling hard past ~55% makes it run (and keep climbing). The app must reel slowly through them.
+def simulate_orange(lag=3, secs=150.0, dt=1 / 30):
+    rl = fishing.Reeler()
+    rl.reset()
+    t, prog, hist, peak, low, on, now, running = 0.05, 0.0, [], 0.0, 1.0, False, 0.0, 0.0
+    warn_frames = clicks_warn = 0
+    while now < secs and prog < 1.0:
+        warn = (now % 9.0) > 6.0                   # 3 s orange spell every 9 s
+        hist.append((t, warn, running > 0))
+        seen, w_seen, r_seen = hist[-lag] if len(hist) >= lag else hist[-1]
+        mood = "run" if r_seen or seen > 0.86 else "warn" if w_seen else "reel"
+        rl.step({"tension": seen, "mood": mood, "hue": 0.53, "orange": 0.97 if w_seen else 0.0}, now)
+        down = rl.press(now)
+        if warn:
+            warn_frames += 1
+            clicks_warn += down
+        if down:
+            t += dt * (0.30 + 0.45 * t) * (1.8 if warn else 1.0)
+            prog += dt * 0.06
+            if warn and t > 0.55:
+                running = 1.5                      # reeled too hard while orange: it runs
+        if running > 0:
+            t += dt * 0.12
+            running -= dt
+        elif not down:
+            t -= dt * 0.22
+        t = max(0.0, t)
+        peak = max(peak, t)
+        on = on or t > 0.3
+        if on:
+            low = min(low, t)
+        if t >= 0.965:
+            return True, prog, peak, low, clicks_warn / max(1, warn_frames)
+        now += dt
+    return False, prog, peak, low, clicks_warn / max(1, warn_frames)
+
+
+_o = simulate_orange()
+print("orange spells sim: escaped=%s progress=%.2f peak=%.2f low=%.2f clicking while orange=%.0f%%" % (
+    _o[0], _o[1], _o[2], _o[3], _o[4] * 100))
+checks += [("orange spells: landed, never near the red line, never slack", not _o[0] and _o[1] >= 1.0 and _o[2] < 0.8
+            and _o[3] > 0.1),
+           ("orange spells: reels slowly while orange (button down < 30% of the time)", _o[4] < 0.30)]
+
 # learning from every fight
 import fish_memory as _fm  # noqa: E402
 import tempfile as _tf  # noqa: E402

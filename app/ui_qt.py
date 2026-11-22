@@ -2450,6 +2450,9 @@ class Window(QMainWindow):
                 core.hud.request_screen_capture()
 
         page = self.pages.currentIndex()
+        want = 120 if self.fisher.state == "REELING" else 250  # live numbers while reeling
+        if self.timer.interval() != want:
+            self.timer.setInterval(want)
         self.refresh_fishing(now)
         if self.compact:
             self.refresh_mini()

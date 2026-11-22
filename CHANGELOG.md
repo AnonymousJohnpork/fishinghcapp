@@ -7,6 +7,8 @@ The website shows this from `changelog.json`, which is the source of truth.
 ### vA1.6.07 (2026-11-22): Fix: fishing stopped after each catch
 - Fixed: fishing stopped after every catch with 'Object of type bool is not JSON serializable' (a fight-record value couldn't be saved)
 - Learning and logging after a catch can no longer stop fishing - if one ever fails, it's noted and fishing carries on
+- Reads the orange 'It's about to run. Get ready!' tension bar from its colours (it can come at only ~40% tension) and reels slowly and carefully through it, instead of treating it as normal reeling
+- The corner window's numbers keep up while reeling (they lagged about a second behind)
 
 ### vA1.6.06 (2026-11-22): Stats page fix
 - Stats page: the table and the species list show in full
