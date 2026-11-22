@@ -230,8 +230,124 @@ class Window(QMainWindow):
         body.addWidget(self.nav)
         body.addWidget(self.pages, 1)
         outer.addLayout(body, 1)
-        self.setCentralWidget(root)
+        # compact view shown in the top-right corner while Roblox is in front
+        self.mini = self.build_mini()
+        self.full_root = root
+        self.views = QStackedWidget()
+        self.views.addWidget(root)
+        self.views.addWidget(self.mini)
+        self.setCentralWidget(self.views)
         self.setStyleSheet(STYLE)
+        self.compact = False
+        self._full_geo = None
+        self.front_timer = QTimer(self)
+        self.front_timer.timeout.connect(self.check_front)
+        self.front_timer.start(500)
+
+    def build_mini(self):
+        w = QFrame()
+        w.setObjectName("card")
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(4)
+        top = QHBoxLayout()
+        self.mini_title = label("", "h2")
+        top.addWidget(self.mini_title, 1)
+        self.mini_big = label("", "h1")
+        top.addWidget(self.mini_big)
+        lay.addLayout(top)
+        self.mini_status = label("", "dim", wrap=True)
+        lay.addWidget(self.mini_status)
+        self.mini_bar = QProgressBar()
+        self.mini_bar.setObjectName("fuel")
+        self.mini_bar.setRange(0, 100)
+        self.mini_bar.setTextVisible(False)
+        self.mini_bar.setMaximumHeight(8)
+        lay.addWidget(self.mini_bar)
+        row = QHBoxLayout()
+        go = QPushButton("Start (F10)")
+        go.setObjectName("primary")
+        go.clicked.connect(self.mini_start)
+        row.addWidget(go)
+        st = QPushButton("Stop (F12)")
+        st.setObjectName("danger")
+        st.clicked.connect(self.mini_stop)
+        row.addWidget(st)
+        ex = QPushButton("⤢")
+        ex.setToolTip("Full window")
+        ex.clicked.connect(lambda: self.set_compact(False, manual=True))
+        row.addWidget(ex)
+        lay.addLayout(row)
+        return w
+
+    def mini_start(self):
+        if self.cfg.get("mode") == "Fishing":
+            self.delayed_fish()
+        else:
+            self.delayed_start()
+
+    def mini_stop(self):
+        self.fisher.stop_fishing("Stopped")
+        self.driver.stop("Stopped")
+
+    def check_front(self):
+        """Shrink to the top-right corner while Roblox is the app in front; full size again when you click here."""
+        if not self.cfg.get("mini_on_roblox", True):
+            if self.compact:
+                self.set_compact(False)
+            return
+        try:
+            from AppKit import NSWorkspace
+            app = NSWorkspace.sharedWorkspace().frontmostApplication()
+            name = str(app.localizedName() or "").lower()
+            ours = int(app.processIdentifier()) == os.getpid()
+        except Exception:
+            return
+        if "roblox" in name and not self.compact and not getattr(self, "_manual_full", False):
+            self.set_compact(True)
+        elif ours and self.compact and not self.mini.underMouse():
+            self.set_compact(False)
+        if "roblox" not in name:
+            self._manual_full = False           # next time Roblox comes to the front, shrink again
+
+    def set_compact(self, on, manual=False):
+        if on == self.compact:
+            return
+        if on:
+            self._full_geo = self.geometry()
+            self.compact = True
+            self.full_root.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)   # don't hold the window big
+            self.full_root.setMinimumSize(0, 0)
+            self.views.setCurrentIndex(1)
+            self.setMinimumSize(0, 0)
+            self.resize(330, 140)
+            geo = (self.screen() or QGuiApplication.primaryScreen()).availableGeometry()
+            self.move(geo.right() - self.width() - 12, geo.top() + 36)
+        else:
+            self.compact = False
+            self._manual_full = manual
+            self.full_root.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+            self.views.setCurrentIndex(0)
+            if self._full_geo:
+                self.setGeometry(self._full_geo)
+            else:
+                self.resize(820, 640)
+
+    def refresh_mini(self):
+        if self.cfg.get("mode") == "Fishing":
+            f = self.fisher
+            names = {"IDLE": "Fishing (stopped)", "CASTING": "Casting", "WAITING": "Waiting for a bite",
+                     "REELING": "Reeling in", "CAUGHT": "Caught!"}
+            self.mini_title.setText(names.get(f.state, f.state))
+            self.mini_big.setText(f"{f.caught} 🐟")
+            self.mini_status.setText(f.status)
+            self.mini_bar.setValue(int(min(1.0, f.panel.get("tension", 0) if f.state == "REELING" else 0) * 100))
+        else:
+            d = self.driver
+            self.mini_title.setText("Driving" if d.running else "Manual mode")
+            self.mini_big.setText(self.speed_big.text())
+            self.mini_status.setText(d.status)
+            self.mini_bar.setValue(0 if d.fuel is None else int(d.fuel * 100))
 
     def flag(self, text, key):
         cb = QCheckBox(text)
@@ -697,6 +813,10 @@ class Window(QMainWindow):
         top.setChecked(self.cfg.get("always_on_top", True))
         top.toggled.connect(self.set_on_top)
         vl.addWidget(top)
+        mn = self.flag("Shrink to the top-right corner while Roblox is in front", "mini_on_roblox")
+        mn.setToolTip("A small status card (state, fish/speed, Start/Stop) sits in the corner while you play; "
+                      "click it to get the full window back")
+        vl.addWidget(mn)
         fs = QCheckBox("Show over fullscreen Roblox (hides the Dock icon)")
         fs.setToolTip("The window appears on top of fullscreen Roblox and on every Space, so clicking it never "
                       "switches you away from the game")
@@ -1274,6 +1394,8 @@ class Window(QMainWindow):
 
         page = self.pages.currentIndex()
         self.refresh_fishing(now)
+        if self.compact:
+            self.refresh_mini()
         al = self.modwatch.alert
         if al and al != self._mod_shown:
             self._mod_shown = al
@@ -1384,6 +1506,10 @@ def main(core_module):
                 win.nav.setCurrentRow(i)
                 app.processEvents()
                 win.grab().save(f"{out}-{i}.png")
+            win.set_compact(True)
+            win.refresh()
+            app.processEvents()
+            win.grab().save(f"{out}-mini.png")
             win.close()
             app.quit()
         QTimer.singleShot(2500, shoot)

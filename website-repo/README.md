@@ -11,7 +11,7 @@ or host the files statically (the admin area needs the Node.js server).
 | Admin (needs the Node.js server) | `admin.html` → `/admin` |
 | Download the Mac app | `download.html` |
 
-**Version:** Web.1.1.06 · latest Mac app: vA1.4.07 (see `changelog.json`)
+**Version:** Web.1.1.06 · latest Mac app: vA1.4.08 (see `changelog.json`)
 
 ## Setup
 Full step-by-step guide (Pterodactyl, other panels, GitHub Pages): **[SETUP.md](SETUP.md)**.

@@ -4,6 +4,11 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.4.08 (2026-11-21): Corner mode
+- While Roblox is in front, the window shrinks to a small card in the top-right corner (status, fish count or speed, tension/fuel bar, Start and Stop)
+- Click the app (or the expand button) to get the full window back; it shrinks again next time you go back to Roblox
+- Can be turned off on the Session page
+
 ### vA1.4.07 (2026-11-21): Reeling fix
 - Fixed: when the fishing panel first appears with empty bars, the app mistook the scenery behind the panel for tension and thought the fish was running, so it never started reeling. Empty bars now read as zero tension and it starts reeling right away
 - Recognises the red line when the panel dims while a fish runs

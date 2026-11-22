@@ -65,7 +65,7 @@ def load_modules():
     import route_memory as _route_memory
     learn, route_memory = _learn, _route_memory
 
-APP_VERSION = "vA1.4.07"
+APP_VERSION = "vA1.4.08"
 RELEASE_STAGE = "Alpha"          # shown next to the version; APP_VERSION itself stays plain for update checks
 APP_LABEL = f"{APP_VERSION} {RELEASE_STAGE}"
 UPDATE_EVERY_S = 180             # check the website for a new version every 3 minutes (downloads.json is ~300 bytes)
@@ -135,6 +135,7 @@ DEFAULT_CONFIG = {
     "mod_keywords": ["moderat", "admin", "staff", "activity check", "afk check", "are you there", "are you afk",
                      "macro", "kicked", "banned", "you have been warned", "respond"],
     "over_fullscreen": True,          # show the window on top of fullscreen Roblox (all Spaces)
+    "mini_on_roblox": True,           # shrink to a small card in the top-right corner while Roblox is in front
     "limit_mode": "Read signs",       # Read signs (remembered until the next sign) / Manual / Off (top speed)
     "manual_limit": 35,
     "gearbox": "Manual",              # Manual: the app shifts with R (up) / F (down). Automatic: game shifts
