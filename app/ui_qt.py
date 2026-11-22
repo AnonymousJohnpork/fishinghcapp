@@ -507,6 +507,22 @@ class Window(QMainWindow):
         self.raise_()
         QTimer.singleShot(60, self.apply_fullscreen_overlay)
 
+    def bring_back(self):
+        """Someone opened CH Fishing again (Dock, Launchpad, Finder): show THIS copy - full window, in front."""
+        if getattr(self, "hidden_mode", False):
+            self.show_window()
+        if self.compact:
+            self.set_compact(False, manual=True)
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        try:
+            from AppKit import NSApplication
+            NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+        except Exception:
+            pass
+        QTimer.singleShot(80, self.apply_fullscreen_overlay)
+
     def toggle_hidden(self):
         if getattr(self, "hidden_mode", False):
             self.show_window()
@@ -2766,6 +2782,27 @@ class Loading(QWidget):
         QApplication.processEvents()
 
 
+INSTANCE_NAME = "ch-fishing-%d" % os.getuid()
+
+
+def single_instance():
+    """Returns a server that listens for 'come to the front' from later copies - or None if a copy is already
+    running (it has just been told to come to the front, so this copy should quit)."""
+    from PySide6.QtNetwork import QLocalServer, QLocalSocket
+    sock = QLocalSocket()
+    sock.connectToServer(INSTANCE_NAME)
+    if sock.waitForConnected(500):
+        sock.write(b"show")
+        sock.flush()
+        sock.waitForBytesWritten(500)
+        sock.disconnectFromServer()
+        return None
+    QLocalServer.removeServer(INSTANCE_NAME)          # left over from a crash
+    server = QLocalServer()
+    server.listen(INSTANCE_NAME)
+    return server
+
+
 def main(core_module):
     global core
     core = core_module
@@ -2773,6 +2810,13 @@ def main(core_module):
     app.setApplicationName("CH Fishing")
     app.setQuitOnLastWindowClosed(False)             # the window can be hidden while fishing keeps going
     smoke = os.environ.get("CH_SMOKE") == "1"
+    # one copy only: if CH Fishing is already running (e.g. you clicked it in the Dock while it was tucked away -
+    # it leaves the Dock to float over fullscreen Roblox), bring that one to the front and close this one
+    server = None
+    if not smoke:
+        server = single_instance()
+        if server is None:
+            return 0
     load = None
     if not smoke:
         load = Loading(os.path.join(core.HERE, "AppIcon.png"), f"{core.APP_LABEL}")
@@ -2791,6 +2835,9 @@ def main(core_module):
     if load:
         load.set(40, "Loading your memory from this Mac…")
     win = Window()                                   # local memory, settings, session
+    if server is not None:
+        win._instance_server = server
+        server.newConnection.connect(lambda: (server.nextPendingConnection(), win.bring_back()))
     if load and not smoke:
         load.set(60, "Syncing your memory from the website…")
         pulled = sync_down(win)
@@ -2829,6 +2876,19 @@ def main(core_module):
                 os._exit(1)
 
         def shoot_inner():
+            srv = single_instance()                     # first copy: listens
+            assert srv is not None, "first copy should start"
+            calls = []
+            srv.newConnection.connect(lambda: (srv.nextPendingConnection(), calls.append(1)))
+            assert single_instance() is None, "a second copy must not start"
+            for _ in range(20):
+                app.processEvents()
+                if calls:
+                    break
+                time.sleep(0.05)
+            assert calls, "the running copy should be told to come to the front"
+            win.bring_back()
+            srv.close()
             b = win.boats.add("Motorboat 558")
             win.boats.update(b["id"], path_there=[[["W"], 1.2], [["W", "A"], 0.4]], kind="Motorboat", used=85,
                              capacity=250, move="click")
