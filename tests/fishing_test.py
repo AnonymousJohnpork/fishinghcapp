@@ -894,17 +894,22 @@ def _fake_open(req, timeout=8):
 SS.net.urlopen = _fake_open
 _pub = SS.Publisher("https://ntfy.sh")
 _pub.start()
+def _wait(cond, secs=5.0):
+    end = time.time() + secs
+    while time.time() < end and not cond():
+        time.sleep(0.02)
+    time.sleep(0.05)
 _pub.send("hcp-x", "Fish caught", {"Title": "CH Fishing: Keeper caught \u00b7 shark"})
-time.sleep(0.3)
+_wait(lambda: _sent and _pub.q.empty())
 _title_ok = bool(_sent) and all(ord(c) < 128 for c in _sent[0][1].get("Title", ""))
 _mode["limit"] = True
 _pub.send("hcp-x", "alert during limit")
-time.sleep(0.3)
+_wait(lambda: _pub.blocked_until > 0)
 _lim = _pub.status()
 _before = len(_sent)
 _mode["limit"] = False
 _pub.send("hcd-x", "blob", kind=SS.Publisher.DATA)
-time.sleep(0.3)
+_wait(lambda: _pub.q.empty(), 1.0)
 print("ntfy:", _lim, "| sent", len(_sent))
 checks += [("ntfy: alert titles with symbols are made safe (not silently dropped)", _title_ok),
            ("ntfy: 'too many messages' (429) pauses and is shown to you", _lim[0] == "limited" and "resume in about 30 min" in _lim[1]),
