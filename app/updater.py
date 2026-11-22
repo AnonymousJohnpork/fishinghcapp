@@ -318,6 +318,25 @@ class SiteLink:
         except Exception:
             return False
 
+    def live_put(self, fp, owner, blob):
+        """Send the live session (encrypted) to the website for the dashboard. Returns (ok, reason)."""
+        if not self.base:
+            return False, "no website set"
+        body = json.dumps({"fp": fp, "owner": owner, "blob": blob}).encode()
+        req = urllib.request.Request(self.base + "api/live/put", data=body, method="POST",
+                                     headers={"Content-Type": "application/json", "User-Agent": "hc-driver"})
+        try:
+            net.urlopen(req, timeout=8).read(256)
+            return True, None
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return False, "the website doesn't have live sessions yet (merge the website update)"
+            if e.code == 403:
+                return False, "the website says this code belongs to another app"
+            return False, f"website answered {e.code}"
+        except Exception as e:  # noqa: BLE001
+            return False, net.describe(e)
+
     def ping(self, payload):
         if not self.base:
             return

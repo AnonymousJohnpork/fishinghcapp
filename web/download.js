@@ -3,7 +3,7 @@
 (() => {
 "use strict";
 const $ = id => document.getElementById(id);
-const WEB_VERSION = "Web.1.2.02";
+const WEB_VERSION = "Web.1.3.00";
 const STAGE = "Alpha";
 const CFG = window.HC_CONFIG || {};
 const esc = s => String(s ?? "").slice(0, 300).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));

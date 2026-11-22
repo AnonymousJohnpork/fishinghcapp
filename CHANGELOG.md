@@ -4,6 +4,13 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.6.02 (2026-11-22): Website live fix + better boat storage
+- Live session now goes to your own website every few seconds (the ntfy relay is only a fallback every 30 s); the Session page and the 'Looking out for' panel show whether the website is getting it
+- Boat storage: moves fish by dragging them into the boat's side, like you do (falls back to click and remembers what works)
+- Boat storage: presses F only when 'View Inventory' shows - if 'Pick Up ...' (a dropped fish) or another prompt is in the way it steps a little and looks again
+- Boat storage: brings Roblox to the front before walking, turns back to face the sea after walking back, and closes the storage with its X
+- New Stop recording button (for Macs where F8 is a media key)
+
 ### vA1.6.01 (2026-11-22): Safer reeling + 5x faster inventory
 - Reeling: when the tension reaches the red end (about 72-74%) or the fish is about to run, it lets go completely - no clicks at all - until the tension is back to a safe level (55% or lower) and has stopped rising, then reels again
 - Fixed: when the red fill touched the red line the app lost sight of the fishing panel; it now keeps reading it
@@ -232,6 +239,11 @@ The website shows this from `changelog.json`, which is the source of truth.
 - Finds the HUD in fullscreen or windowed mode; route profiles with per-route tuning
 
 ## Website
+
+### Web.1.3.00 (2026-11-22): Live sessions through your website
+- The dashboard now gets your live session straight from your website (the app sends it every few seconds, encrypted with your code) - no longer depends on the ntfy.sh relay, which stays as a fallback
+- Clear status: 'Connected - waiting for the app' until data arrives, and a message if nothing comes from the app
+- Separate App and Website changelogs
 
 ### Web.1.2.02 (2026-11-21): Separate changelogs
 - The dashboard shows the app's changelog and the website's changelog separately

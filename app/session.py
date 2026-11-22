@@ -186,7 +186,7 @@ class Publisher(threading.Thread):
 
 # ------------------------------------------------------------------ session
 class Session:
-    def __init__(self, data_dir, web_dir, relay=DEFAULT_RELAY, push=True, app_version="", claim=None):
+    def __init__(self, data_dir, web_dir, relay=DEFAULT_RELAY, push=True, app_version="", claim=None, live=None):
         self.app_version = app_version
         self.data_dir_ = data_dir
         self.claim = claim                    # registry check: claim(fingerprint, owner_hash, release=False)
@@ -204,6 +204,13 @@ class Session:
         self.pub.start()
         self.server = None
         self._last_snapshot = 0
+        # live session to your website: live(fp, owner_hash, blob) -> (ok, reason); latest snapshot only
+        self.live_put = live
+        self.live_status = {"ok": None, "t": 0, "reason": None}
+        self._live_blob = None
+        self._live_ev = threading.Event()
+        if live:
+            threading.Thread(target=self._live_loop, daemon=True).start()
 
     # ---------------------------------------------------------- persistence (local only)
     def _load(self):
@@ -348,8 +355,11 @@ class Session:
         }
         with self.lock:
             self.live = allowed
-        if self.active and time.time() - self._last_snapshot > 15:
-            self.snapshot()
+        if self.active:
+            now = time.time()
+            if now - getattr(self, "_last_live", 0) > 2.5:     # your website: every few seconds
+                self._last_live = now
+                self.snapshot(relay=now - self._last_snapshot > 30)   # ntfy relay: every 30 s (its daily limit)
 
     def event(self, title, message, tags=None, priority=3, ended=False, push=True):
         e = {"t": round(time.time()), "title": _txt(title, 40), "message": _txt(message, 140)}
@@ -369,13 +379,35 @@ class Session:
                     "live": dict(self.live), "trips": [clean_trip(t) for t in self.trips[-30:]],
                     "events": list(self.events[-20:]), "catches": list(getattr(self, "catches", [])[-30:])}
 
-    def snapshot(self, ended=False):
-        self._last_snapshot = time.time()
+    def snapshot(self, ended=False, relay=True):
+        """Encrypted session state to the dashboard: to your website (every few seconds) and, less often, to the
+        ntfy relay as a fallback."""
         if self.code and self.key:
             st = self.state(ended)
             st["trips"], st["events"] = st["trips"][-10:], st["events"][-8:]
             st["catches"] = st.get("catches", [])[-8:]
-            self.pub.send(data_topic(self.code), encrypt(self.key, st))
+            blob = encrypt(self.key, st)
+            if self.live_put:
+                self._live_blob = (self.fingerprint(self.code), self.owner_hash(), blob)
+                self._live_ev.set()
+            if relay:
+                self._last_snapshot = time.time()
+                self.pub.send(data_topic(self.code), blob)
+
+    def _live_loop(self):
+        """Sends the newest snapshot to your website (at most one at a time, never blocks the app)."""
+        while True:
+            self._live_ev.wait()
+            self._live_ev.clear()
+            item, self._live_blob = self._live_blob, None
+            if not item:
+                continue
+            try:
+                ok, why = self.live_put(*item)
+            except Exception as e:  # noqa: BLE001
+                ok, why = False, type(e).__name__
+            self.live_status = {"ok": ok, "t": time.time(), "reason": why}
+            time.sleep(1.0)
 
     # ---------------------------------------------------------- local Wi-Fi server
     def serve(self):

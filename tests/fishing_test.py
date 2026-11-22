@@ -338,6 +338,97 @@ if core is not None:
                ("inventory pass: known fish not pointed at (new catch known from the notification)",
                 m2.inv_name("0.7") is None and state["hovers"] <= 2 + 3)]
 
+if core is not None:                       # the boat storage trip with a scripted screen
+    import boats as B  # noqa: E402
+    B.time.sleep = lambda s: None
+    bs = {"walked": 0, "open": False, "f_on_pickup": 0, "f_presses": 0, "nudges": 0,
+          "mine": {"366.5lb": (330, 184), "0.7lb": (370, 184)}, "boat": {"140.8lb": (530, 184)}, "used": 85,
+          "mouse": (0, 0), "down": None}
+    NAMES = {"366.5lb": "Huge Rare White Shark", "0.7lb": "Medium Common Atlantic Menhaden"}
+
+    def boat_ocr(self, frac, scale=2.0, fast=False):
+        if frac == self.STORE_AREA:
+            if not bs["open"]:
+                return []
+            L = [("YOUR INVENTORY", (210, 165, 270, 173)), ("MOTORBOAT INVENTORY", (461, 165, 546, 173)),
+                 ("X", (688, 148, 694, 156)), ("9 units used", (206, 430, 248, 439)), ("/ 100 units", (206, 441, 240, 449)),
+                 (f"{bs['used']} units used", (457, 430, 504, 439)), ("/ 250 units", (457, 441, 492, 449))]
+            L += [(k, (x, y, x + 30, y + 9)) for k, (x, y) in bs["mine"].items()]
+            L += [(k, (x, y, x + 30, y + 9)) for k, (x, y) in bs["boat"].items()]
+            return L
+        if frac == (0.1, 0.3, 0.9, 0.95):           # prompts on screen
+            return [("Pick Up White Shark F", (190, 420, 260, 430))] if bs["nudges"] == 0 else \
+                [("View Inventory F", (190, 196, 236, 204))]
+        mx, my = bs["mouse"]                        # name pop-up
+        for k, (x, y) in bs["mine"].items():
+            if abs(mx - (x + 15 - 9 * 0.6)) < 3 and abs(my - (y + 9 + 9 * 1.2)) < 3:
+                return [(NAMES[k], (215, 180, 300, 189))]
+        return []
+
+    class BK:
+        def set(self, code, down):
+            if not down:
+                return
+            if code == core.KEYCODES["F"]:
+                bs["f_presses"] += 1
+                if bs["nudges"] == 0:
+                    bs["f_on_pickup"] += 1
+                else:
+                    bs["open"] = not bs["open"]
+            elif bs["walked"] and code in (core.KEYCODES["W"], core.KEYCODES["S"], core.KEYCODES["A"],
+                                           core.KEYCODES["D"]) and not bs["open"]:
+                bs["nudges"] += 1
+
+    def b_move(x, y):
+        bs["mouse"] = (x, y)
+
+    def b_drag(x0, y0, x1, y1, **k):                # only a drag into the boat's side moves the fish
+        for kk, (x, y) in list(bs["mine"].items()):
+            if abs(x0 - (x + 15 - 9 * 0.6)) < 3 and x1 > 461:
+                del bs["mine"][kk]
+                bs["boat"][kk] = (600, 184)
+                bs["used"] += 10
+
+    def b_click(x, y, double=False):
+        if abs(x - 691) < 4 and abs(y - 152) < 4:
+            bs["open"] = False                      # the X
+
+    _walk = B.walk
+
+    def counting_walk(path, keys, codes, still_ok=lambda: True):
+        if path and len(path) > 1:
+            bs["walked"] += 1
+        return _walk(path, keys, codes, still_ok)
+    B.walk = counting_walk
+    core.FishIO._ocr_region = boat_ocr
+    core.mouse_move, core.mouse_drag, core.mouse_click = b_move, b_drag, b_click
+    core.focus_roblox = lambda: True
+    tmpd2 = tempfile.mkdtemp()
+    book = B.BoatBook(os.path.join(tmpd2, "boats.json"))
+    bt = book.add("Motorboat 558")
+    book.update(bt["id"], path_there=[[["W"], 1.0], [["A"], 0.3]])
+    m3 = fm.FishMemory(os.path.join(tmpd2, "fish_memory.json"))
+
+    class A2:
+        cfg = {"keys": {}}
+        fish_mem = m3
+        boats = book
+    bio = object.__new__(core.FishIO)
+    bio.app, bio.keys = A2(), BK()
+    bio.reel = lambda h: None
+    br = bio.store_on_boat(lambda n: bool(n and m3.keep(n, ["shark"], record=False)))
+    print("boat trip:", br, bs["f_presses"], bs["f_on_pickup"])
+    checks += [("boat: never presses F on a 'Pick Up' prompt", bs["f_on_pickup"] == 0),
+               ("boat: shark dragged into the boat, menhaden stays", br["moved"] == ["Huge Rare White Shark"]
+                and "366.5lb" in bs["boat"] and "0.7lb" in bs["mine"]),
+               ("boat: storage closed and walked back", not bs["open"] and bs["walked"] == 2),
+               ("boat: remembers 'drag' and reads the boat space", book.get(bt["id"])["move"] == "drag"
+                and book.get(bt["id"])["used"] == 95 and book.get(bt["id"])["kind"] == "Motorboat")]
+    checks += [("boat: 'Pick Up' prompt recognised as in the way", B.other_prompt([("Pick Up White Shark F", (0, 0, 1, 1))])
+                and not B.other_prompt([("View Inventory F", (0, 0, 1, 1))])),
+               ("boat: turns back to face the sea after the walk back",
+                B.face_tap(B.reverse_path([[["W"], 1.0], [["A"], 0.3]])) == [[["W"], 0.06]])]
+
 try:                                       # real text recognition on the screenshot (only on a Mac)
     sys.path.insert(0, os.path.join(os.path.dirname(FIX), "..", "app"))
     import hud  # noqa: E402

@@ -175,7 +175,7 @@ class Window(QMainWindow):
         self.site = core.updater.SiteLink(self.update_url)
         self.session = core.Session(core.DATA_DIR, core.WEB_DIR, relay=self.cfg["relay"],
                                     push=self.cfg["push_alerts"], app_version=core.APP_VERSION,
-                                    claim=self.site.claim_code)
+                                    claim=self.site.claim_code, live=self.site.live_put)
         self.web_url = self.session.serve()
         self._shown_code = "unset"
         self.preview_visible = True
@@ -715,7 +715,8 @@ class Window(QMainWindow):
         self.watch_rows = {}
         for key, title in (("panel", "Fishing panel"), ("catch", "“Caught Fish” pop-up"),
                            ("inventory", "Inventory space"), ("drop", "Fish to drop"), ("boat", "Boat storage"),
-                           ("rod", "Rod durability"), ("mod", "Moderation messages"), ("keys", "Your keys")):
+                           ("rod", "Rod durability"), ("mod", "Moderation messages"), ("web", "Phone dashboard"),
+                           ("keys", "Your keys")):
             lb = QLabel("")
             lb.setWordWrap(True)
             lb.setTextFormat(Qt.RichText)
@@ -788,6 +789,15 @@ class Window(QMainWindow):
                 + (" - pauses and alerts you" if cfg.get("mod_pause", True) else " - alerts you"))
         else:
             row("mod", "idle", "Off")
+        ls = self.session.live_status
+        if not self.session.active:
+            row("web", "idle", "Starts with fishing (or Session page > Start)")
+        elif ls["ok"] is None:
+            row("web", "on", "Connecting to " + (self.site.base or "your website").replace("https://", "").strip("/"))
+        elif ls["ok"]:
+            row("web", "on", f"Live on your website (sent {time.time() - ls['t']:.0f} s ago)")
+        else:
+            row("web", "bad", f"Can't reach your website: {ls['reason']}")
         row("keys", "on", f"{self.kn('start')} start/pause · {self.kn('stop')} stop · {self.kn('hide')} hide")
         words = cfg.get("keep_fish", [])
         self.watch_keep.setText(", ".join(words) if words else "Nothing - every fish is dropped")
@@ -829,8 +839,10 @@ class Window(QMainWindow):
         tl.addWidget(self.boat_reach)
         tl.addWidget(label("Record the walk: press Record, click into Roblox, walk from your fishing spot to the "
                            "storage until “View Inventory [F]” shows, then press the record key "
-                           f"({self.kn('record')}). Don't turn the camera while recording. The walk back is the same "
-                           "steps in reverse, unless you record it too.", "dim", wrap=True))
+                           f"({self.kn('record')} - hold fn if your F-keys are media keys) or Stop recording. Don't "
+                           "turn the camera while recording, and keep dropped fish off the path (their “Pick Up [F]” "
+                           "prompt gets in the way). The walk back is the same steps in reverse, unless you record "
+                           "it too.", "dim", wrap=True))
         g = QHBoxLayout()
         rt = QPushButton("Record walk to storage")
         rt.setObjectName("primary")
@@ -839,6 +851,10 @@ class Window(QMainWindow):
         rb = QPushButton("Record walk back (optional)")
         rb.clicked.connect(lambda: self.boat_record("path_back"))
         g.addWidget(rb)
+        sr = QPushButton("Stop recording")
+        sr.setToolTip("Same as the record key - use this if your F-keys control volume/media (or hold fn)")
+        sr.clicked.connect(lambda: self.recorder.finish())
+        g.addWidget(sr)
         cb = QPushButton("Clear walks")
         cb.clicked.connect(lambda: self.boat_set(path_there=None, path_back=None))
         g.addWidget(cb)
@@ -981,6 +997,7 @@ class Window(QMainWindow):
                 except Exception:
                     pass
         self.recorder.start(done)
+        threading.Thread(target=lambda: (time.sleep(0.3), core.focus_roblox()), daemon=True).start()
         self.boat_msg.setText(self.recorder.status)
 
     def boat_test(self):
@@ -988,10 +1005,11 @@ class Window(QMainWindow):
         if not b:
             return
         self.boats.use(b["id"])
-        self.boat_msg.setText("Click into Roblox - going to the storage in 3 s…")
+        self.boat_msg.setText("Switching to Roblox - going to the storage in 2 s…")
 
         def work():
-            time.sleep(3)
+            core.focus_roblox()
+            time.sleep(2)
             f = self.fisher
             self._boat_test_stop = False
             res = f.store_on_boat(self.cfg, still_ok=lambda: not self._boat_test_stop)
@@ -2357,8 +2375,13 @@ class Window(QMainWindow):
             self._shown_code = sess.code
             self.show_code()
         s = sess.summary() if sess.active else None
-        self.sess_stats.setText(f"This session: {s['trips']} trips · ${s['earned']:,.0f} · ${s['per_hour']:,.0f}/hr"
-                                if s else "No session running")
+        ls = sess.live_status
+        site = (self.site.base or "").replace("https://", "").strip("/") or "your website"
+        self.sess_stats.setText(
+            "No session running" if not s else
+            f"Phone dashboard: open {site} and enter the code. " + (
+                "Connecting…" if ls["ok"] is None else
+                f"\u2713 Live (sent {now - ls['t']:.0f} s ago)" if ls["ok"] else f"\u26a0 Not reaching {site}: {ls['reason']}"))
         today = time.strftime("%Y-%m-%d")
         tt = [t for t in sess.history if str(t.get("date", "")).startswith(today)]
         self.today_stats.setText(f"Today: {len(tt)} trips · ${sum(t.get('earned') or 0 for t in tt):,.0f}")

@@ -7,6 +7,7 @@
  * Serves the static site from the repo root (whitelisted files only) and adds:
  *   GET  /api/status                 public: announcement + maintenance flag (website and app read this)
  *   POST /api/ping                   public: anonymous app ping {v: version, s: random session id}; counts only
+ *   POST /api/live/put, GET /api/live/get   the app's live session (encrypted with the session code; memory only)
  *   /admin                           admin page (login: password + 2-step code)
  *   /api/admin/...                   admin API (cookie session + CSRF header + same-origin check)
  *
@@ -243,6 +244,9 @@ const store = (() => {
   };
 })();
 let sessionCodes = readJSON(F.sessionCodes, {}) || {};
+const liveStore = new Map();                       // fp -> {blob, t}: latest encrypted live snapshot (memory only)
+const LIVE_TTL = 12 * 3600 * 1000;
+setInterval(() => { for (const [k, v] of liveStore) if (now() - v.t > LIVE_TTL) liveStore.delete(k); }, 600000).unref();
 let sessionCodesDirty = false;
 const claimHits = new Map();                                 // in memory only, cleared every few minutes
 function claimThrottled(ip) {
@@ -777,6 +781,32 @@ const server = http.createServer(async (req, res) => {
       sessionCodes[fp] = {owner: o, seen: now()}; sessionCodesDirty = true;   // using it keeps the code reserved
       await store.put(kind, fp, blob);
       return send(res, 200, {ok: true});
+    }
+    // Live session: the app sends its latest ENCRYPTED session snapshot every few seconds; the dashboard reads it
+    // from here (same website - no third-party relay needed). Kept in memory only, for 12 hours.
+    if (route === "/api/live/put" && req.method === "POST") {
+      const b = await readJsonBody(req).catch(() => ({}));
+      const fp = String(b.fp || ""), owner = String(b.owner || ""), blob = String(b.blob || "");
+      if (!/^[a-f0-9]{64}$/.test(fp) || !/^[a-f0-9]{64}$/.test(owner)) return sendErr(res, 400, "bad request");
+      if (blob.length > 24000 || !/^hc1\.[A-Za-z0-9+/=]{20,}$/.test(blob)) return sendErr(res, 400, "bad data");
+      const o = sha256("owner|" + owner);
+      const e = sessionCodes[fp];
+      if (e && e.owner !== o && now() - e.seen < SESSION_CODE_TTL) { claimFailed(clientIp(req)); return sendErr(res, 403, "not your code"); }
+      const prev = liveStore.get(fp);
+      if (prev && now() - prev.t < 900) return sendErr(res, 429, "too fast");
+      if (!prev && liveStore.size >= 5000) return sendErr(res, 503, "busy");
+      liveStore.set(fp, {blob, t: now()});
+      if (!e) { sessionCodes[fp] = {owner: o, seen: now()}; sessionCodesDirty = true; }
+      return send(res, 200, {ok: true, t: now()});
+    }
+    if (route === "/api/live/get" && req.method === "GET") {
+      const fp = String(url.searchParams.get("fp") || "");
+      if (!/^[a-f0-9]{64}$/.test(fp)) return sendErr(res, 400, "bad request");
+      const since = Number(url.searchParams.get("since") || 0);
+      const e = liveStore.get(fp);
+      if (!e || now() - e.t > LIVE_TTL) return send(res, 200, {t: 0});
+      if (since && e.t <= since) return send(res, 200, {t: e.t, same: true});
+      return send(res, 200, {t: e.t, blob: e.blob, age: now() - e.t});
     }
     if (route === "/api/ping" && req.method === "POST") {
       const b = await readJsonBody(req).catch(() => ({}));

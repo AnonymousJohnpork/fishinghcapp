@@ -65,7 +65,7 @@ def load_modules():
     import route_memory as _route_memory
     learn, route_memory = _learn, _route_memory
 
-APP_VERSION = "vA1.6.01"
+APP_VERSION = "vA1.6.02"
 RELEASE_STAGE = "Alpha"          # shown next to the version; APP_VERSION itself stays plain for update checks
 APP_LABEL = f"{APP_VERSION} {RELEASE_STAGE}"
 UPDATE_EVERY_S = 180             # check the website for a new version every 3 minutes (downloads.json is ~300 bytes)
@@ -355,16 +355,33 @@ def mouse_click(x, y, double=False):
             time.sleep(0.03)
 
 
-def mouse_drag(x0, y0, x1, y1, steps=12):
+def mouse_drag(x0, y0, x1, y1, steps=18, hold=0.12):
+    """Press on (x0, y0), move smoothly to (x1, y1) with the button held, let go - like dragging an item."""
     mouse_move(x0, y0)
-    time.sleep(0.04)
+    time.sleep(0.05)
     mouse_button(True, x0, y0)
+    time.sleep(hold)                                   # the game needs a moment to pick the item up
     for i in range(1, steps + 1):
         x, y = x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps
         ev = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventLeftMouseDragged, (x, y), Quartz.kCGMouseButtonLeft)
         Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
-        time.sleep(0.015)
+        time.sleep(0.018)
+    time.sleep(hold)
     mouse_button(False, x1, y1)
+
+
+def focus_roblox():
+    """Bring Roblox to the front so the keys the app presses go to the game (not to this window)."""
+    try:
+        from AppKit import NSWorkspace
+        for a in NSWorkspace.sharedWorkspace().runningApplications():
+            if "roblox" in str(a.localizedName() or "").lower():
+                a.activateWithOptions_(2)              # NSApplicationActivateIgnoringOtherApps
+                time.sleep(0.25)
+                return True
+    except Exception:
+        pass
+    return False
 
 
 class FishIO:
@@ -708,10 +725,14 @@ class FishIO:
 
     def store_on_boat(self, decide, still_ok=lambda: True):
         """
-        Take fish to the chosen boat's storage: walk there (recorded path, unless it's in reach), wait for
-        'View Inventory [F]', press F, move the fish `decide(name)` says to move from YOUR INVENTORY to the boat,
-        read both 'units used', close it and walk back. Returns
-        {"ok", "moved": [names], "failed": [names], "yours", "boat", "kind", "boat_name", "note"}.
+        Take fish to the chosen boat's storage:
+          1. bring Roblox to the front; walk there (recorded walk, unless the storage is in reach)
+          2. look for 'View Inventory [F]' - press F ONLY then (if 'Pick Up ... [F]' or another prompt is in the
+             way, step a little and look again: F would pick up a dropped fish instead)
+          3. in the storage window, drag each fish `decide(name)` says to move from YOUR INVENTORY into the boat's
+             side (what you do by hand; it falls back to click / double-click and remembers what works)
+          4. read both 'units used', close the window (its X), walk back and turn to face the sea again.
+        Returns {"ok", "moved": [names], "failed": [names], "yours", "boat", "kind", "boat_name", "note"}.
         """
         import boats
         import fishing
@@ -728,9 +749,11 @@ class FishIO:
             return out
         there = boat.get("path_there")
         if not boat.get("reach") and not there:
-            out["note"] = f"No walk to the storage recorded for {boat['name']} (Boats page > Record path)"
+            out["note"] = f"No walk to the storage recorded for {boat['name']} (Boats page > Record walk)"
             return out
         self.reel(False)
+        focus_roblox()
+        mem = getattr(self.app, "fish_mem", None)
         self._inv_log(f"boat: storing on {boat['name']}")
         walked = False
         try:
@@ -739,37 +762,51 @@ class FishIO:
                 if not boats.walk(there, self.keys, KEYCODES, still_ok):
                     out["note"] = "Stopped while walking to the storage"
                     return out
-                time.sleep(0.25)
-            seen = None
-            for nudge in ([], [["W"], 0.15], [["S"], 0.3], [["W"], 0.15], [["A"], 0.15], [["D"], 0.3]):
+                time.sleep(0.3)
+            seen, blocker = None, None
+            for nudge in ([], [["W"], 0.12], [["S"], 0.24], [["W"], 0.12], [["A"], 0.12], [["D"], 0.24], [["A"], 0.12]):
+                if not still_ok():
+                    out["note"] = "Stopped"
+                    return out
                 if nudge:
                     boats.walk([nudge], self.keys, KEYCODES, still_ok)
-                    time.sleep(0.2)
-                seen = boats.prompt_seen(self._ocr_region((0.1, 0.3, 0.9, 0.95), 1.5))
+                    time.sleep(0.25)
+                lines = self._ocr_region((0.1, 0.3, 0.9, 0.95), 1.5)
+                seen = boats.prompt_seen(lines)
+                blocker = None if seen else boats.other_prompt(lines)
                 if seen:
                     break
-            self._inv_log("boat: 'View Inventory' prompt", "seen" if seen else "NOT seen - trying the key anyway")
+            self._inv_log("boat: 'View Inventory' prompt", "seen" if seen else f"NOT seen (in the way: {blocker})")
+            if not seen:
+                out["note"] = (f"'View Inventory' didn't show at the {boat['name']} storage"
+                               + (f" ('{blocker}' was in the way)" if blocker else "")
+                               + " - re-record the walk so it ends right at the storage")
+                return out
             self._key(self.code("interact"))                                       # F = View Inventory
             st, t0 = None, time.time()
             while time.time() - t0 < 2.5:
-                time.sleep(0.25)
+                time.sleep(0.2)
                 st = self._storage()
                 if st["open"]:
                     break
             if not st or not st["open"]:
-                out["note"] = (f"The {boat['name']} storage didn't open" +
-                               ("" if seen else " ('View Inventory' prompt not found - re-record the path)"))
+                out["note"] = f"The {boat['name']} storage didn't open after pressing {key_name(self.app.cfg, 'interact')}"
                 self._inv_log("boat:", out["note"])
                 return out
             out.update(kind=st["kind"], yours=st["yours"], boat=st["boat"])
-            book.update(boat["id"], kind=st["kind"], prompt=list(seen) if seen else boat.get("prompt"))
+            book.update(boat["id"], kind=st["kind"], prompt=list(seen))
             static = self._ocr_region(self.STORE_AREA, 2.0)
             win = hud.window_bounds()
+            rest = (st["split"] - 60, win[1] + win[3] * 0.80)                      # empty spot: mouse out of the way
             method = boat.get("move")
+            tries = [method] + [m for m in ("drag", "click", "double") if m != method] if method else \
+                ["drag", "click", "double"]
             checked = []
-            for _ in range(20):
+            for _ in range(25):
                 if not still_ok():
                     break
+                if st["boat"] and st["boat"][1] and st["boat"][0] >= st["boat"][1]:
+                    break                                                          # boat full
                 mine = [(t, b) for t, b in st["your_fish"]
                         if not any(abs(b[0] - c[0]) < 12 and abs(b[1] - c[1]) < 12 for c in checked)]
                 if not mine:
@@ -777,7 +814,6 @@ class FishIO:
                 t_, b = mine[0]
                 h = max(6, b[3] - b[1])
                 hx, hy = (b[0] + b[2]) / 2 - h * 0.6, b[3] + h * 1.2
-                mem = getattr(self.app, "fish_mem", None)
                 w = fishing.weight_of(t_)
                 name = mem.inv_name(w) if mem else None                    # known by its weight: no pointing
                 if not name:
@@ -789,52 +825,69 @@ class FishIO:
                     checked.append(b)
                     self._inv_log(f"boat: {t_} {name!r} stays with you")
                     continue
-                moved = False
-                tries = [method] + [m for m in ("click", "double", "drag") if m != method] if method else \
-                    ["click", "double", "drag"]
+                moved, used = False, None
                 for how in tries:
-                    if how == "click":
+                    if how == "drag":
+                        tx = st["split"] + (win[0] + win[2] * self.STORE_AREA[2] - st["split"]) * 0.45
+                        mouse_drag(hx, hy, tx, hy + h * 6)                         # into the boat's side
+                    elif how == "click":
                         mouse_click(hx, hy)
-                    elif how == "double":
-                        mouse_click(hx, hy, double=True)
                     else:
-                        bx = st["split"] + 120
-                        mouse_drag(hx, hy, bx, hy)
-                    time.sleep(0.4)
+                        mouse_click(hx, hy, double=True)
+                    mouse_move(*rest)
+                    time.sleep(0.35)
                     st = self._storage()
-                    if not any(x == t_ and abs(bb[0] - b[0]) < 10 and abs(bb[1] - b[1]) < 10
-                               for x, bb in st["your_fish"]):
-                        moved, method = True, how
+                    if not st["open"]:
                         break
-                self._inv_log(f"boat: {t_} {name!r} " + (f"moved ({how})" if moved else "did NOT move"))
-                (out["moved"] if moved else out["failed"]).append(name or t_)
-                if not moved:
+                    if not any(fishing.weight_of(x) == w and abs(bb[0] - b[0]) < 10 and abs(bb[1] - b[1]) < 10
+                               for x, bb in st["your_fish"]):
+                        moved, used = True, how
+                        break
+                self._inv_log(f"boat: {t_} {name!r} " + (f"moved ({used})" if moved else "did NOT move"))
+                if moved:
+                    out["moved"].append(name or t_)
+                    method = used
+                    tries = [used] + [m for m in tries if m != used]
+                    if mem:
+                        mem.forget_inv_name(w)                                     # not in your inventory now
+                else:
+                    out["failed"].append(name or t_)
                     checked.append(b)
-                if st["boat"] and st["boat"][1] and st["boat"][0] >= st["boat"][1]:
-                    break                                                          # boat full
-            st = self._storage() if st else st
+                if not st["open"]:
+                    out["note"] = "The storage window closed while moving fish"
+                    break
             if st and st["open"]:
                 out.update(yours=st["yours"] or out["yours"], boat=st["boat"] or out["boat"])
             b_used, b_tot = out["boat"] or (None, None)
-            book.update(boat["id"], move=method or boat.get("move"), used=b_used, capacity=b_tot or boat.get("capacity"),
-                        last_t=time.time(), trips=boat.get("trips", 0) + 1)
-            self._key(self.code("interact"))                                       # close it again
-            time.sleep(0.4)
-            st2 = self._storage()
-            if st2["open"]:                                                        # still open: click its X
-                xs = [b for t, b in self._ocr_region(self.STORE_AREA, 2.0) if (t or "").strip() in ("X", "x", "×")]
-                if xs:
-                    xb = max(xs, key=lambda q: q[0])
-                    mouse_click((xb[0] + xb[2]) / 2, (xb[1] + xb[3]) / 2)
-                    time.sleep(0.3)
-            out["ok"] = True
+            book.update(boat["id"], move=method or boat.get("move"), used=b_used,
+                        capacity=b_tot or boat.get("capacity"), last_t=time.time(), trips=boat.get("trips", 0) + 1)
+            self._close_storage()
+            out["ok"] = not out["note"]
             return out
         finally:
             if walked:
                 back = boat.get("path_back") or boats.reverse_path(there)
                 boats.walk(back, self.keys, KEYCODES, lambda: True)
+                tap = boats.face_tap(back)
+                if tap:
+                    boats.walk(tap, self.keys, KEYCODES, lambda: True)
                 time.sleep(0.2)
             self._inv_log("boat: done", {k: v for k, v in out.items() if k != "kind"})
+
+    def _close_storage(self):
+        """Close the boat storage window: its X (next to the search box), or the interact key."""
+        for attempt in range(2):
+            lines = self._ocr_region(self.STORE_AREA, 2.0)
+            xs = [b for t, b in lines if (t or "").strip() in ("X", "x", "\u00d7", "\u2715")]
+            if xs:
+                xb = min(xs, key=lambda q: q[1])                               # the top one
+                mouse_click((xb[0] + xb[2]) / 2, (xb[1] + xb[3]) / 2)
+            else:
+                self._key(self.code("interact"))
+            time.sleep(0.35)
+            if not self._storage()["open"]:
+                return True
+        return False
 
     def read_boat_storage(self):
         """Read the boat storage window that's open right now (you opened it with F). Returns parse_storage()."""

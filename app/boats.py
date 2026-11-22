@@ -213,3 +213,22 @@ def prompt_seen(lines):
         if re.search(r"view\s*inv", t or "", re.I):
             return b
     return None
+
+
+def other_prompt(lines):
+    """Another F prompt in the way - 'Pick Up White Shark [F]' (a dropped fish on the deck), 'Drive', 'Sit'...
+    Pressing F then would do THAT, so the app steps a little instead. Returns the text or None."""
+    for t, _ in lines:
+        if re.search(r"\b(pick\s*up|drive|sit|enter|board|anchor|open|take)\b", t or "", re.I) and \
+                not re.search(r"view\s*inv", t or "", re.I):
+            return t.strip()[:40]
+    return None
+
+
+def face_tap(path_back):
+    """After walking back, a tiny tap of the opposite key of the last step turns you round to face the way you
+    stood when fishing (towards the sea), without really moving."""
+    if not path_back:
+        return None
+    last = [k for k in path_back[-1][0] if k in OPPOSITE and k not in ("Up", "Down", "Left", "Right")]
+    return [[[OPPOSITE[k] for k in last], 0.06]] if last else None

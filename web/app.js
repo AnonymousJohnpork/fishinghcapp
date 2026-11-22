@@ -4,7 +4,7 @@
 (() => {
 "use strict";
 const $ = id => document.getElementById(id);
-const WEB_VERSION = "Web.1.2.02";
+const WEB_VERSION = "Web.1.3.00";
 const STAGE = "Alpha";                    // release stage shown next to versions (versions themselves stay plain)
 const RELAY = String((window.HC_CONFIG || {}).relay || "https://ntfy.sh").replace(/\/+$/, "");
 const ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -166,14 +166,45 @@ async function connectRelay() {
   key = await deriveKey(code);
   const topic = "hcd-" + await sha24("data", code);
   es = new EventSource(`${RELAY}/${topic}/sse?since=12h`);
-  es.onopen = () => setConn("Live", true);
-  es.onerror = () => setConn("Reconnecting…", false);
+  es.onopen = () => { if (!lastSeen) setConn("Connected - waiting for the app…"); };
+  es.onerror = () => { if (Date.now() - lastSeen > 30000) setConn("Reconnecting…", false); };
   es.onmessage = async ev => {
     try {
       const m = JSON.parse(ev.data);
       if (m.event === "message") render(await decrypt(key, m.message));
     } catch (x) { /* not ours or tampered: ignore */ }
   };
+}
+
+// Live session through this website (the app sends it here every few seconds, encrypted with your code)
+let liveT = null, liveSince = 0, liveFp = null, waitT = null;
+async function codeFp(c) {
+  const d = await crypto.subtle.digest("SHA-256", enc.encode("chcode|" + norm(c)));
+  return [...new Uint8Array(d)].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+async function pollLive() {
+  if (!liveFp || !key) return;
+  try {
+    const r = await fetch(`api/live/get?fp=${liveFp}&since=${liveSince}`, {cache: "no-store", credentials: "omit"});
+    if (!r.ok) return;
+    const j = await r.json();
+    if (j.blob) {
+      liveSince = j.t;
+      const st = await decrypt(key, j.blob);
+      render(st);
+      if (!st.ended) setConn(j.age > 90000 ? "Last update " + Math.round(j.age / 60000) + " min ago" : "Live", j.age <= 90000);
+    } else if (j.t && Date.now() - j.t > 90000 && Date.now() - lastSeen > 90000) {
+      setConn("No update from the app for " + Math.round((Date.now() - j.t) / 60000) + " min", false);
+    }
+  } catch (x) { /* offline for a moment, or not our data: try again next time */ }
+}
+function startLive() {
+  clearInterval(liveT); clearTimeout(waitT);
+  liveSince = 0; lastSeen = 0;
+  pollLive(); liveT = setInterval(pollLive, 2500);
+  waitT = setTimeout(() => {
+    if (!lastSeen) setConn("No data from the app yet - is CH Fishing open with this code? (Session page in the app)", false);
+  }, 20000);
 }
 
 async function tryLocal() {
@@ -226,6 +257,7 @@ async function open(c) {
   }
   if (hasCrypto && !key) key = await deriveKey(code);
   loadLife();
+  if (hasCrypto) { liveFp = await codeFp(code); startLive(); }
   if (await tryLocal()) {
     clearInterval(pollT);
     pollT = setInterval(async () => { if (!(await tryLocal())) { clearInterval(pollT); connectRelay(); } }, 3000);
@@ -241,7 +273,7 @@ $("joinForm").addEventListener("submit", e => {
   $("joinErr").textContent = ""; open(c);
 });
 $("leave").addEventListener("click", () => {
-  if (es) es.close(); clearInterval(pollT); code = key = null; store.del("hc_code");
+  if (es) es.close(); clearInterval(pollT); clearInterval(liveT); clearTimeout(waitT); code = key = liveFp = null; store.del("hc_code");
   $("dash").classList.add("hide"); $("join").classList.remove("hide");
 });
 $("notifyBtn").addEventListener("click", async () => {
