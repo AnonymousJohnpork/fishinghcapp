@@ -1,6 +1,17 @@
 {
   "app": [
     {
+      "version": "vA1.6.03",
+      "date": "2026-11-22",
+      "title": "Smarter tension fighting + learning",
+      "changes": [
+        "Keeps the tension in a safe middle band until the catch: eases off (lighter clicks) past about 50-60%, lets go completely before the red end, and reels again around 45% so the tension never sinks to 0 or reaches the red line",
+        "Reads the bar as fast as your Mac allows when the tension is high or red, reacts to how fast it's rising over a shorter window, and looks further ahead on slower Macs",
+        "Learns from every fight per rod - escapes, red-line hits, slack line, close calls and clean catches - and shows the latest lesson; every fight is written to fights.log",
+        "Learns from your manual fishing: records your whole fight (mouse or your reel key) and moves towards where you ease off, let go and press again when you land the fish"
+      ]
+    },
+    {
       "version": "vA1.6.02",
       "date": "2026-11-22",
       "title": "Website live fix + better boat storage",

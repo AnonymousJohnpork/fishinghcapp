@@ -4,6 +4,12 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.6.03 (2026-11-22): Smarter tension fighting + learning
+- Keeps the tension in a safe middle band until the catch: eases off (lighter clicks) past about 50-60%, lets go completely before the red end, and reels again around 45% so the tension never sinks to 0 or reaches the red line
+- Reads the bar as fast as your Mac allows when the tension is high or red, reacts to how fast it's rising over a shorter window, and looks further ahead on slower Macs
+- Learns from every fight per rod - escapes, red-line hits, slack line, close calls and clean catches - and shows the latest lesson; every fight is written to fights.log
+- Learns from your manual fishing: records your whole fight (mouse or your reel key) and moves towards where you ease off, let go and press again when you land the fish
+
 ### vA1.6.02 (2026-11-22): Website live fix + better boat storage
 - Live session now goes to your own website every few seconds (the ntfy relay is only a fallback every 30 s); the Session page and the 'Looking out for' panel show whether the website is getting it
 - Boat storage: moves fish by dragging them into the boat's side, like you do (falls back to click and remembers what works)

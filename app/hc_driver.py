@@ -65,7 +65,7 @@ def load_modules():
     import route_memory as _route_memory
     learn, route_memory = _learn, _route_memory
 
-APP_VERSION = "vA1.6.02"
+APP_VERSION = "vA1.6.03"
 RELEASE_STAGE = "Alpha"          # shown next to the version; APP_VERSION itself stays plain for update checks
 APP_LABEL = f"{APP_VERSION} {RELEASE_STAGE}"
 UPDATE_EVERY_S = 180             # check the website for a new version every 3 minutes (downloads.json is ~300 bytes)
@@ -422,6 +422,25 @@ class FishIO:
                                                         Quartz.kCGMouseButtonLeft))
         except Exception:
             return False
+
+    def reel_down(self):
+        """Are you holding the reel button right now (mouse, or the key set in 'Reel with')?"""
+        how = self.app.cfg.get("reel_with", "Left mouse")
+        if how in self.KEYS:
+            return bool(key_is_down(self.KEYS[how]))
+        return self.mouse_down()
+
+    def log_fight(self, landed, stats, lesson):
+        """One line per fight in fights.log (app folder): what happened and what it learned."""
+        try:
+            path = os.path.join(DATA_DIR, "fights.log")
+            if os.path.isfile(path) and os.path.getsize(path) > 300_000:
+                os.replace(path, path + ".old")
+            with open(path, "a") as fh:
+                fh.write(time.strftime("%Y-%m-%d %H:%M:%S ") + ("CAUGHT " if landed else "ESCAPED ")
+                         + json.dumps(stats) + (f" -> {lesson}" if lesson else "") + "\n")
+        except OSError:
+            pass
 
     def read_rod_state(self):
         """(rod name, uses left, max uses) from the hotbar: the label above it and '80/100' in the rod's slot."""
@@ -2354,7 +2373,8 @@ GUIDE = [
     ("i", ("Start", "Stand on your boat or the shore with the fishing rod out, facing the sea. Press Start (or F10 in the game). F12 stops.")),
     ("i", ("Corner window", "While Roblox is in front the app shrinks to a small window with no title bar, pinned to the very top-right of the screen. Hide tucks it away completely - fishing and your session keep going. F9 (or the fish icon in the menu bar) brings it back.")),
     ("i", ("Casting", "It aims the mouse at open water and casts. No bite after a while (Fishing settings): it casts again.")),
-    ("i", ("Reeling", "Fast clicks while the tension is green/yellow. When it reaches the red end (about 72-74%, earlier if it's climbing fast) or the game says 'It's about to run' / 'It's running', it lets go completely - no clicks at all - until the tension is back down to a safe level (55% or lower) and has stopped rising. Then it reels again.")),
+    ("i", ("Reeling", "It keeps the tension in a safe middle band until the progress bar is full: reels steadily on green/yellow, eases off (lighter clicks) past about 50-60%, lets go completely before the red end (or when the game says the fish is about to run / running), and reels again around 45% - so the tension never sinks to 0 or reaches the red line. When it's high or red it reads the bar as fast as your Mac allows and looks further ahead.")),
+    ("i", ("Learning", "Every fight teaches it, per rod: hitting or nearing the red line makes it let go earlier and look further ahead; a slack line makes it reel again sooner; clean catches make it a little bolder; close calls a little safer. When you fish by hand with the app open, it records your fight and moves towards how you fish when you land it. fights.log in the app's folder lists every fight and what it learned.")),
     ("i", ("Caught", "Progress bar full = fish caught: a pop-up shows in the app, your phone gets an alert with the fish's name, then it casts a new line towards the sea.")),
     ("i", ("Tension", "Tension climbs faster as the bar gets redder. The app reads the bar 45 times a second, works out how fast it's rising, and lets go early enough to stay clear of the red line.")),
     ("i", ("Phone alerts", "Every catch sends a phone alert (a session starts by itself when you start fishing).")),

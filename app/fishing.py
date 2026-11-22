@@ -178,38 +178,51 @@ def read_panel(img, cache=None):
 
 class Reeler:
     """
-    Decides, frame by frame, whether to hold the reel button.
-    Tension speeds up as the bar gets redder, so it doesn't just look at where the tension IS, but where it
-    WILL BE a moment from now (speed x reaction time, longer when the bar is red), and lets go early enough.
-    Learns safer limits after an escape.
+    Fights the tension, frame by frame, to keep it in a safe middle band until the progress bar is full:
+
+        0% ....... floor ..... resume ....... ease ......... release ....... red line (100%)
+        reel hard  |  reel normally   | ease off (lighter)  |  let go completely  |  never
+
+    - Looks ahead: where the tension WILL be a moment from now (speed x lead time, further when it's red / rising
+      fast), so a fast-rising red bar is caught early.
+    - Past ~50-60% it eases off (shorter, fewer clicks) instead of reeling flat out.
+    - At the release point (or the game's "about to run" / "running") it lets go completely, and reels again as
+      soon as it's back down to the resume point - it never lets the tension sink to 0 either.
+    - Every fight is recorded (peak, lowest point, red-line hits, slack) so the memory can learn from it.
     """
 
-    LAG = 0.22                                     # s: screen capture + key press + game reaction
+    LAG = 0.22                                     # default lead time (s); learned per rod
 
-    def __init__(self, limit_hi=0.78, limit_lo=0.60):
+    def __init__(self, limit_hi=0.66, limit_lo=0.45):
         self.hi, self.lo = limit_hi, limit_lo
+        self.ease, self.floor, self.lead = 0.52, 0.20, self.LAG
         self.holding = False
         self.hist = []                             # (time, tension)
         self.speed = 0.0                           # tension per second (smoothed)
         self.peak_speed = 0.0
+
+    def configure(self, params, overshoot=0.0):
+        """Use a rod's learned zones (FishMemory.fight_params)."""
+        self.ease, self.hi, self.lo = params["ease"], params["release"], params["resume"]
+        self.floor, self.lead = params["floor"], params["lead"]
+        self.overshoot = overshoot
 
     def reset(self):
         self.holding, self.hist, self.speed, self.hues, self.red = False, [], 0.0, [], 0.0
         self.backing, self.release_at, self.resume_at = False, self.hi, self.lo
         self.duty = 0.7
         self.overshoots, self._rel, self.peak = [], None, 0.0
+        self.engaged, self.low, self.hit_red, self.slack, self.backs = False, None, 0, 0, 0
 
     RELEASE_MAX = 0.74                             # never keep reeling past this (the red end of the bar)
-    RESUME_MAX = 0.55                              # only reel again once it's back down here
+    RESUME_MAX = 0.55
+
+    def stats(self):
+        """What happened in this fight (for learning)."""
+        return {"peak": round(self.peak, 3), "low": None if self.low is None else round(self.low, 3),
+                "hit_red": self.hit_red, "slack": self.slack, "backs": self.backs}
 
     def step(self, st, now=None):
-        """
-        Two modes:
-          reeling   - fast clicks, aiming for the tension to creep up slowly on green/yellow
-          backing off - NO clicks at all, entered when the tension reaches the red end (~72-74%, earlier if it's
-                      climbing fast or the game says it's about to run / running). It stays backed off until the
-                      tension has dropped to a safe level (<= 55%) and stopped rising - then reels again.
-        """
         import time as _t
         now = _t.time() if now is None else now
         t, mood = st["tension"], st["mood"]
@@ -219,61 +232,78 @@ class Reeler:
             self.hues = (getattr(self, "hues", []) + [hue])[-120:]
             base = sorted(self.hues)[len(self.hues) // 4]          # a typical calm reading
             red = max(0.0, min(1.0, (hue - base) * 5))
+        if mood in ("warn", "run") or t >= 0.6:
+            red = max(red, min(1.0, (t - 0.45) * 3))               # high on the bar = the red end
         self.red = red
-        self.hist = [h for h in self.hist if now - h[0] < 0.3] + [(now, t)]
-        if len(self.hist) >= 3 and self.hist[-1][0] - self.hist[0][0] > 0.05:
+        # speed over a short window - shorter (quicker to react) when it's high / red
+        win = 0.15 if (t >= 0.45 or red > 0.3) else 0.3
+        self.hist = [h for h in self.hist if now - h[0] < win] + [(now, t)]
+        if len(self.hist) >= 2 and self.hist[-1][0] - self.hist[0][0] > 0.03:
             v = (self.hist[-1][1] - self.hist[0][1]) / (self.hist[-1][0] - self.hist[0][0])
-            self.speed = self.speed * 0.5 + v * 0.5
-        if self.holding:
-            self.peak_speed = max(self.peak_speed * 0.98, self.speed)
-        # where the tension will be by the time a "let go" takes effect (longer look-ahead when red)
-        ahead = t + max(0.0, self.speed) * self.LAG * (1.0 + 1.5 * red)
-        release = max(0.50, min(self.hi, self.RELEASE_MAX) - 0.08 * red - getattr(self, "overshoot", 0.0))
-        resume = min(self.lo, self.RESUME_MAX)
+            self.speed = self.speed * 0.4 + v * 0.6
+        # fight record
+        if t >= 0.25:
+            self.engaged = True
+        if self.engaged:
+            self.low = t if self.low is None else min(self.low, t)
+            if t <= 0.03:
+                self.slack += 1
+        if t >= 0.95:
+            self.hit_red += 1
+        ahead = t + max(0.0, self.speed) * self.lead * (1.0 + 1.0 * red)
+        release = max(0.50, min(self.hi, self.RELEASE_MAX) - getattr(self, "overshoot", 0.0) * 0.5)
+        ease = min(self.ease, release - 0.06)
+        resume = min(self.lo, self.RESUME_MAX, ease - 0.04)
+        floor = min(self.floor, resume - 0.12)
         self.release_at, self.resume_at = release, resume
         was = self.holding
-        backing = getattr(self, "backing", False)
+        backing = self.backing
         if not backing:
-            if (t >= release or ahead >= release or mood == "run" or
-                    (mood == "warn" and t >= 0.35)):
+            if ahead >= release or mood == "run" or (mood == "warn" and t >= 0.35):
                 backing = True
-        elif t <= resume and self.speed <= 0.05 and mood != "run" and not (mood == "warn" and t >= 0.35):
-            backing = False                        # safe again: reel
+                self.backs += 1
+        else:
+            calm = mood != "run" and not (mood == "warn" and t >= 0.35)
+            # reel again once it's back down - before it sinks away (don't wait for it to stop falling)
+            if calm and (t <= resume or (t <= resume + 0.05 and self.speed < -0.3)):
+                backing = False
+            elif t <= floor:                       # even while it runs: never let the line go slack
+                backing = False
         self.backing = backing
         self.holding = not backing
-        # learn the overshoot: how far tension keeps climbing after a real "let go"
-        if was and not self.holding:
+        if was and not self.holding:               # learn the overshoot after a real "let go"
             self._rel = [t, t]
         elif getattr(self, "_rel", None):
             if self.holding:
                 self._rel = None
             elif t > self._rel[1]:
                 self._rel[1] = t
-            elif self.speed < 0:                   # it's falling now: the peak is known
+            elif self.speed < 0:
                 self.overshoots = getattr(self, "overshoots", []) + [self._rel[1] - self._rel[0]]
                 self._rel = None
         self.peak = max(getattr(self, "peak", 0.0), t)
-        # fast clicks: how much of the time to have the button down (0..1).
-        # Aim for the tension creeping up: more while it falls or sits still, less as it gets near the release
-        # point. Backing off: nothing.
+        # how much of the time the button is down (fast clicks)
         if backing:
             self.duty = 0.0
+        elif t < floor:
+            self.duty = 1.0                        # sinking: reel hard
         else:
-            if t < 0.40:
-                v_goal = 0.12
-            elif t < release - 0.10:
-                v_goal = 0.04
-            else:
-                v_goal = -0.05
-            self.duty = getattr(self, "duty", 0.7) + 0.5 * (v_goal - self.speed)
-            self.duty = max(0.0, min(1.0, self.duty))
+            if ahead < ease:
+                v_goal = 0.12 if t < resume else 0.06        # reel in steadily
+                lo_d, hi_d = 0.30, 1.0
+            else:                                            # past ~50-60%: ease off, hold it steady
+                v_goal = -0.02
+                k = min(1.0, (ahead - ease) / max(0.02, release - ease))
+                lo_d, hi_d = 0.0, 0.45 - 0.30 * k
+            self.duty = getattr(self, "duty", 0.7) + 0.6 * (v_goal - self.speed)
+            self.duty = max(lo_d, min(hi_d, self.duty))
             if mood == "warn":
                 self.duty = min(self.duty, 0.15)
         return self.holding
 
     def press(self, now, period=0.30):
-        """Fast clicks: is the button down at this moment? Duty under ~12% = no press at all (a click always
-        adds some tension), so backing off really means no reeling."""
+        """Fast clicks: is the button down at this moment? Under ~12% = no press at all (a click always adds some
+        tension), so letting go really means no reeling."""
         d = getattr(self, "duty", 0.0)
         if not self.holding or d < 0.12:
             return False
@@ -282,14 +312,10 @@ class Reeler:
         return (now % period) < max(0.06, d * period)
 
     def escaped(self):
-        """A fish got away: be more careful next time (down to sensible minimums)."""
-        self.hi = max(0.55, self.hi - 0.05)
-        self.lo = max(0.38, self.lo - 0.05)
+        """(the memory learns per rod - see FishMemory.fight_done)"""
 
     def landed(self):
-        """Clean catch: creep back towards the faster limits."""
-        self.hi = min(0.78, self.hi + 0.01)
-        self.lo = min(0.62, self.lo + 0.01)
+        """(the memory learns per rod - see FishMemory.fight_done)"""
 
 
 def water_point(img):
@@ -437,8 +463,13 @@ class Fisher(threading.Thread):
             except Exception as e:                  # never leave the button held
                 self.stop_fishing(f"Error: {e}")
             busy = self.running and self.state == "REELING"
+            if busy:                                   # frame time: the look-ahead must cover it
+                dt = time.time() - t0
+                self.frame_dt = dt if not getattr(self, "frame_dt", None) else self.frame_dt * 0.9 + dt * 0.1
             if self.running:
-                idle = 1 / 45 if busy else 0.15           # 45x a second while reeling, ~7x while waiting
+                hot = busy and (self.panel.get("tension", 0) >= 0.4 or self.panel.get("mood") in ("warn", "run"))
+                # reeling: as fast as the Mac can read when it's high / red, 60x a second otherwise; ~7x waiting
+                idle = 0.0 if hot else 1 / 60 if busy else 0.15
             else:
                 idle = 0.05 if self.panel.get("visible") else 0.6   # watching you reel by hand
             time.sleep(max(0.0, idle - (time.time() - t0)))
@@ -452,14 +483,7 @@ class Fisher(threading.Thread):
             if now - getattr(self, "_peek_t", 0) > (0.06 if fast else 1.2):
                 self._peek_t = now
                 self.panel = read_panel(self.io.grab_panel(), self.cache)
-                if self.panel.get("visible") and self.memory and self.panel.get("mood") in ("reel", None):
-                    down = self.io.mouse_down()
-                    prev = getattr(self, "_hand", None)
-                    if prev is not None and down != prev and self.panel["tension"] > 0.05:
-                        self.memory.learn_manual("press" if down else "release", self.panel["tension"])
-                    self._hand = down
-                else:
-                    self._hand = None
+                self.watch_manual(now, cfg)
             return
         img = self.io.grab_panel()
         st = read_panel(img, self.cache)
@@ -474,9 +498,9 @@ class Fisher(threading.Thread):
                 self.state, self.max_progress = "REELING", 0.0
                 self.fight_t = now
                 self._dead_t, self._reaimed, self._dead_warned = None, False, False
-                self.reel.reset()
                 if self.memory:
-                    self.reel.hi, self.reel.lo, self.reel.overshoot = self.memory.limits(self.rod)
+                    self.reel.configure(*self.memory.fight_params(self.rod))
+                self.reel.reset()
                 self.io.start_reeling()                 # cursor into the game so clicks land there
                 print(time.strftime("%H:%M:%S"), "fishing: panel seen - reeling", flush=True)
                 self.io.event("Fish on!", "A fish is on the line - reeling it in.", quiet=True)
@@ -495,6 +519,9 @@ class Fisher(threading.Thread):
                     self._dead_warned = True
                     self.io.event("Reeling isn't working", "The fishing panel is up but the bars don't move. "
                                   "Click into Roblox, or change 'Reel with' in Fishing settings.", priority=4)
+            fdt = getattr(self, "frame_dt", None)
+            if fdt:
+                self.reel.lead = max(self.reel.lead, 2.0 * fdt + 0.08)
             hold = self.reel.step(st, now)
             if cfg.get("reel_style", "Fast clicks") == "Fast clicks":
                 hold = self.reel.press(now)            # ~3 presses a second; none at all while backing off
@@ -505,7 +532,8 @@ class Fisher(threading.Thread):
             self.status = (f"Reeling - progress {st['progress'] * 100:.0f}%, tension {st['tension'] * 100:.0f}%"
                            + ({"warn": " (about to run: letting go)", "run": " (it's running: letting go)"}.get(
                                st["mood"]) or (f" (letting go until {self.reel.resume_at * 100:.0f}%)"
-                                               if getattr(self.reel, "backing", False) else "")))
+                                               if getattr(self.reel, "backing", False) else
+                                               " (easing off)" if st["tension"] >= self.reel.ease else "")))
             self._gone_t = None
             return
         if st["visible"]:
@@ -530,7 +558,9 @@ class Fisher(threading.Thread):
                     self._run_t = now
                 for ov in self.reel.overshoots:
                     self.memory.learn_overshoot(self.rod, ov)
-                self.memory.fight_done(self.rod, landed, now - getattr(self, "fight_t", now), self.reel.peak)
+                self.lesson = self.memory.fight_done(self.rod, landed, now - getattr(self, "fight_t", now),
+                                                     self.reel.peak, self.reel.stats())
+                self.io.log_fight(landed, self.reel.stats(), self.lesson) if hasattr(self.io, "log_fight") else None
             if landed:
                 self.caught += 1
                 self.reel.landed()
@@ -607,6 +637,52 @@ class Fisher(threading.Thread):
             self._rod_warned = cur // 5
             self.io.event("Rod wearing out", f"{self.rod}: {cur}/{mx} uses left"
                           + (f" (about {left} more catches)" if left is not None else "") + ".", priority=4)
+
+    def watch_manual(self, now, cfg):
+        """
+        You're fishing by hand (app not fishing, panel on screen): record the whole fight - tension and whether
+        you hold the reel button (mouse, or Space / E if that's your reel button) - and when it ends, learn from
+        it: your catches teach this rod's zones; your escapes at the red line make it more careful.
+        """
+        pn = self.panel
+        trace = getattr(self, "_manual", None)
+        if pn.get("visible"):
+            try:
+                down = self.io.reel_down() if hasattr(self.io, "reel_down") else self.io.mouse_down()
+            except Exception:
+                down = False
+            if trace is None:
+                trace = self._manual = {"t0": now, "pts": [], "prog": 0.0}
+            trace["pts"].append((round(now - trace["t0"], 3), round(pn.get("tension", 0), 3), bool(down)))
+            trace["pts"] = trace["pts"][-4000:]
+            trace["prog"] = max(trace["prog"], pn.get("progress", 0))
+            trace["gone"] = None
+            prev = getattr(self, "_hand", None)
+            if self.memory and prev is not None and down != prev and pn.get("tension", 0) > 0.05:
+                self.memory.learn_manual("press" if down else "release", pn["tension"])
+            self._hand = down
+            return
+        self._hand = None
+        if trace is None:
+            return
+        trace["gone"] = trace.get("gone") or now
+        if now - trace["gone"] < 0.8:
+            return
+        self._manual = None
+        if len(trace["pts"]) < 15 or not self.memory:
+            return
+        landed = trace["prog"] >= 0.9
+        if not landed and hasattr(self.io, "read_catch"):
+            try:
+                landed = self.io.read_catch() is not None
+            except Exception:
+                pass
+        lesson = self.memory.learn_manual_fight(self.rod, trace["pts"], landed)
+        if lesson:
+            self.lesson = lesson
+            self.status = "Watched you fish: " + lesson
+            if hasattr(self.io, "log_fight"):
+                self.io.log_fight(landed, {"manual": True, "peak": max(t for _, t, _ in trace["pts"])}, lesson)
 
     def check_inventory(self, cfg):
         """

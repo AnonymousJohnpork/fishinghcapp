@@ -166,6 +166,7 @@ def simulate(seed_lag=3, secs=90.0, dt=1 / 30):
     rl = fishing.Reeler(0.78, 0.60)
     rl.reset()
     t, prog, hist, peak, escaped, clicks_backing, backs = 0.05, 0.0, [], 0.0, False, 0, 0
+    low, on = 1.0, False
     now = 0.0
     while now < secs and prog < 1.0:
         hist.append(t)
@@ -185,19 +186,79 @@ def simulate(seed_lag=3, secs=90.0, dt=1 / 30):
             t -= dt * 0.22
         t = max(0.0, t)
         peak = max(peak, t)
+        on = on or t > 0.3
+        if on:
+            low = min(low, t)
         if t >= 0.965:
             escaped = True
             break
         now += dt
+    simulate.low = low
     return escaped, prog, peak, clicks_backing, backs
 
 
 sim = simulate()
+sim_low = simulate.low
+sim_slow = simulate(seed_lag=6)                    # a slower Mac / more lag
+sim_slow_low = simulate.low
 print("reeling sim: escaped=%s progress=%.2f peak=%.2f backs=%d" % (sim[0], sim[1], sim[2], sim[4]))
 checks += [("sim: fish landed, never escaped", not sim[0] and sim[1] >= 1.0),
            ("sim: lets go before the red end (peak under 80%)", sim[2] < 0.80),
            ("sim: no clicks at all while backing off", sim[3] == 0),
-           ("sim: backs off and reels again (several cycles)", sim[4] >= 2)]
+           ("sim: backs off and reels again (several cycles)", sim[4] >= 2),
+           ("sim: tension never sinks to 0 once the fight is on (stays above 15%)", sim_low > 0.15),
+           ("sim (slow Mac, double lag): landed, never near the red line, never slack",
+            not sim_slow[0] and sim_slow[1] >= 1.0 and sim_slow[2] < 0.85 and sim_slow_low > 0.1)]
+_e = fishing.Reeler()
+_e.reset()
+for _k in range(12):
+    _e.step({"tension": 0.35, "mood": "reel", "hue": 0.5}, _k * 0.03)
+_d_low = _e.duty
+_e2 = fishing.Reeler()
+_e2.reset()
+for _k in range(12):
+    _e2.step({"tension": 0.58, "mood": "reel", "hue": 0.5}, _k * 0.03)
+checks.append(("eases off past 50-60% (lighter clicks than at 35%)", _e2.duty < _d_low and _e2.duty <= 0.45
+               and not _e2.backing))
+# learning from every fight
+import fish_memory as _fm  # noqa: E402
+import tempfile as _tf  # noqa: E402
+_m = _fm.FishMemory(os.path.join(_tf.mkdtemp(), "fish_memory.json"))
+_r0 = dict(_m.rod("Rod"))
+_m.fight_done("Rod", False, 20, 0.97, {"hit_red": 3, "low": 0.3})
+_r1 = dict(_m.rod("Rod"))
+_m.fight_done("Rod", False, 20, 0.5, {"slack": 4, "low": 0.0})
+_r2 = dict(_m.rod("Rod"))
+_m.fight_done("Rod", True, 30, 0.88, {"low": 0.3})
+_r3 = dict(_m.rod("Rod"))
+for _k in range(4):
+    _m.fight_done("Rod", True, 25, 0.6, {"low": 0.35})
+_r4 = dict(_m.rod("Rod"))
+checks += [("learns: escape at the red line -> lets go earlier, looks further ahead",
+            _r1["release"] < _r0["release"] and _r1["lead"] > _r0["lead"]),
+           ("learns: slack escape -> reels again sooner / keeps it higher",
+            _r2["resume"] > _r1["resume"] and _r2["floor"] > _r1["floor"]),
+           ("learns from a catch too: a close call (88%) -> a little safer", _r3["release"] < _r2["release"]),
+           ("learns from clean catches -> a little bolder", _r4["release"] > _r3["release"]),
+           ("zones stay in order (floor < resume < ease < release)",
+            _r4["floor"] < _r4["resume"] < _r4["ease"] < _r4["release"] <= 0.74)]
+# learning from YOUR manual fishing: you let go ~62%, press ~44%, landed
+_mm = _fm.FishMemory(os.path.join(_tf.mkdtemp(), "fish_memory.json"))
+_tr, _tt, _dn = [], 0.1, True
+for _k in range(400):
+    if _dn and _tt >= 0.62:
+        _dn = False
+    elif not _dn and _tt <= 0.44:
+        _dn = True
+    _tt += 0.012 if _dn else -0.01
+    _tr.append((_k * 0.05, round(_tt, 3), _dn))
+_before = dict(_mm.rod("Rod"))
+_lesson = _mm.learn_manual_fight("Rod", _tr, True)
+_after = dict(_mm.rod("Rod"))
+print("manual lesson:", _lesson, {k: _after[k] for k in ("ease", "release", "resume", "floor")})
+checks.append(("learns from your manual catch (moves towards where you let go / press)",
+               bool(_lesson) and abs(_after["release"] - 0.62) < abs(_before["release"] - 0.62)
+               and abs(_after["resume"] - 0.44) <= abs(_before["resume"] - 0.44)))
 _rl = fishing.Reeler(0.78, 0.60)
 _rl.reset()
 for _i, _t in enumerate([0.43, 0.47, 0.49, 0.54, 0.57, 0.61, 0.65, 0.68, 0.71, 0.75]):   # clip readings, 6 fps
@@ -208,9 +269,9 @@ checks.append(("clip: backing off by 75% (red end)", _rl.backing and not _rl.pre
 _rl.step({"tension": 0.66, "mood": "reel", "hue": 0.53}, 2.2)
 _rl.step({"tension": 0.60, "mood": "reel", "hue": 0.53}, 2.4)
 checks.append(("clip: still letting go at 60% (not safe yet)", _rl.backing))
-for _k, _t in enumerate([0.56, 0.53, 0.51, 0.50, 0.50]):
+for _k, _t in enumerate([0.53, 0.50, 0.48, 0.46, 0.44]):
     _rl.step({"tension": _t, "mood": "reel", "hue": 0.53}, 2.6 + _k * 0.17)
-checks.append(("clip: reels again once safe (<=55%, not rising)", not _rl.backing))
+checks.append(("clip: reels again once back down (~45%), before it sinks", not _rl.backing))
 
 # boat storage (lines like the 2026-11-22 clip: YOUR INVENTORY | MOTORBOAT INVENTORY)
 import boats  # noqa: E402

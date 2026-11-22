@@ -57,18 +57,43 @@ class FishMemory:
         self.save(touch=False)                       # (a fresh, empty memory never looks newer than the website's)
 
     # ---------------------------------------------------------------- reeling
+    # how the app fights the tension, per rod (learned). Fractions of the bar; the red line is at 1.0.
+    FIGHT = {"ease": 0.52,      # from here: ease off (lighter clicks) - "release slightly past 50-60%"
+             "release": 0.66,   # here (or predicted to get here): let go completely
+             "resume": 0.45,    # reel again once it's back down here (don't let it fall away)
+             "floor": 0.20,     # never let it sink below this once the fight is on: reel harder
+             "lead": 0.22}      # s: how far ahead it predicts (capture + key + game reaction)
+    BOUNDS = {"ease": (0.38, 0.62), "release": (0.50, 0.74), "resume": (0.28, 0.55), "floor": (0.10, 0.35),
+              "lead": (0.12, 0.55)}
+
     def rod(self, name):
         name = (name or "Fishing rod")[:40]
         with self.lock:
             r = self.data["rods"].setdefault(name, {})
-            r.setdefault("hi", 0.78)
-            r.setdefault("lo", 0.60)
+            if r.get("v") != 2:                        # new fighting style: start from the safe defaults
+                r.update({k: v for k, v in self.FIGHT.items()})
+                r["v"] = 2
+            for k, v in self.FIGHT.items():
+                r.setdefault(k, v)
             r.setdefault("overshoot", 0.05)
             r.setdefault("catches", 0)
             r.setdefault("escapes", 0)
             r.setdefault("streak", 0)
             r.setdefault("fight_s", None)
+            r.setdefault("lessons", [])
+            r["hi"], r["lo"] = r["release"], r["resume"]          # (older names, still read in places)
             return r
+
+    def _nudge(self, r, key, delta):
+        lo, hi = self.BOUNDS[key]
+        r[key] = round(max(lo, min(hi, r[key] + delta)), 3)
+
+    def _tidy(self, r):
+        """Keep the zones in order: floor < resume < ease < release."""
+        r["ease"] = round(min(r["ease"], r["release"] - 0.06), 3)
+        r["resume"] = min(r["resume"], r["ease"] - 0.04)
+        r["floor"] = min(r["floor"], r["resume"] - 0.12)
+        r["hi"], r["lo"] = r["release"], r["resume"]
 
     def learn_overshoot(self, rod, amount):
         """Tension kept rising by `amount` after a release."""
@@ -78,41 +103,125 @@ class FishMemory:
         with self.lock:
             r["overshoot"] = round(r["overshoot"] * 0.8 + amount * 0.2, 4)
 
-    def fight_done(self, rod, landed, seconds, peak):
+    def fight_done(self, rod, landed, seconds, peak, stats=None):
+        """
+        Learn from every fight - a miss AND a catch:
+          - hit / got near the red line, or escaped high  -> let go earlier, predict further ahead
+          - tension sank to (almost) 0 / escaped slack   -> reel again sooner, keep it higher
+          - clean catch with room to spare                -> a little bolder (catches faster)
+          - catch that came close to the red line         -> a little safer anyway
+        Returns the lesson (shown in the app).
+        """
+        st = stats or {}
         r = self.rod(rod)
+        hit_red = st.get("hit_red", 0) > 0 or peak >= 0.95
+        close = peak >= 0.86
+        slack = st.get("slack", 0) > 0 or (st.get("low") is not None and st["low"] <= 0.05)
+        lesson = None
         with self.lock:
             if landed:
                 r["catches"] += 1
                 r["streak"] += 1
                 r["fight_s"] = round(seconds if r["fight_s"] is None else r["fight_s"] * 0.8 + seconds * 0.2, 1)
-                if r["streak"] >= 3 and peak < r["hi"] + 0.05:     # clean streak: a little bolder
-                    r["hi"] = min(0.86, r["hi"] + 0.02)
-                    r["lo"] = min(0.70, r["lo"] + 0.02)
+                if hit_red or close:
+                    self._nudge(r, "release", -0.02)
+                    self._nudge(r, "ease", -0.015)
+                    self._nudge(r, "lead", 0.02)
+                    lesson = f"caught, but tension reached {peak * 100:.0f}% - letting go a bit earlier"
+                elif slack:
+                    self._nudge(r, "ease", 0.01)
+                    self._nudge(r, "resume", 0.02)
+                    self._nudge(r, "floor", 0.02)
+                    lesson = "caught, but tension dropped to almost 0 - reeling again sooner"
+                elif r["streak"] >= 2:
+                    self._nudge(r, "release", 0.01)              # clean: creep towards faster catches
+                    self._nudge(r, "ease", 0.01)
+                    self._nudge(r, "lead", -0.005)
                     r["streak"] = 0
+                    lesson = f"clean catch (peak {peak * 100:.0f}%) - a little bolder"
+                else:
+                    lesson = f"clean catch (peak {peak * 100:.0f}%)"
             else:
                 r["escapes"] += 1
                 r["streak"] = 0
-                r["hi"] = max(0.55, r["hi"] - 0.06)                # escape: clearly more careful
-                r["lo"] = max(0.35, r["lo"] - 0.06)
+                if slack and not hit_red:
+                    self._nudge(r, "ease", 0.03)                 # (room for the higher resume point)
+                    self._nudge(r, "resume", 0.05)
+                    self._nudge(r, "floor", 0.05)
+                    lesson = "escaped with slack line - keeping tension higher"
+                else:
+                    self._nudge(r, "release", -0.05)
+                    self._nudge(r, "ease", -0.04)
+                    self._nudge(r, "lead", 0.06)
+                    lesson = (f"escaped at the red line (peak {peak * 100:.0f}%) - letting go earlier"
+                              if hit_red else f"escaped (peak {peak * 100:.0f}%) - more careful")
+            self._tidy(r)
+            r["lessons"] = (r.get("lessons", []) + [{"t": round(time.time()), "landed": bool(landed),
+                                                    "peak": round(peak, 2), "low": st.get("low"),
+                                                    "lesson": lesson}])[-20:]
         self.save()
+        return lesson
 
     def learn_manual(self, kind, tension):
-        """You reel by hand with the app open: learn the tension where you let go / press again."""
+        """(old) single press/release points - kept for the summary; real learning is learn_manual_fight."""
         m = self.data["manual"]
         with self.lock:
             old = m.get(kind)
             m[kind] = round(tension if old is None else old * 0.85 + tension * 0.15, 3)
             m["n"] = m.get("n", 0) + 1
 
-    def limits(self, rod):
-        """(hi, lo, overshoot) to reel with, blending in your own hand-reeling style once there's enough of it."""
+    def learn_manual_fight(self, rod, trace, landed):
+        """
+        You fished by hand with the app open: `trace` = [(time, tension, button down)]. From a fight YOU landed,
+        learn where you ease off / let go / press again and how low you let it get, and move this rod's zones
+        towards your style (a fifth of the way each time). Escapes teach what to avoid.
+        """
+        if len(trace) < 10:
+            return None
+        rels = [t for (_, t, d), (_, _, d2) in zip(trace, trace[1:]) if d and not d2]    # you let go here
+        pres = [t for (_, t, d), (_, _, d2) in zip(trace, trace[1:]) if not d and d2]    # you pressed here
+        ts = [t for _, t, _ in trace]
+        peak = max(ts)
+        on = next((i for i, t in enumerate(ts) if t > 0.25), None)
+        low = min(ts[on:]) if on is not None else None
         r = self.rod(rod)
-        hi, lo = r["hi"], r["lo"]
         m = self.data["manual"]
-        if m.get("n", 0) >= 10 and m.get("release") and m.get("press"):
-            hi = (hi * 2 + min(0.86, m["release"])) / 3
-            lo = (lo * 2 + min(hi - 0.08, m["press"])) / 3
-        return hi, lo, r["overshoot"]
+        with self.lock:
+            m["fights"] = m.get("fights", 0) + 1
+            m["landed"] = m.get("landed", 0) + (1 if landed else 0)
+            if landed and len(rels) >= 2 and peak < 0.95:
+                med = lambda xs: sorted(xs)[len(xs) // 2]
+                q = lambda xs, f: sorted(xs)[int(len(xs) * f)]
+                r["release"] = round(r["release"] * 0.8 + min(0.74, max(0.5, q(rels, 0.75))) * 0.2, 3)
+                r["ease"] = round(r["ease"] * 0.8 + min(0.62, max(0.38, med(rels) - 0.04)) * 0.2, 3)
+                if pres:
+                    r["resume"] = round(r["resume"] * 0.8 + min(0.55, max(0.28, med(pres))) * 0.2, 3)
+                if low is not None:
+                    r["floor"] = round(r["floor"] * 0.8 + min(0.35, max(0.10, low)) * 0.2, 3)
+                m["release"], m["press"] = round(med(rels), 3), (round(med(pres), 3) if pres else m.get("press"))
+                lesson = (f"learned from your catch: you let go around {med(rels) * 100:.0f}%"
+                          + (f", pressed again around {med(pres) * 100:.0f}%" if pres else ""))
+            elif not landed and peak >= 0.95:
+                self._nudge(r, "release", -0.02)
+                lesson = "your fish escaped at the red line - the app will let go a bit earlier"
+            else:
+                lesson = None
+            self._tidy(r)
+            if lesson:
+                r["lessons"] = (r.get("lessons", []) + [{"t": round(time.time()), "landed": bool(landed),
+                                                        "peak": round(peak, 2), "low": low, "lesson": lesson,
+                                                        "manual": True}])[-20:]
+        self.save()
+        return lesson
+
+    def limits(self, rod):
+        """(release, resume, overshoot) - older callers."""
+        r = self.rod(rod)
+        return r["release"], r["resume"], r["overshoot"]
+
+    def fight_params(self, rod):
+        r = self.rod(rod)
+        return {k: r[k] for k in self.FIGHT}, r["overshoot"]
 
     # ---------------------------------------------------------------- casting
     def _pick(self, table, options):
@@ -230,7 +339,10 @@ class FishMemory:
         hold, aim = self.best_cast()
         waits = self.data["cast"]["waits"]
         bite = f", bites in ~{sorted(waits)[len(waits) // 2]:.0f}s" if waits else ""
-        return (f"{rod or 'Rod'}: lets go at {hi * 100:.0f}% (overshoot {ov * 100:.0f}%), {esc}"
+        last = (r.get("lessons") or [{}])[-1].get("lesson")
+        return (f"{rod or 'Rod'}: eases off at {r['ease'] * 100:.0f}%, lets go at {r['release'] * 100:.0f}%, reels "
+                f"again at {r['resume'] * 100:.0f}%, never below {r['floor'] * 100:.0f}% · {esc}"
+                + (f" · last: {last}" if last else "")
                 + (f", fights ~{r['fight_s']:.0f}s" if r["fight_s"] else "")
                 + (f" · best cast {hold}s aimed {aim}{bite}" if hold else ""))
 
