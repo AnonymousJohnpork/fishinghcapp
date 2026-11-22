@@ -5,7 +5,8 @@
       "date": "2026-11-21",
       "title": "Clearer minimap preview",
       "changes": [
-        "Preview shows the road in dark grey and sidewalks in light grey, like the game (sidewalks are never treated as road)"
+        "Preview shows the road in dark grey and sidewalks in light grey, like the game (sidewalks are never treated as road)",
+        "Darker scrollbars that match the rest of the window"
       ]
     },
     {
@@ -39,7 +40,7 @@
       "changes": [
         "Fixed 'Couldn't check for updates (URLError)': HTTPS now uses your Mac's trusted certificates (certificates are still checked)",
         "Same fix for live phone alerts and the dashboard relay, which could fail the same way",
-        "Network errors now say what went wrong (certificate problem, no internet, site down\u2026)"
+        "Network errors now say what went wrong (certificate problem, no internet, site down…)"
       ]
     },
     {
