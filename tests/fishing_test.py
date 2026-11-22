@@ -40,6 +40,9 @@ class IO:
     def ensure_session(self):
         pass
 
+    def start_reeling(self):
+        self.started_reeling = True
+
     def check_inventory(self):
         self.inv_checks = getattr(self, "inv_checks", 0) + 1
         return (90, 100)

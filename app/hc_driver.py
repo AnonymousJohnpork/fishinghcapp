@@ -65,7 +65,7 @@ def load_modules():
     import route_memory as _route_memory
     learn, route_memory = _learn, _route_memory
 
-APP_VERSION = "vA1.4.02"
+APP_VERSION = "vA1.4.03"
 RELEASE_STAGE = "Alpha"          # shown next to the version; APP_VERSION itself stays plain for update checks
 APP_LABEL = f"{APP_VERSION} {RELEASE_STAGE}"
 UPDATE_EVERY_S = 180             # check the website for a new version every 3 minutes (downloads.json is ~300 bytes)
@@ -294,6 +294,14 @@ class FishIO:
         pt = fishing.water_point(img) or (0.5, 0.35)
         return win[0] + win[2] * pt[0], win[1] + win[3] * pt[1]
 
+    def start_reeling(self):
+        """Put the cursor over the game (open water) so reel clicks go to Roblox, not to another window."""
+        try:
+            self.point = self._aim()
+            mouse_move(*self.point)
+        except Exception:
+            self.point = None
+
     def reel(self, hold):
         if hold == self.held:
             return
@@ -302,12 +310,17 @@ class FishIO:
         if how in self.KEYS:
             self.keys.set(self.KEYS[how], hold)
         else:
-            mouse_button(hold)
+            pt = getattr(self, "point", None)
+            if pt:
+                mouse_button(hold, *pt)
+            else:
+                mouse_button(hold)
 
     def cast(self):
         """Point at the sea and cast (hold the button for cast_hold seconds)."""
         self.reel(False)
         x, y = self._aim()
+        self.point = (x, y)
         mouse_move(x, y)
         time.sleep(0.15)
         mouse_button(True, x, y)

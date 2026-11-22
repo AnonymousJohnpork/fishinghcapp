@@ -292,6 +292,10 @@ class Window(QMainWindow):
         btns.addWidget(self.combo(["Fishing", "Trucking"], self.cfg.get("mode", "Fishing"),
                                   lambda v: self.set_cfg("mode", v)))
         tl.addLayout(btns)
+        self.fish_seen = label("", "dim")
+        self.fish_seen.setToolTip("What the app sees right now. If the panel is on screen but this says "
+                                  "'not on screen', send a screenshot.")
+        tl.addWidget(self.fish_seen)
         self.fish_health = label("", "warn", wrap=True)
         tl.addWidget(self.fish_health)
         lay.addWidget(top)
@@ -359,6 +363,9 @@ class Window(QMainWindow):
         self.fish_prog.setValue(int(min(1.0, st["progress"]) * 100))
         self.fish_tens.setValue(int(min(1.0, st["tension"]) * 100))
         self.fish_reel.setText(("reeling" if f.io.held else "letting go") if f.state == "REELING" else "")
+        pn = f.panel
+        self.fish_seen.setText("Fishing panel: " + (f"seen - tension {pn['tension'] * 100:.0f}%, progress "
+                                                     f"{pn['progress'] * 100:.0f}%" if pn.get("visible") else "not on screen"))
         sm = f.summary()
         self.fish_stats.setText(f"{sm['caught']} caught · {sm['escaped']} got away · {sm['per_hour']:.0f} per hour")
         inv = sm.get("inventory")

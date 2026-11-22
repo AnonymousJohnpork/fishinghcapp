@@ -4,6 +4,11 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.4.03 (2026-11-21): Fishing: reels as soon as the panel shows
+- Fixed: reeling didn't start when the fishing panel popped up. The red line is now recognised in every lighting, and reel clicks go to the game: the cursor moves over the water first so they can't land on another window
+- Holds each press longer (about 3 presses a second, each held a good while) instead of quick taps
+- Fishing page shows live whether the fishing panel is seen, with its tension and progress
+
 ### vA1.4.02 (2026-11-21): Fishing fixes
 - Fixed: the app didn't notice the fishing panel when it first appears (empty bars, night lighting), so it never started reeling. It now starts reeling the moment the panel shows
 - Reels with fast clicks (about 7 a second) and adjusts each click to keep the tension rising just slightly while the bar is green/yellow; barely reels on orange (about to run) and stops on red (running)

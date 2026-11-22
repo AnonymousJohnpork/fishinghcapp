@@ -46,7 +46,7 @@ def read_panel(img, cache=None):
     r, g, b = z[..., 0], z[..., 1], z[..., 2]
     H, W = r.shape
     # 1. the red line: a thin, tall, vivid red vertical mark
-    red = (r > 150) & (r - g > 85) & (r - b > 75)     # deep red (day) to salmon red (night lighting)
+    red = (r > 140) & (r - g > 70) & (r - b > 60)     # deep red (day) to salmon red (night lighting)
     cols = red.sum(axis=0)
     best = None
     for x0, x1 in _runs(cols >= max(4, H * 0.035)):
@@ -298,22 +298,30 @@ class Fisher(threading.Thread):
     def tick(self, now):
         cfg = self.app.cfg
         if not self.running:
+            # still watch (slowly) so the Fishing page can show whether the panel is seen
+            if now - getattr(self, "_peek_t", 0) > 0.5:
+                self._peek_t = now
+                self.panel = read_panel(self.io.grab_panel(), self.cache)
             return
         img = self.io.grab_panel()
         st = read_panel(img, self.cache)
         self.panel = st
+        if img is None:
+            self.status = "Can't see Roblox (is it on this screen, and is Screen Recording allowed?)"
         self._vis_n = (getattr(self, "_vis_n", 0) + 1) if st["visible"] else 0
         if st["visible"] and (self.state == "REELING" or self._vis_n >= 3):   # 3 frames in a row: really there
             if self.state != "REELING":
                 self.state, self.max_progress = "REELING", 0.0
                 self.reel.reset()
+                self.io.start_reeling()                 # cursor into the game so clicks land there
+                print(time.strftime("%H:%M:%S"), "fishing: panel seen - reeling", flush=True)
                 self.io.event("Fish on!", "A fish is on the line - reeling it in.", quiet=True)
             self.max_progress = max(self.max_progress, st["progress"])
             hold = self.reel.step(st, now)
             if cfg.get("reel_style", "Fast clicks") == "Fast clicks":
-                period = 0.14                          # ~7 clicks a second, each as long as the duty says
+                period = 0.30                          # ~3 presses a second, each held a good while
                 d = self.reel.duty
-                hold = d >= 0.97 or (d > 0.03 and (now % period) < max(0.035, d * period))
+                hold = d >= 0.95 or (d > 0.03 and (now % period) < max(0.12, d * period))
             self.io.reel(hold)
             self.status = (f"Reeling - progress {st['progress'] * 100:.0f}%, tension {st['tension'] * 100:.0f}%"
                            + {"warn": " (about to run: easing off)", "run": " (it's running: letting go)"}.get(
@@ -328,6 +336,7 @@ class Fisher(threading.Thread):
             if now - self._gone_t < 0.6:            # brief flicker: keep waiting
                 return
             self.io.reel(False)
+            print(time.strftime("%H:%M:%S"), f"fishing: panel gone, best progress {self.max_progress:.2f}", flush=True)
             if self.max_progress >= 0.9:
                 self.caught += 1
                 self.reel.landed()
