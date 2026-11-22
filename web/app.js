@@ -4,7 +4,7 @@
 (() => {
 "use strict";
 const $ = id => document.getElementById(id);
-const WEB_VERSION = "Web.1.3.02";
+const WEB_VERSION = "Web.1.3.03";
 const STAGE = "Alpha";                    // release stage shown next to versions (versions themselves stay plain)
 const RELAY = String((window.HC_CONFIG || {}).relay || "https://ntfy.sh").replace(/\/+$/, "");
 const ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -269,11 +269,22 @@ async function loadLife() {
     $("lifeFish").textContent = String(Math.round(num(L.caught)));
     $("lifeTime").textContent = h ? `${h}h ${mm}m` : `${mm}m`;
     $("lifeSessions").textContent = String((Array.isArray(L.sessions) ? L.sessions : []).length);
-    const sp = Object.entries(life.species && typeof life.species === "object" ? life.species : {})
-      .map(([n, v]) => ({n: String(n).slice(0, 60), c: num(v && v.n), b: v && v.best != null ? num(v.best) : null}))
-      .sort((a, b) => b.c - a.c).slice(0, 40);
+    const raw = Object.entries(life.species && typeof life.species === "object" ? life.species : {})
+      .map(([n, v]) => ({n: String(n).slice(0, 60), c: num(v && v.n), b: v && v.best != null ? num(v.best) : null}));
+    const total = raw.reduce((a, x) => a + x.c, 0);
+    const chances = {};
+    (Array.isArray(life.chances) ? life.chances : []).forEach(f => { if (f && f.species) chances[String(f.species).slice(0, 60)] = f; });
+    const sp = raw.map(x => {
+      const f = chances[x.n];
+      const share = total ? x.c / total : 0;
+      const now = f && f.now != null ? num(f.now) : share;      // older app versions: all-time share only
+      return {...x, share, now};
+    }).sort((a, b) => b.now - a.now || b.c - a.c).slice(0, 40);
+    const pct = v => (v * 100).toFixed(v > 0 && v < 0.01 ? 2 : 1) + "%";
     $("noLife").classList.toggle("hide", sp.length > 0 || num(L.caught) > 0);
-    $("speciesRows").innerHTML = sp.map(x => `<tr><td>${esc(x.n)}</td><td class="r">${x.c}</td><td class="r">${x.b == null ? "–" : esc(x.b + " lb")}</td></tr>`).join("");
+    $("speciesRows").innerHTML = sp.map(x => `<tr><td>${esc(x.n)}</td><td class="r">${x.c}</td><td class="r"><b>${pct(x.now)}</b></td><td class="r">${x.now > 0 ? Math.round(1 / x.now).toLocaleString() : "–"}</td><td class="r">${pct(x.share)}</td><td class="r">${x.b == null ? "–" : esc(x.b + " lb")}</td></tr>`).join("");
+    $("chanceNote").textContent = sp.length ? `From ${total} catches. Chance next = how likely your next catch is that fish; recent catches count most`
+      + (total < 40 ? " (still rough - it sharpens as you fish)" : "") + "." : "";
     renderRare(life);
   } catch (x) { /* no stats yet, or not readable */ }
 }
@@ -333,6 +344,11 @@ else { const last = store.get("hc_code"); if (last) { $("codeIn").value = fmtCod
     const v = typeof d.version === "string" && /^vA\d{1,3}\.\d{1,3}\.\d{2}$/.test(d.version) ? d.version : null;
     if (v) { $("homeDl").textContent = "Get " + v; $("homeDlInfo").textContent = "Access code required · macOS 11 or later"; }
   } catch (x) { /* keep the default text */ }
+  // install steps link: only for people who have unlocked downloads with an access code (guests don't see it)
+  try {
+    const a = await fetch("api/download/info", {cache: "no-store", credentials: "same-origin"});
+    if (a.ok) $("homeSteps").classList.remove("hide");
+  } catch (x) { /* stays hidden */ }
 })();
 
 // announcement from the site's admin (only when hosted with the CH Fishing server; ignored on static hosts)

@@ -860,6 +860,22 @@ if core is not None:                       # the boat storage trip with a script
                ("boat: turns back to face the sea after the walk back",
                 B.face_tap(B.reverse_path([[["W"], 1.0], [["A"], 0.3]])) == [[["W"], 0.06]])]
 
+# ---- chance of each fish
+import tempfile as _tf  # noqa: E402
+_cm = fish_memory.FishMemory(os.path.join(_tf.mkdtemp(), "m.json")) if hasattr(fish_memory, "FishMemory") else None
+if _cm:
+    for _n in ["Medium Common Atlantic Menhaden (0.7lb)"] * 70 + ["Small Common Red Snapper (2.1lb)"] * 25 \
+              + ["Huge Rare White Shark (366.5lb)"] * 5:
+        _cm.caught(_n)
+    _ch = _cm.fish_chances()
+    _by = {f["species"]: f for f in _ch["fish"]}
+    print("chances:", [(f["species"], f["now"], f["all_time"], f["one_in"]) for f in _ch["fish"]])
+    checks += [("chances: one row per fish, most likely first", [f["species"] for f in _ch["fish"]][:1] == ["Atlantic Menhaden"]
+                and len(_ch["fish"]) == 3),
+               ("chances: all-time share is exact (shark 5%)", abs(_by["White Shark"]["all_time"] - 0.05) < 1e-9),
+               ("chances: next-catch chances add up to 100%", abs(sum(f["now"] for f in _ch["fish"]) - 1) < 0.01),
+               ("chances: sent to the website", len(_cm.export(["shark"])["chances"]) == 3)]
+
 # ---- nearby players (text as read from the real screenshots)
 import players as PL  # noqa: E402
 _me = PL.own_name("Nov 22, 2026 4:16 PM UTC - real_Saqua23 (148908527)")

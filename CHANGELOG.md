@@ -4,6 +4,10 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.6.13 (2026-11-22): Chance of each fish
+- Stats page: new 'Chance of each fish' table - the chance your next catch is each fish, about 1 in N, all-time share and biggest; keep-list fish in green
+- The chances are sent to your website
+
 ### vA1.6.12 (2026-11-22): Overboard watch, nearby players, smarter predictions
 - Overboard watch: notices if you fall in the water with any boat, stops fishing and alerts you
 - Nearby players: alerts your phone and Mac when another player's name tag shows up near you (optional pause, friends list)
@@ -292,6 +296,11 @@ The website shows this from `changelog.json`, which is the source of truth.
 - Finds the HUD in fullscreen or windowed mode; route profiles with per-route tuning
 
 ## Website
+
+### Web.1.3.03 (2026-11-22): Fish chances, cleaner home page
+- All-time fish table: Chance next, 1 in and All-time share columns
+- Home page: removed the 'Fishes for you' and 'Private by design' lines
+- Home page: 'Install steps & requirements' only shows once you've entered an access code
 
 ### Web.1.3.02 (2026-11-22): Rare fish panel
 - New 'Rare fish & big catches' panel with the next-catch prediction

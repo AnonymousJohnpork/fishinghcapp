@@ -406,6 +406,36 @@ class FishMemory:
         return {"total": total_n, "logged": len(log), "fishing_min": total_ft / 60, "groups": out,
                 "pace": self._pace(log), "generated": round(now)}
 
+    def fish_chances(self, now=None):
+        """
+        Chance of catching each species, as a percentage of catches:
+          - all_time: share of every catch you've made (species counts, including catches from before the log)
+          - now: the chance the NEXT catch is this fish - recent catches count more (half-life 150 catches), with a
+            little smoothing so a fish seen once in 5 catches isn't read as 20%
+        Sorted most likely first. The 'now' column adds up to about 100%.
+        """
+        fish = self.data.get("fish", {})
+        total = sum(int(v.get("n", 0)) for v in fish.values())
+        log = list(self.data.get("catch_log", []))
+        w_by, den = {}, 0.0
+        for i, e in enumerate(reversed(log)):
+            w = 0.5 ** (i / 150)
+            w_by[e["sp"]] = w_by.get(e["sp"], 0.0) + w
+            den += w
+        names = set(fish) | set(w_by)
+        k = 3.0                                              # weight of the all-time share in the smoothing
+        out = []
+        for sp in names:
+            n = int(fish.get(sp, {}).get("n", 0))
+            share = n / total if total else 0.0
+            now_p = (w_by.get(sp, 0.0) + k * share) / (den + k) if (den or total) else 0.0
+            out.append({"species": sp, "count": n, "all_time": round(share, 4), "now": round(now_p, 4),
+                        "best": fish.get(sp, {}).get("best"), "rarity": dict(fish.get(sp, {}).get("rarity", {})),
+                        "one_in": round(1 / now_p) if now_p > 0 else None})
+        out.sort(key=lambda r: (-r["now"], -r["count"], r["species"]))
+        conf = "none" if not total else "low" if total < 40 else "medium" if total < 200 else "high"
+        return {"total": total, "logged": len(log), "confidence": conf, "fish": out}
+
     @staticmethod
     def _pace(log):
         """Catches per minute of fishing lately (last ~40 catches)."""
@@ -657,6 +687,7 @@ class FishMemory:
                               if k in g}
                              for g in rs["groups"]],
                     "rare_meta": {"pace": rs["pace"], "generated": rs["generated"], "logged": rs["logged"]},
+                    "chances": self.fish_chances()["fish"][:60],
                     "rods": {k: {x: v.get(x) for x in ("catches", "escapes", "uses", "max")}
                              for k, v in self.data["rods"].items()}}
 

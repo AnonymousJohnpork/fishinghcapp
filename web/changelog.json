@@ -1,6 +1,15 @@
 {
   "app": [
     {
+      "version": "vA1.6.13",
+      "date": "2026-11-22",
+      "title": "Chance of each fish",
+      "changes": [
+        "Stats page: new 'Chance of each fish' table - the chance your next catch is each fish, about 1 in N, all-time share and biggest; keep-list fish in green",
+        "The chances are sent to your website"
+      ]
+    },
+    {
       "version": "vA1.6.12",
       "date": "2026-11-22",
       "title": "Overboard watch, nearby players, smarter predictions",
@@ -514,6 +523,16 @@
     }
   ],
   "web": [
+    {
+      "version": "Web.1.3.03",
+      "date": "2026-11-22",
+      "title": "Fish chances, cleaner home page",
+      "changes": [
+        "All-time fish table: Chance next, 1 in and All-time share columns",
+        "Home page: removed the 'Fishes for you' and 'Private by design' lines",
+        "Home page: 'Install steps & requirements' only shows once you've entered an access code"
+      ]
+    },
     {
       "version": "Web.1.3.02",
       "date": "2026-11-22",

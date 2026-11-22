@@ -42,14 +42,12 @@
   </div>
   <div class="panel join-panel get-app">
     <h2>Get the Mac app</h2>
-    <p class="dim small">Fishes for you: casts, reels, keeps the fish you want, and shows your live stats and all-time catches here.</p>
     <img class="get-icon" src="icon.svg" alt="" width="96" height="96">
     <a class="btn" id="homeDl" href="download.html">Get the app</a>
     <div class="dim small dl-sub" id="homeDlInfo">Access code required · macOS 11 or later</div>
-    <a class="small" href="download.html">Install steps &amp; requirements</a>
+    <a class="small hide" id="homeSteps" href="download.html">Install steps &amp; requirements</a>
   </div>
   </div>
-  <p class="dim small privacy">Private by design: no accounts, no tracking, no IP logging. Session data is end-to-end encrypted with your code.</p>
 </section>
 
 <section id="dash" class="hide">
@@ -108,8 +106,9 @@
           <div class="kpi"><div class="num" id="lifeTime">–</div><div class="lab">Time fishing</div></div>
           <div class="kpi"><div class="num" id="lifeSessions">–</div><div class="lab">Sessions</div></div>
         </div>
-        <table class="species"><thead><tr><th>Fish</th><th class="r">Caught</th><th class="r">Biggest</th></tr></thead>
+        <table class="species"><thead><tr><th>Fish</th><th class="r">Caught</th><th class="r" title="Chance your next catch is this fish (recent catches count most)">Chance next</th><th class="r">1 in</th><th class="r" title="Share of everything you've caught">All-time</th><th class="r">Biggest</th></tr></thead>
         <tbody id="speciesRows"></tbody></table>
+        <div class="dim small" id="chanceNote"></div>
         <div class="empty" id="noLife">All-time stats show here after your first catch (saved for your code, encrypted).</div>
       </div>
       <div class="panel">

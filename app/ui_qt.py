@@ -1247,28 +1247,71 @@ class Window(QMainWindow):
         cl.addWidget(self.stats_head)
         cols = ["Group", "Caught", "Chance / catch", "Likely by (50%)", "Almost sure by (90%)", "Last one",
                 "Best hours"]
-        self.stats_table = QTableWidget(0, len(cols))
-        self.stats_table.setHorizontalHeaderLabels(cols)
-        self.stats_table.verticalHeader().setVisible(False)
-        self.stats_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.stats_table.setSelectionMode(QAbstractItemView.NoSelection)
-        self.stats_table.setFocusPolicy(Qt.NoFocus)
-        self.stats_table.setShowGrid(False)
-        self.stats_table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.stats_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
-        self.stats_table.horizontalHeader().setStretchLastSection(True)
-        self.stats_table.setStyleSheet(
-            f"QTableWidget{{background:{C['well']};border:1px solid {C['line']};border-radius:8px;}}"
-            f"QHeaderView::section{{background:{C['well']};color:{C['dim']};border:none;padding:6px 8px;"
-            f"font-weight:600;}} QTableWidget::item{{padding:4px 8px;}}")
+        self.stats_table = self.stat_table(cols)
         cl.addWidget(self.stats_table)
         self.stats_note = label("", "dim", wrap=True)
         cl.addWidget(self.stats_note)
         lay.addWidget(c)
+        ch, chl = card("Chance of each fish")
+        chl.addWidget(label("How likely each fish is: the chance your next catch is that fish (recent catches count "
+                            "most), and its share of everything you've ever caught.", "dim", wrap=True))
+        self.chance_table = self.stat_table(["Fish", "Caught", "Chance next catch", "About 1 in", "All-time share",
+                                             "Biggest"])
+        chl.addWidget(self.chance_table)
+        self.chance_note = label("", "dim", wrap=True)
+        chl.addWidget(self.chance_note)
+        lay.addWidget(ch)
         s2, sl = card("Which species")
         self.stats_species = label("", "", wrap=True)
         sl.addWidget(self.stats_species)
         lay.addWidget(s2)
+
+    def stat_table(self, cols):
+        tb = QTableWidget(0, len(cols))
+        tb.setHorizontalHeaderLabels(cols)
+        tb.verticalHeader().setVisible(False)
+        tb.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        tb.setSelectionMode(QAbstractItemView.NoSelection)
+        tb.setFocusPolicy(Qt.NoFocus)
+        tb.setShowGrid(False)
+        tb.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        tb.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        tb.horizontalHeader().setStretchLastSection(True)
+        tb.setStyleSheet(
+            f"QTableWidget{{background:{C['well']};border:1px solid {C['line']};border-radius:8px;}}"
+            f"QHeaderView::section{{background:{C['well']};color:{C['dim']};border:none;padding:6px 8px;"
+            f"font-weight:600;}} QTableWidget::item{{padding:4px 8px;}}")
+        return tb
+
+    def refresh_chances(self):
+        ch = self.fish_mem.fish_chances()
+        keep = self.cfg.get("keep_fish", [])
+        rows = ch["fish"]
+        tb = self.chance_table
+        tb.setRowCount(len(rows))
+        for r, f in enumerate(rows):
+            kept = bool(self.fish_mem.keep(f["species"], keep, record=False))
+            vals = (f["species"], str(f["count"]), f"{f['now'] * 100:.1f}%",
+                    f"{f['one_in']:,}" if f["one_in"] else "-", f"{f['all_time'] * 100:.1f}%",
+                    f"{f['best']:g} lb" if f.get("best") else "-")
+            for c, v in enumerate(vals):
+                it = QTableWidgetItem(v)
+                if c == 0 and kept:
+                    fn = it.font()
+                    fn.setBold(True)
+                    it.setFont(fn)
+                    it.setForeground(QColor(C["green"]))
+                if c in (1, 2, 3, 4, 5):
+                    it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                tb.setItem(r, c, it)
+        tb.resizeRowsToContents()
+        tb.setFixedHeight(tb.horizontalHeader().height() + sum(tb.rowHeight(i) for i in range(tb.rowCount())) + 14)
+        self.chance_note.setText(
+            "No catches yet." if not rows else
+            f"From {ch['total']} catches" + {"low": " - still rough, it sharpens as you fish more", "medium": "",
+                                              "high": ""}.get(ch["confidence"], "")
+            + ". Green = on your keep list. 'Chance next catch' adds up to 100% across all fish.")
+        relayout(tb)
 
     def refresh_stats_page(self, now):
         st = self.fish_mem.rare_stats(self.cfg.get("keep_fish", []), now)
@@ -1321,6 +1364,7 @@ class Window(QMainWindow):
                 lines.append(f"{g['group']}: " + ", ".join(
                     f"{k} ×{v}" for k, v in sorted(g["species"].items(), key=lambda kv: -kv[1])[:8]))
         self.stats_species.setText("\n".join(lines) or "Nothing special caught yet.")
+        self.refresh_chances()
         relayout(self.stats_species)
         relayout(self.stats_table)
 
@@ -2963,6 +3007,8 @@ def main(core_module):
             win.player_ignore.setText("Friend_1, Other2")
             win.save_player_ignore()
             assert win.cfg["player_ignore"] == ["Friend_1", "Other2"], "friends list saved"
+            win.refresh_stats_page(time.time())
+            assert win.chance_table.columnCount() == 6, "fish chance table"
             win.set_notify("caught", False)
             assert not core.notify_allowed(win.cfg, "Fish caught")
             win.set_notify("caught", True)

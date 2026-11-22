@@ -156,3 +156,8 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .rare .line{font-size:13px;color:var(--dim);margin-top:4px}
 .rare .line b{color:var(--ink);font-weight:600}
 .rare.hot .chance{color:var(--green,#6fcf7f)}
+
+/* fish chance table: keep the numbers lined up, and fit on phones */
+table.species td.r, table.species th.r { padding-left: 12px; }
+table.species td:first-child { white-space: normal; }
+@media (max-width: 560px) { table.species { font-size: 12px; } table.species td.r, table.species th.r { padding-left: 6px; } }
