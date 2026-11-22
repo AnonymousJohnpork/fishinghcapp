@@ -4,6 +4,12 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.4.07 (2026-11-21): Reeling fix
+- Fixed: when the fishing panel first appears with empty bars, the app mistook the scenery behind the panel for tension and thought the fish was running, so it never started reeling. Empty bars now read as zero tension and it starts reeling right away
+- Recognises the red line when the panel dims while a fish runs
+- If the bars don't move after reeling starts, it moves the cursor back over the game and tries again, then alerts you if the game still isn't reacting
+- Real screenshots of the panel (day, night, running, empty, inventory) are now checked in every build
+
 ### vA1.4.06 (2026-11-21): Permanent session code + moderation alerts
 - Your session code stays the same until you press New code (Session page)
 - Codes are checked with your website so nobody else can get the same code; a code someone is using is never handed out again

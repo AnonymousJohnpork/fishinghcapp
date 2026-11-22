@@ -46,7 +46,8 @@ def read_panel(img, cache=None):
     r, g, b = z[..., 0], z[..., 1], z[..., 2]
     H, W = r.shape
     # 1. the red line: a thin, tall, vivid red vertical mark
-    red = (r > 140) & (r - g > 70) & (r - b > 60)     # deep red (day) to salmon red (night lighting)
+    # deep red (day), salmon red (night lighting), dark red (panel dimmed while the fish runs)
+    red = (r > 70) & (r - g > 45) & (r * 10 > g * 18) & (r * 10 > b * 14)
     cols = red.sum(axis=0)
     best = None
     for x0, x1 in _runs(cols >= max(4, H * 0.035)):
@@ -95,15 +96,28 @@ def read_panel(img, cache=None):
                 best_blue = (s0 + off, e0 + off, py)
     start = best_blue[0] if best_blue else None
     if start is None:
-        # no blue yet: walk left from the red line over the dark track, then over the tension fill
-        x = mx - 2
+        # No blue yet. Walk left from the red line over the empty track (same dark colour all the way). Where
+        # it ends there's either coloured tension fill (walk over it too) or the panel's edge (bar is empty).
+        # Never count the scenery behind the panel as fill.
         lo = max(0, mx - int(mh * 14))
-        while x > lo and not lit[x]:
+        track = z_row[max(lo, mx - 4)].astype(int)
+        x = mx - 3
+        while x > lo and np.abs(z_row[x].astype(int) - track).max() < 10:
             x -= 1
-        if x > lo:
-            while x > lo and lit[x - 1]:
-                x -= 1
+        px = z_row[x].astype(int)
+        colourful = px.max() > 50 and px.max() - px.min() > 22
+        if x > lo and colourful:
+            while x > lo:
+                q = z_row[x - 1].astype(int)
+                if q.max() > 50 and q.max() - q.min() > 22:
+                    x -= 1
+                else:
+                    break
             start = x
+        elif x > lo:
+            start = x + 1                            # empty bar: it starts right here
+            lit = lit.copy()
+            lit[start:mx] = False
     if start is None:
         start = cache.get("start")
     elif cache.get("start") is not None and abs(start - cache["start"]) <= max(3, W * 0.01):
@@ -348,6 +362,7 @@ class Fisher(threading.Thread):
                     self.memory.cast_result(*self.cast_choice, now - self.cast_t, True)   # that cast got a bite
                 self.state, self.max_progress = "REELING", 0.0
                 self.fight_t = now
+                self._dead_t, self._reaimed, self._dead_warned = None, False, False
                 self.reel.reset()
                 if self.memory:
                     self.reel.hi, self.reel.lo, self.reel.overshoot = self.memory.limits(self.rod)
@@ -355,12 +370,29 @@ class Fisher(threading.Thread):
                 print(time.strftime("%H:%M:%S"), "fishing: panel seen - reeling", flush=True)
                 self.io.event("Fish on!", "A fish is on the line - reeling it in.", quiet=True)
             self.max_progress = max(self.max_progress, st["progress"])
+            # is the game reacting at all? Reeling should move the bars within a couple of seconds
+            moved = st["progress"] > 0.01 or st["tension"] > 0.02
+            if moved:
+                self._dead_t = None
+            else:
+                self._dead_t = getattr(self, "_dead_t", None) or now
+                dead = now - self._dead_t
+                if dead > 3 and not getattr(self, "_reaimed", False):
+                    self._reaimed = True
+                    self.io.start_reeling()             # cursor back over the game and try again
+                if dead > 7 and not getattr(self, "_dead_warned", False):
+                    self._dead_warned = True
+                    self.io.event("Reeling isn't working", "The fishing panel is up but the bars don't move. "
+                                  "Click into Roblox, or change 'Reel with' in Fishing settings.", priority=4)
             hold = self.reel.step(st, now)
             if cfg.get("reel_style", "Fast clicks") == "Fast clicks":
                 period = 0.30                          # ~3 presses a second, each held a good while
                 d = self.reel.duty
                 hold = d >= 0.95 or (d > 0.03 and (now % period) < max(0.12, d * period))
             self.io.reel(hold)
+            if getattr(self, "_dead_warned", False):
+                self.status = "The bars aren't moving - is Roblox focused? Try another 'Reel with' button."
+                return
             self.status = (f"Reeling - progress {st['progress'] * 100:.0f}%, tension {st['tension'] * 100:.0f}%"
                            + {"warn": " (about to run: easing off)", "run": " (it's running: letting go)"}.get(
                                st["mood"], ""))

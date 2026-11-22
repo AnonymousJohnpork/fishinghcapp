@@ -61,6 +61,7 @@ def fake_read(i, cache=None):
     return {"visible": False, "tension": 0, "progress": 0, "mood": None}
 
 
+fishing._real_read_panel = fishing.read_panel
 fishing.read_panel = fake_read
 
 
@@ -105,7 +106,26 @@ f2.state, f2.cast_t = "WAITING", 0
 for i in range(len(FIGHT) + 30):
     io2.i = i
     f2.tick(i / 10)
-checks = [("drops fish not on the keep list", dec.get("Atlantic Menhaden") is False and dec.get("Weakfish") is False),
+# reading real screenshots of the fishing panel (day, night, empty bars, inventory open)
+import numpy as np  # noqa: E402
+from PIL import Image  # noqa: E402
+FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
+real_read = fishing.__dict__.get("_real_read_panel")
+
+
+def shot(name):
+    return real_read(np.array(Image.open(os.path.join(FIX, name)).convert("RGB")), {})
+
+
+checks = [("night, empty bars: seen, tension 0, reel", (lambda r: r["visible"] and r["tension"] < 0.02 and
+                                                     r["mood"] in (None, "reel"))(shot("panel_night_empty.png"))),
+          ("night retina screenshot: seen, tension 0", (lambda r: r["visible"] and r["tension"] < 0.02)(
+              shot("panel_night_empty_retina.png"))),
+          ("day: reading tension ~30%", (lambda r: r["visible"] and 0.2 < r["tension"] < 0.45)(
+              shot("panel_day_reel.png"))),
+          ("day: fish running detected", shot("panel_day_running.png")["mood"] == "run"),
+          ("inventory screen isn't the fishing panel", not shot("no_panel_inventory.png")["visible"]),
+          ("drops fish not on the keep list", dec.get("Atlantic Menhaden") is False and dec.get("Weakfish") is False),
           ("keeps sharks and jellyfish", dec.get("Great White Shark") is True and dec.get("Moon Jellyfish") is True),
 ("fish counted", f.caught == 1), ("catch pop-up shown", io.popups == 1), ("cast again", io.casts >= 1),
           ("never held near the red line", io.max_t_holding < 0.9), ("let go while the fish runs", io.held_running == 0),

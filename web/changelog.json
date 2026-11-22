@@ -1,6 +1,17 @@
 {
   "app": [
     {
+      "version": "vA1.4.07",
+      "date": "2026-11-21",
+      "title": "Reeling fix",
+      "changes": [
+        "Fixed: when the fishing panel first appears with empty bars, the app mistook the scenery behind the panel for tension and thought the fish was running, so it never started reeling. Empty bars now read as zero tension and it starts reeling right away",
+        "Recognises the red line when the panel dims while a fish runs",
+        "If the bars don't move after reeling starts, it moves the cursor back over the game and tries again, then alerts you if the game still isn't reacting",
+        "Real screenshots of the panel (day, night, running, empty, inventory) are now checked in every build"
+      ]
+    },
+    {
       "version": "vA1.4.06",
       "date": "2026-11-21",
       "title": "Permanent session code + moderation alerts",
