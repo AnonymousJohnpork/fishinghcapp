@@ -14,11 +14,12 @@ import threading
 import time
 
 from PySide6.QtCore import Qt, QTimer, QSize
-from PySide6.QtGui import QIcon, QImage, QPixmap, QGuiApplication, QFont, QAction
+from PySide6.QtGui import QIcon, QImage, QPixmap, QGuiApplication, QFont, QAction, QColor
 from PySide6.QtWidgets import (
     QApplication, QWidget, QMainWindow, QLabel, QPushButton, QVBoxLayout, QHBoxLayout, QGridLayout, QFrame,
     QListWidget, QListWidgetItem, QStackedWidget, QComboBox, QCheckBox, QSlider, QProgressBar, QScrollArea,
     QMessageBox, QInputDialog, QFileDialog, QSizePolicy, QTextBrowser, QSplashScreen, QSystemTrayIcon, QMenu,
+    QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
 )
 
 core = None          # hc_driver module, set by main()
@@ -1065,9 +1066,21 @@ class Window(QMainWindow):
                            "read since this was added (saved with your memory and in the database).", "dim", wrap=True))
         self.stats_head = label("", "h2", wrap=True)
         cl.addWidget(self.stats_head)
-        self.stats_table = QLabel("")
-        self.stats_table.setTextFormat(Qt.RichText)
-        self.stats_table.setWordWrap(True)
+        cols = ["Group", "Caught", "Share", "About every", "Last one", "Since then", "Best hours"]
+        self.stats_table = QTableWidget(0, len(cols))
+        self.stats_table.setHorizontalHeaderLabels(cols)
+        self.stats_table.verticalHeader().setVisible(False)
+        self.stats_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.stats_table.setSelectionMode(QAbstractItemView.NoSelection)
+        self.stats_table.setFocusPolicy(Qt.NoFocus)
+        self.stats_table.setShowGrid(False)
+        self.stats_table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.stats_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        self.stats_table.horizontalHeader().setStretchLastSection(True)
+        self.stats_table.setStyleSheet(
+            f"QTableWidget{{background:{C['well']};border:1px solid {C['line']};border-radius:8px;}}"
+            f"QHeaderView::section{{background:{C['well']};color:{C['dim']};border:none;padding:6px 8px;"
+            f"font-weight:600;}} QTableWidget::item{{padding:4px 8px;}}")
         cl.addWidget(self.stats_table)
         self.stats_note = label("", "dim", wrap=True)
         cl.addWidget(self.stats_note)
@@ -1090,20 +1103,26 @@ class Window(QMainWindow):
             m = (now - t) / 60
             return "just now" if m < 1 else f"{m:.0f} min ago" if m < 90 else f"{m / 60:.1f} h ago" if m < 2880 \
                 else time.strftime("%b %d", time.localtime(t))
-        th = f"style='text-align:left;padding:6px 10px;color:{C['dim']};font-weight:600'"
-        td = "style='padding:6px 10px'"
-        rows = [f"<tr><th {th}>Group</th><th {th}>Caught</th><th {th}>Share</th><th {th}>About every</th>"
-                f"<th {th}>Last one</th><th {th}>Since then</th><th {th}>Best hours</th></tr>"]
-        for g in st["groups"]:
+        tb = self.stats_table
+        tb.setRowCount(len(st["groups"]))
+        for r, g in enumerate(st["groups"]):
             every = "-" if not g["every_n"] else f"{g['every_n']:.0f} catches" + (
                 f" · {g['every_min']:.0f} min" if g["every_min"] else "")
-            since = "-" if g["since_n"] is None else f"{g['since_n']} catches · {g['since_min']:.0f} min"
-            due = f" <b style='color:{C['gps']}'>due</b>" if g["due"] else ""
+            since = "-" if g["since_n"] is None else f"{g['since_n']} catches · {g['since_min']:.0f} min" + (
+                "  · DUE" if g["due"] else "")
             hours = ", ".join(f"{h:02d}:00" for h in g["best_hours"]) or "-"
-            rows.append(f"<tr><td {td}><b>{g['group']}</b></td><td {td}>{g['count']}</td>"
-                        f"<td {td}>{g['share'] * 100:.1f}%</td><td {td}>{every}</td><td {td}>{ago(g['last_t'])}</td>"
-                        f"<td {td}>{since}{due}</td><td {td}>{hours}</td></tr>")
-        self.stats_table.setText("<table cellspacing='0'>" + "".join(rows) + "</table>")
+            for c, v in enumerate((g["group"], str(g["count"]), f"{g['share'] * 100:.1f}%", every,
+                                   ago(g["last_t"]), since, hours)):
+                it = QTableWidgetItem(v)
+                if c == 0:
+                    f = it.font()
+                    f.setBold(True)
+                    it.setFont(f)
+                if c == 5 and g["due"]:
+                    it.setForeground(QColor(C["gps"]))
+                tb.setItem(r, c, it)
+        tb.resizeRowsToContents()
+        tb.setFixedHeight(tb.horizontalHeader().height() + sum(tb.rowHeight(i) for i in range(tb.rowCount())) + 6)
         self.stats_note.setText("'Due' = it's been longer than usual since the last one. Best hours = the hours of "
                                 "the day you caught them most often (needs a few catches in each hour).")
         lines = []
@@ -2686,7 +2705,8 @@ def main(core_module):
                 win.grab().save(f"{out}-{i}.png")
             assert win.kept_list.count() >= 1 and win.drop_list.count() >= 1, "keeping / not keeping lists"
             assert "Session code" in win.fish_code.text()
-            assert "Shark" in win.stats_table.text() and "Great White Shark" in win.stats_species.text(), "stats page"
+            assert win.stats_table.rowCount() >= 5 and win.stats_table.item(1, 0).text() == "Shark" \
+                and "Great White Shark" in win.stats_species.text(), "stats page"
             win.set_compact(True)
             win.refresh()
             app.processEvents()
