@@ -4,6 +4,11 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.5.03 (2026-11-21): Database sync
+- Every 5 minutes everything stored - fishing memory, what it learned and adapted (reeling, casting, timings, rods, catches) and your fishing settings - is sent to the database (MySQL through your website, encrypted with your session code)
+- When you close the app, a screen shows it saving and sending your data to the database before it quits; quitting from the Dock, logging out or being told to quit still sends it
+- When the app starts, it downloads your data from the database into a temporary file, reads it and uses it if it's newer than this Mac's copy (including your keep list and settings)
+
 ### vA1.5.02 (2026-11-21): Update fix
 - Fixed: after updating from an older version the app could close instead of reopening while it renamed itself to CH Fishing
 
@@ -199,6 +204,9 @@ The website shows this from `changelog.json`, which is the source of truth.
 - Finds the HUD in fullscreen or windowed mode; route profiles with per-route tuning
 
 ## Website
+
+### Web.1.2.02 (2026-11-21): Separate changelogs
+- The dashboard shows the app's changelog and the website's changelog separately
 
 ### Web.1.2.01 (2026-11-21): Memory sync + MySQL
 - Stores the app's learned memory for each session code (encrypted - the server can't read it), so the app pulls it back in when it starts

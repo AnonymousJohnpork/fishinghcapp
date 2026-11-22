@@ -619,7 +619,7 @@ class Window(QMainWindow):
             t, name = self.fish_popup
             self.fish_popup = None
             self.show_toast("🎣  Fish caught!", name or "Nice catch.")
-        if f.running and now - getattr(self, "_stats_t", 0) > 180:      # stats + memory to the website
+        if now - getattr(self, "_stats_t", now - 60) > 300:             # every 5 minutes: everything to the database
             self._stats_t = now
             self.sync_stats()
             self.sync_memory()
@@ -1293,22 +1293,58 @@ class Window(QMainWindow):
                 self.site.stats("delete", self.session.fingerprint(old), self.session.owner_hash(), kind="memory")
         threading.Thread(target=work, daemon=True).start()
 
+    SYNC_SETTINGS = ("keep_fish", "drop_enabled", "reel_with", "reel_style", "cast_hold", "fish_pause",
+                     "fish_recast_s", "inv_check", "inv_warn_pct", "rod_warn_pct", "learn_cast", "mod_watch",
+                     "mod_keywords", "mod_pause", "mini_on_roblox")
+
+    def full_snapshot(self):
+        """Everything stored: fishing memory (reeling, casting, timings, catches, rods), learned driving style,
+        and your fishing settings."""
+        snap = self.fish_mem.snapshot()
+        snap["settings"] = {k: self.cfg.get(k) for k in self.SYNC_SETTINGS}
+        try:
+            snap["learned"] = self.driver.learner.data
+        except Exception:
+            pass
+        return snap
+
+    def adopt_snapshot(self, snap):
+        """Use what came from the database if it's newer than this Mac's copy."""
+        if not self.fish_mem.adopt(snap):
+            return False
+        st = snap.get("settings") if isinstance(snap, dict) else None
+        if isinstance(st, dict):
+            for k in self.SYNC_SETTINGS:
+                if k in st and st[k] is not None:
+                    self.cfg[k] = st[k]
+            self.save_config()
+        if isinstance(snap.get("learned"), dict):
+            try:
+                self.driver.learner.data = snap["learned"]
+                self.driver.learner._dirty_t = 1
+                self.driver.learner.save(force=True)
+            except Exception:
+                pass
+        return True
+
     def sync_memory(self, now=False):
-        """Upload everything the app has learned to your website (encrypted with your session code), so it's
-        pulled back in when the app starts - on this Mac or another one."""
+        """Send everything stored to the database (through your website, encrypted with your session code)."""
         code = self.session.code or self.session.saved_code()
         if not code or not getattr(self.site, "base", None):
-            return
+            return False
 
         def work():
-            blob = self.session.encrypt_for(code, self.fish_mem.snapshot())
+            self.fish_mem.save()
+            blob = self.session.encrypt_for(code, self.full_snapshot())
             if blob:
                 self._mem_ok = self.site.stats("put", self.session.fingerprint(code), self.session.owner_hash(),
                                                blob, kind="memory")
+                self._mem_sent_t = time.time()
+            return getattr(self, "_mem_ok", False)
         if now:
-            work()
-        else:
-            threading.Thread(target=work, daemon=True).start()
+            return work()
+        threading.Thread(target=work, daemon=True).start()
+        return True
 
     def sync_stats(self, now=False):
         """Upload your all-time fishing stats to the website, encrypted with your session code (only someone
@@ -1555,12 +1591,37 @@ class Window(QMainWindow):
             self.qr.setPixmap(pil_to_pixmap(img))
 
     def closeEvent(self, ev):
+        if not getattr(self, "_sent_on_close", False):
+            self._sent_on_close = True
+            self.hide()
+            ld = Loading(os.path.join(core.HERE, "AppIcon.png"), core.APP_LABEL)
+            ld.show()
+            ld.set(20, "Saving on this Mac…")
+            try:
+                self.fisher.stop_fishing("Quit")
+                self.fish_mem.save()
+                self.driver.learner.save(force=True)
+            except Exception:
+                pass
+            ld.set(50, "Sending your data to the database…")
+            def send():
+                self.sync_memory(now=True)
+                self.sync_stats(now=True)
+            th = threading.Thread(target=send, daemon=True)
+            th.start()
+            t0 = time.time()
+            while th.is_alive() and time.time() - t0 < 10:
+                QApplication.processEvents()
+                time.sleep(0.05)
+            ld.set(100, "Saved to the database" if getattr(self, "_mem_ok", False) else
+                   "Saved on this Mac (the database couldn't be reached - it'll be sent next time)")
+            time.sleep(0.6)
+            ld.close()
         self.timer.stop()
         self.fisher.stop_fishing("Quit")
-        try:                                         # make sure everything learned is on disk (and on the website)
+        try:                                         # make sure everything learned is on disk
             self.fish_mem.save()
             self.driver.learner.save(force=True)
-            self.sync_memory(now=True)
         except Exception:
             pass
         self.driver.stop("Quit")
@@ -1655,6 +1716,19 @@ def main(core_module):
     win.show()
     if load:
         load.close()
+    import signal
+
+    def on_signal(*_):                               # asked to quit (log out, kill, Ctrl-C): still send the data
+        QTimer.singleShot(0, win.close)
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        try:
+            signal.signal(sig, on_signal)
+        except (ValueError, OSError):
+            pass
+    keep_alive = QTimer()                            # lets Python notice those signals while Qt is running
+    keep_alive.timeout.connect(lambda: None)
+    keep_alive.start(500)
+    app.aboutToQuit.connect(lambda: (not getattr(win, "_sent_on_close", False)) and win.close())
     QTimer.singleShot(300, win.apply_fullscreen_overlay)
     if smoke:                                        # automatic build check: open, render, screenshot, quit
         out = os.environ.get("CH_SMOKE_OUT", "ui-preview")
@@ -1677,21 +1751,38 @@ def main(core_module):
     return app.exec()
 
 
-def sync_down(win, timeout=6.0):
-    """Pull the memory saved on your website (if it's newer than this Mac's). Never blocks start-up for long."""
+def sync_down(win, timeout=8.0):
+    """
+    Pull the data saved in the database (through your website) into a temporary file, read it, and use it if
+    it's newer than this Mac's copy. Never blocks start-up for long.
+    """
     code = win.session.saved_code()
     if not code or not getattr(win.site, "base", None):
         return False
     result = {}
+    cache = os.path.join(core.DATA_DIR, "cache")
+    os.makedirs(cache, exist_ok=True)
+    tmp = os.path.join(cache, "memory_download.hc1")
 
     def work():
         blob = win.site.fetch_store("memory", win.session.fingerprint(code))
-        snap = win.session.decrypt_for(code, blob) if blob else None
-        result["ok"] = win.fish_mem.adopt(snap) if snap else False
+        if not blob:
+            return
+        with open(tmp, "w") as fh:                       # 1. downloaded data -> temporary file
+            fh.write(blob)
+        with open(tmp) as fh:                            # 2. read it back and unlock it with your code
+            snap = win.session.decrypt_for(code, fh.read())
+        result["snap"] = snap
     t = threading.Thread(target=work, daemon=True)
     t.start()
     t0 = time.time()
     while t.is_alive() and time.time() - t0 < timeout:
         QApplication.processEvents()
         time.sleep(0.05)
-    return bool(result.get("ok"))
+    snap = result.get("snap")
+    ok = win.adopt_snapshot(snap) if snap else False     # 3. use it (main thread: settings + memory)
+    try:
+        os.remove(tmp)
+    except OSError:
+        pass
+    return ok

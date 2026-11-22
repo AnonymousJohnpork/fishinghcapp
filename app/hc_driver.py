@@ -65,7 +65,7 @@ def load_modules():
     import route_memory as _route_memory
     learn, route_memory = _learn, _route_memory
 
-APP_VERSION = "vA1.5.02"
+APP_VERSION = "vA1.5.03"
 RELEASE_STAGE = "Alpha"          # shown next to the version; APP_VERSION itself stays plain for update checks
 APP_LABEL = f"{APP_VERSION} {RELEASE_STAGE}"
 UPDATE_EVERY_S = 180             # check the website for a new version every 3 minutes (downloads.json is ~300 bytes)
@@ -85,7 +85,7 @@ try:
 except (OSError, ValueError):
     SITE_DEFAULTS = {}
 DEFAULT_UPDATE_URL = SITE_DEFAULTS.get("update_url",
-                                       "https://raw.githubusercontent.com/sAqua23/truckinghc/main/downloads.json")
+                                       "https://raw.githubusercontent.com/sAqua23/fishinghc/main/downloads.json")
 
 # macOS virtual key codes
 K_W, K_A, K_S, K_D = 13, 0, 1, 2

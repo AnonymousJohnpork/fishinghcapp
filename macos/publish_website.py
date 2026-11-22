@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Mirror the website into the website repository (e.g. a clone of sAqua23/truckinghc).
+Mirror the website into the website repository (e.g. a clone of sAqua23/fishinghc).
 
-  python3 macos/publish_website.py ../truckinghc
+  python3 macos/publish_website.py ../fishinghc
 
 Copies web/ (except the app download, which is gated on the server), the website-repo extras (README, SETUP, header files) and the
 privacy/security/changelog docs, then DELETES anything in the target that's no longer part of the

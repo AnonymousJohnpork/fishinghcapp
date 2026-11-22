@@ -46,7 +46,7 @@ package `dist/CH_Trucking_mac.zip`, and publishes both to `web/downloads/` with 
 The first launch sets up a private Python environment (needs Python 3 from python.org and internet once).
 
 ### In-app updates
-The app checks `update_url` (default: `downloads.json` in the `sAqua23/truckinghc` repo) at start and every
+The app checks `update_url` (default: `downloads.json` in the `sAqua23/fishinghc` repo) at start and every
 6 hours, shows an **Update available** banner, and on *Install update* downloads, verifies and swaps the app,
 then restarts. For signed updates (recommended), run once on your Mac: `python3 macos/make_signing_key.py`.
 This creates a secret `macos/signing_key.pem` (git-ignored; back it up) and `app/update_key.pub`. After
@@ -58,7 +58,7 @@ Allow **Screen Recording** and **Accessibility** when macOS asks. See [docs/USER
 Step by step for GitHub Pages or your own panel: see **[docs/WEBSITE_SETUP.md](docs/WEBSITE_SETUP.md)**.
 
 ## Publishing the website
-`python3 macos/publish_website.py ../truckinghc` mirrors `web/` (including `downloads/`) plus the website's
+`python3 macos/publish_website.py ../fishinghc` mirrors `web/` (including `downloads/`) plus the website's
 README, SETUP, header files and docs into a clone of the website repo, and **deletes stale files**, so every
 update replaces the whole site. Then commit on a branch and open a pull request.
 
@@ -99,8 +99,8 @@ To run your own instead, install [ntfy](https://docs.ntfy.sh/install/) on your p
 
 | Part | Version | Where it's set |
 |---|---|---|
-| Mac app | **vA1.5.02** | `APP_VERSION` in `app/hc_driver.py` |
-| Website | **Web.1.2.01** | `WEB_VERSION` in `web/app.js` |
+| Mac app | **vA1.5.03** | `APP_VERSION` in `app/hc_driver.py` |
+| Website | **Web.1.2.02** | `WEB_VERSION` in `web/app.js` |
 
 The changelog lives in **`web/changelog.json`**. The website shows it in its *Changelog* panel. When a Mac app
 connects, the website shows that app's version and an **Update available** badge if the changelog has a newer one.

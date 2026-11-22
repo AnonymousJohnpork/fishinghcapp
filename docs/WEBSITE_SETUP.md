@@ -4,12 +4,12 @@ The website is plain files (HTML, CSS, JS, JSON). There's nothing to install and
 It only has to be served over **HTTPS**.
 
 ## Option A: GitHub Pages (free, easiest)
-Your files are already in the `sAqua23/truckinghc` repository.
+Your files are already in the `sAqua23/fishinghc` repository.
 1. On GitHub, open the repo → **Settings** → **Pages**.
 2. Under *Build and deployment*, set **Source: Deploy from a branch**, **Branch: `main`**, **Folder: `/ (root)`**, then **Save**.
-3. Wait about a minute. Your site is at **https://saqua23.github.io/truckinghc/**
-   - Dashboard: `https://saqua23.github.io/truckinghc/`
-   - Download page: `https://saqua23.github.io/truckinghc/download.html`
+3. Wait about a minute. Your site is at **https://saqua23.github.io/fishinghc/**
+   - Dashboard: `https://saqua23.github.io/fishinghc/`
+   - Download page: `https://saqua23.github.io/fishinghc/download.html`
 4. Optional custom domain: in the same Pages screen enter it under *Custom domain*, add the DNS
    record GitHub shows you, and tick **Enforce HTTPS**.
 
@@ -18,9 +18,9 @@ policy in their HTML, so that's fine.
 
 ## Option B: your own panel (Pterodactyl, cPanel, Plesk, a VPS…)
 1. Create a website/static site on the panel with **HTTPS** (most panels offer free Let's Encrypt certificates; turn it on).
-2. Upload **all files** from the `web/` folder (or the `truckinghc` repo) into the site's public folder
+2. Upload **all files** from the `web/` folder (or the `fishinghc` repo) into the site's public folder
    (often `public_html`, `www` or `htdocs`), including the `downloads/` folder.
-   - Or, if your panel supports Git: deploy from `https://github.com/sAqua23/truckinghc`, branch `main`.
+   - Or, if your panel supports Git: deploy from `https://github.com/sAqua23/fishinghc`, branch `main`.
 3. Add these headers if your panel lets you (nginx example; Apache/cPanel users can use the `.htaccess` below):
    ```nginx
    add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://ntfy.sh; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
@@ -48,7 +48,7 @@ website and adds the secure admin area, announcements, maintenance mode and anon
    and give it a port allocation.
 2. **Get the files:**
    - *Egg with Git support* (most Node.js eggs have `GIT_ADDRESS` / `BRANCH` / `AUTO_UPDATE` startup variables):
-     set Git repo `https://github.com/sAqua23/truckinghc`, branch `main`, **Auto Update on**. Every restart
+     set Git repo `https://github.com/sAqua23/fishinghc`, branch `main`, **Auto Update on**. Every restart
      pulls the latest version.
    - *Otherwise:* upload all repo files with the File Manager or SFTP.
 3. **Startup file:** set the egg's main file variable (often `JS_FILE` / `MAIN_FILE`) to **`index.js`**. No `npm install` is needed.
@@ -100,7 +100,7 @@ or get the app file.
 in the server's `.env`:
 ```
 UPDATE_KEY=<the "update_key" value from the app's macos/site.json>
-DEPLOY_KEY=<optional: long random value, same as the DEPLOY_KEY secret in the truckinghc-app GitHub repo>
+DEPLOY_KEY=<optional: long random value, same as the DEPLOY_KEY secret in the fishinghcapp GitHub repo>
 ```
 The admin page shows whether the key comes from `.env`.
 
@@ -128,13 +128,13 @@ requests never touch it. **Back this folder up.** To reset the admin login, stop
 
 ## Option D: Pterodactyl nginx egg (static only, no admin area)
 1. Upload all repo files to the egg's web folder (often `webroot/`), including `downloads/`. With Git support,
-   use `https://github.com/sAqua23/truckinghc`, branch `main`.
+   use `https://github.com/sAqua23/fishinghc`, branch `main`.
 2. Paste the lines from **`nginx-headers.conf`** into the egg's nginx config (often `nginx/conf.d/default.conf`)
    inside `server { }`, and block the server folder: `location /server/ { deny all; }`. Restart.
 3. Domain + HTTPS as in Option C, step 4.
 
 ## Point the app's updater at your site (Option B, C or D)
-The app checks `https://raw.githubusercontent.com/sAqua23/truckinghc/main/downloads.json` by default,
+The app checks `https://raw.githubusercontent.com/sAqua23/fishinghc/main/downloads.json` by default,
 so updates work as soon as you push a new version to that repo. If you host the downloads on your own
 domain instead, change `"update_url"` in the app's `config.json`
 (`~/Library/Application Support/CH Trucking/config.json`) to `https://your-domain/downloads.json`.

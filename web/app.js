@@ -4,7 +4,7 @@
 (() => {
 "use strict";
 const $ = id => document.getElementById(id);
-const WEB_VERSION = "Web.1.2.01";
+const WEB_VERSION = "Web.1.2.02";
 const STAGE = "Alpha";                    // release stage shown next to versions (versions themselves stay plain)
 const RELAY = String((window.HC_CONFIG || {}).relay || "https://ntfy.sh").replace(/\/+$/, "");
 const ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -118,9 +118,9 @@ function renderChangelog() {
   const appList = changelog.app, webList = changelog.web;
   const latest = appList[0] ? appList[0].version : "–";
   $("appVerFoot").innerHTML = `Latest app: ${esc(latest)} <span class="stage">${esc(STAGE)}</span>`;
-  const body = (appList.length ? releasesHTML(appList, true) : '<p class="dim small">No releases yet.</p>') +
-    (webList.length ? `<p class="cl-sub">Website</p>${releasesHTML(webList, false)}` : "");
-  $("changelogDash").innerHTML = body;
+  $("changelogDash").innerHTML = appList.length ? releasesHTML(appList, true) : '<p class="dim small">No releases yet.</p>';
+  $("changelogWeb").innerHTML = webList.length ? releasesHTML(webList, true) : '<p class="dim small">No releases yet.</p>';
+  $("webTag").textContent = WEB_VERSION + " " + STAGE;
   showAppVersion(lastAppVersion);
 }
 let lastAppVersion = null;

@@ -1,6 +1,16 @@
 {
   "app": [
     {
+      "version": "vA1.5.03",
+      "date": "2026-11-21",
+      "title": "Database sync",
+      "changes": [
+        "Every 5 minutes everything stored - fishing memory, what it learned and adapted (reeling, casting, timings, rods, catches) and your fishing settings - is sent to the database (MySQL through your website, encrypted with your session code)",
+        "When you close the app, a screen shows it saving and sending your data to the database before it quits; quitting from the Dock, logging out or being told to quit still sends it",
+        "When the app starts, it downloads your data from the database into a temporary file, reads it and uses it if it's newer than this Mac's copy (including your keep list and settings)"
+      ]
+    },
+    {
       "version": "vA1.5.02",
       "date": "2026-11-21",
       "title": "Update fix",
@@ -341,6 +351,14 @@
     }
   ],
   "web": [
+    {
+      "version": "Web.1.2.02",
+      "date": "2026-11-21",
+      "title": "Separate changelogs",
+      "changes": [
+        "The dashboard shows the app's changelog and the website's changelog separately"
+      ]
+    },
     {
       "version": "Web.1.2.01",
       "date": "2026-11-21",

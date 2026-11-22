@@ -1,10 +1,10 @@
 {
-  "version": "vA1.5.01",
+  "version": "vA1.5.03",
   "date": "2026-11-21",
   "file": "downloads/CH_Fishing_mac.zip",
-  "size": 590029,
-  "sha256": "16a25029a673f765b38f3b69ea4edad70a0f5561b451554944765cbf9befc62e",
+  "size": 591481,
+  "sha256": "7158325ef764da515d88893ab7d0747fbad6757975319593bc16a3196909ca1d",
   "update_file": "downloads/CH_Fishing_mac.zip",
-  "update_size": 590029,
-  "update_sha256": "16a25029a673f765b38f3b69ea4edad70a0f5561b451554944765cbf9befc62e"
+  "update_size": 591481,
+  "update_sha256": "7158325ef764da515d88893ab7d0747fbad6757975319593bc16a3196909ca1d"
 }
