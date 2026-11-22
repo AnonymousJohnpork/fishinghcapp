@@ -1,6 +1,16 @@
 {
   "app": [
     {
+      "version": "vA1.4.02",
+      "date": "2026-11-21",
+      "title": "Fishing fixes",
+      "changes": [
+        "Fixed: the app didn't notice the fishing panel when it first appears (empty bars, night lighting), so it never started reeling. It now starts reeling the moment the panel shows",
+        "Reels with fast clicks (about 7 a second) and adjusts each click to keep the tension rising just slightly while the bar is green/yellow; barely reels on orange (about to run) and stops on red (running)",
+        "New setting: Reel style - Fast clicks or Hold"
+      ]
+    },
+    {
       "version": "vA1.4.01",
       "date": "2026-11-21",
       "title": "Smarter tension + inventory alerts",

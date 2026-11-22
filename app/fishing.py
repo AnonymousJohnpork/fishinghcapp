@@ -46,7 +46,7 @@ def read_panel(img, cache=None):
     r, g, b = z[..., 0], z[..., 1], z[..., 2]
     H, W = r.shape
     # 1. the red line: a thin, tall, vivid red vertical mark
-    red = (r > 140) & (g < 75) & (b < 90) & (r - g > 90)
+    red = (r > 150) & (r - g > 85) & (r - b > 75)     # deep red (day) to salmon red (night lighting)
     cols = red.sum(axis=0)
     best = None
     for x0, x1 in _runs(cols >= max(4, H * 0.035)):
@@ -62,20 +62,25 @@ def read_panel(img, cache=None):
     lit = z_row.max(axis=1) > 50                   # anything brighter than the dark empty track
     # the bar just left of the red line is either dark empty track or coloured fill - never scenery
     seg = z_row[max(0, mx - int(mh * 3)):mx - 1]
-    dark = (seg.max(axis=1) < 48).mean() if seg.size else 0
+    dark = (seg.max(axis=1) < 52).mean() if seg.size else 0
     filled = lit[max(0, mx - int(mh * 3)):mx - 1].mean() if seg.size else 0
     if dark < 0.6 and filled < 0.95:
         return out
     # and the PROGRESS bar sits right above (about 2 marker-heights up): dark track and/or blue fill
-    py = ty - int(round(mh * 1.95))
-    if py < 0:
-        return out
-    pseg = z[max(0, py - 1):py + 2, max(0, mx - int(mh * 6)):mx]
-    if pseg.size == 0:
-        return out
-    pdark = (pseg.max(axis=2) < 48).mean()
-    pblue = ((pseg[..., 2] > 170) & (pseg[..., 2] - pseg[..., 0] > 70)).mean()
-    if pdark + pblue < 0.8:
+    ok = False
+    for k in np.arange(1.3, 2.45, 0.1):              # the gap differs a little between screens / UI scales
+        py = ty - int(round(mh * k))
+        if py < 0:
+            break
+        pseg = z[max(0, py - 1):py + 2, max(0, mx - int(mh * 6)):mx]
+        if pseg.size == 0:
+            continue
+        pdark = (pseg.max(axis=2) < 52).mean()
+        pblue = ((pseg[..., 2] > 170) & (pseg[..., 2] - pseg[..., 0] > 70)).mean()
+        if pdark + pblue >= 0.8:
+            ok = True
+            break
+    if not ok:
         return out
     # progress bar: the longest blue run a little above the tension row; it starts where both bars start
     best_blue = None
@@ -158,6 +163,7 @@ class Reeler:
 
     def reset(self):
         self.holding, self.hist, self.speed, self.hues, self.red = False, [], 0.0, [], 0.0
+        self.duty = 0.7
 
     def step(self, st, now=None):
         import time as _t
@@ -191,6 +197,23 @@ class Reeler:
                 self.holding = True                # only grab again once it has settled / is falling
         if t >= 0.90 or ahead >= 0.93:             # never near the red line
             self.holding = False
+        # fast-click mode: how much of the time to have the button down (0..1).
+        # Aim for the tension rising just slightly (green/yellow bar): reel more while it falls or sits still,
+        # less when it climbs fast. Orange (about to run): barely touch it. Red (running): nothing.
+        if t < 0.45:
+            v_goal = 0.10
+        elif t < hi - 0.08:
+            v_goal = 0.02
+        else:
+            v_goal = -0.15
+        self.duty = getattr(self, "duty", 0.7) + 0.5 * (v_goal - self.speed)
+        self.duty = max(0.0, min(1.0, self.duty))
+        if mood == "run" or not self.holding and (t >= hi or ahead >= hi):
+            self.duty = 0.0
+        elif mood == "warn":
+            self.duty = min(self.duty, 0.15 if t < 0.35 else 0.0)
+        if t >= 0.90 or ahead >= 0.93:
+            self.duty = 0.0
         return self.holding
 
     def escaped(self):
@@ -287,6 +310,10 @@ class Fisher(threading.Thread):
                 self.io.event("Fish on!", "A fish is on the line - reeling it in.", quiet=True)
             self.max_progress = max(self.max_progress, st["progress"])
             hold = self.reel.step(st, now)
+            if cfg.get("reel_style", "Fast clicks") == "Fast clicks":
+                period = 0.14                          # ~7 clicks a second, each as long as the duty says
+                d = self.reel.duty
+                hold = d >= 0.97 or (d > 0.03 and (now % period) < max(0.035, d * period))
             self.io.reel(hold)
             self.status = (f"Reeling - progress {st['progress'] * 100:.0f}%, tension {st['tension'] * 100:.0f}%"
                            + {"warn": " (about to run: easing off)", "run": " (it's running: letting go)"}.get(

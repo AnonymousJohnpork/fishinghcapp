@@ -4,6 +4,11 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.4.02 (2026-11-21): Fishing fixes
+- Fixed: the app didn't notice the fishing panel when it first appears (empty bars, night lighting), so it never started reeling. It now starts reeling the moment the panel shows
+- Reels with fast clicks (about 7 a second) and adjusts each click to keep the tension rising just slightly while the bar is green/yellow; barely reels on orange (about to run) and stops on red (running)
+- New setting: Reel style - Fast clicks or Hold
+
 ### vA1.4.01 (2026-11-21): Smarter tension + inventory alerts
 - Tension control watches how fast the tension is rising (it speeds up as the bar gets redder) and lets go early enough, 45 readings a second
 - Phone alert for every fish caught; a session starts by itself when you start fishing so alerts always arrive

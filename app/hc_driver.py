@@ -65,7 +65,7 @@ def load_modules():
     import route_memory as _route_memory
     learn, route_memory = _learn, _route_memory
 
-APP_VERSION = "vA1.4.01"
+APP_VERSION = "vA1.4.02"
 RELEASE_STAGE = "Alpha"          # shown next to the version; APP_VERSION itself stays plain for update checks
 APP_LABEL = f"{APP_VERSION} {RELEASE_STAGE}"
 UPDATE_EVERY_S = 180             # check the website for a new version every 3 minutes (downloads.json is ~300 bytes)
@@ -121,6 +121,7 @@ DEFAULT_CONFIG = {
     "watch_road": True,
     "mode": "Fishing",                # Fishing or Trucking
     "reel_with": "Left mouse",        # Left mouse / Space / E - held to reel in
+    "reel_style": "Fast clicks",      # Fast clicks (fine control) or Hold
     "cast_hold": 0.6,                 # seconds to hold when casting
     "fish_pause": 2.0,                # seconds after a catch before casting again
     "fish_recast_s": 45,              # no bite after this many seconds: cast again
@@ -1707,6 +1708,7 @@ GUIDE = [
     ("i", ("Inventory", "After each catch it opens the inventory (G), reads 'units used', and closes it. Nearly full: phone alert. Full: it stops fishing and tells you.")),
     ("i", ("Escapes", "If a fish gets away it reels more carefully; clean catches speed it back up.")),
     ("i", ("Reel button", "Fishing settings: Left mouse (default), Space or E, whichever the game uses to reel.")),
+    ("i", ("Fast clicks", "By default it reels with quick clicks (about 7 a second) and adjusts how long each is held, keeping the tension rising just slightly while the bar is green/yellow. Orange (about to run): it barely reels. Red (running): it stops.")),
     ("h", "Getting started (trucking)"),
     ("i", ("1. Open Roblox", "Join Harrison County and get in your truck. Keep the minimap showing.")),
     ("i", ("2. Pick a route", "Set the GPS in game (purple waypoints work too). The pink line in the preview is the route it follows.")),

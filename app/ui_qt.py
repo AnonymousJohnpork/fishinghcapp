@@ -321,8 +321,12 @@ class Window(QMainWindow):
         g.addWidget(label("Reel with"), 0, 0)
         rw = self.combo(["Left mouse", "Space", "E"], self.cfg.get("reel_with", "Left mouse"),
                         lambda v: self.set_cfg("reel_with", v))
-        rw.setToolTip("The button the game uses to reel in (held down)")
+        rw.setToolTip("The button the game uses to reel in")
         g.addWidget(rw, 0, 1)
+        rs = self.combo(["Fast clicks", "Hold"], self.cfg.get("reel_style", "Fast clicks"),
+                        lambda v: self.set_cfg("reel_style", v))
+        rs.setToolTip("Fast clicks: quick clicks for fine control of the tension. Hold: holds the button down.")
+        g.addWidget(rs, 0, 2)
         self.slider(g, 1, "Cast: hold for (s)", 0.1, 2.0, 0.1, lambda: self.cfg.get("cast_hold", 0.6),
                     lambda v: self.set_cfg("cast_hold", round(v, 1)))
         self.slider(g, 2, "Pause after a catch (s)", 0, 10, 0.5, lambda: self.cfg.get("fish_pause", 2.0),
