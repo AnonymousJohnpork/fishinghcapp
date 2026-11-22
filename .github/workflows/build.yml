@@ -59,6 +59,17 @@ jobs:
           cd app && perl -e 'alarm 120; exec @ARGV' python hc_driver.py   # macOS has no `timeout`
           ls -la "${{ runner.temp }}"/ui-preview-*.png
 
+      - name: Save screenshots to the ci-preview branch (easy to view on GitHub)
+        if: github.event_name != 'pull_request'
+        run: |
+          mkdir -p "$RUNNER_TEMP/preview" && cp "$RUNNER_TEMP"/ui-preview-*.png "$RUNNER_TEMP/preview/"
+          cd "$RUNNER_TEMP/preview"
+          printf '# Window screenshots from build %s\n\n' "${GITHUB_SHA::7}" > README.md
+          for f in ui-preview-*.png; do printf '![%s](%s)\n\n' "$f" "$f" >> README.md; done
+          git init -q -b ci-preview && git add -A
+          git -c user.name="github-actions" -c user.email="actions@github.com" commit -qm "Screenshots for ${GITHUB_SHA::7}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" ci-preview
+
       - name: Build app, zip, dmg and installer
         env:
           UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
