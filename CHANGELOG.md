@@ -4,6 +4,10 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.6.15 (2026-11-22): Telegram alerts
+- Phone alerts through your own Telegram bot: free, no daily limit (Settings > Phone notifications: ntfy, Telegram or both)
+- The bot token stays on this Mac; alerts go straight to Telegram
+
 ### vA1.6.14 (2026-11-22): Phone alerts fixed, smooth bars
 - Phone alerts (ntfy) no longer stop after a couple of hours: background backup copies only go to ntfy when your website can't be reached, so they don't use up ntfy's free daily limit
 - Side panel shows whether phone alerts are working, and 'Send a test alert' tells you if it got through

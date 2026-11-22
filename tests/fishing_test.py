@@ -926,6 +926,57 @@ _web_bad_recent = _s.relay_due(10_000)
 checks += [("ntfy: no backup copies while your website gets the session", _web_ok is False),
            ("ntfy: backup only when the website fails, at most every 5 min", _web_bad is True and _web_bad_recent is False)]
 
+# ---- Telegram phone alerts (simulated Telegram)
+import json as _json  # noqa: E402
+import io as _io  # noqa: E402
+_tgs = {"calls": [], "limit_once": True, "blocked": False}
+def _tg_open(req, timeout=10):
+    method = req.full_url.rsplit("/", 1)[1]
+    body = _json.loads(req.data or b"{}")
+    _tgs["calls"].append((method, body))
+    def err(code, j, hdr=None):
+        raise _ue.HTTPError(req.full_url, code, "x", _em.Message(), _io.BytesIO(_json.dumps(j).encode()))
+    if method == "getMe":
+        r = {"ok": True, "result": {"username": "ch_fish_bot"}}
+    elif method == "getUpdates":
+        r = {"ok": True, "result": [{"update_id": 1, "message": {"chat": {"id": 55501, "type": "private",
+                                                                          "first_name": "Saqua"}}}]}
+    elif method == "sendMessage":
+        if _tgs["blocked"]:
+            err(403, {"ok": False, "error_code": 403, "description": "Forbidden: bot was blocked by the user"})
+        if _tgs["limit_once"]:
+            _tgs["limit_once"] = False
+            err(429, {"ok": False, "error_code": 429, "parameters": {"retry_after": 1}})
+        r = {"ok": True, "result": {}}
+    class R:
+        def read(self, n=-1):
+            return _json.dumps(r).encode()
+    return R()
+SS.net.urlopen = _tg_open
+_tg = SS.Telegram()
+_tg.start()
+_tg.configure("123456789:AAFabcdefghijklmnopqrstuvwxyz012345", "")
+_tok_ok = _tg.check_token()
+_chat = _tg.find_chat()
+_tg.configure("123456789:AAFabcdefghijklmnopqrstuvwxyz012345", _chat[0])
+_tg.send("Keeper caught!", "Huge Rare White Shark (366.5lb)", 4)
+_wait(lambda: _tg.last_ok is not None, 6.0)
+_sends = [b for m, b in _tgs["calls"] if m == "sendMessage"]
+_tgs["blocked"] = True
+_tg.send("Fish caught", "x", 3)
+_wait(lambda: _tg.last_error is not None, 4.0)
+_bad = SS.Telegram(); _bad.configure("not-a-token", "1")
+print("telegram:", _tok_ok, _chat, len(_sends), _tg.status())
+checks += [("telegram: checks the bot token and finds your chat after you press Start",
+            _tok_ok == (True, "ch_fish_bot") and _chat == ("55501", "Saqua")),
+           ("telegram: alert delivered (after waiting out 'slow down')", len(_sends) == 2 and _tg.sent == 1
+            and _sends[-1]["chat_id"] == "55501" and "White Shark" in _sends[-1]["text"]),
+           ("telegram: a blocked bot is explained, not silently ignored", "blocked the bot" in _tg.status()[1]),
+           ("telegram: a malformed token is never used", not _bad.ready())]
+_ss = SS.Session.__new__(SS.Session)
+_ss.push_service, _ss.tg, _ss.pub = "Telegram", _tg, _pub
+checks.append(("telegram: status shows the service you picked", "blocked" in _ss.push_status()[1]))
+
 # ---- nearby players (text as read from the real screenshots)
 import players as PL  # noqa: E402
 _me = PL.own_name("Nov 22, 2026 4:16 PM UTC - real_Saqua23 (148908527)")

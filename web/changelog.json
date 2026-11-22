@@ -1,6 +1,15 @@
 {
   "app": [
     {
+      "version": "vA1.6.15",
+      "date": "2026-11-22",
+      "title": "Telegram alerts",
+      "changes": [
+        "Phone alerts through your own Telegram bot: free, no daily limit (Settings > Phone notifications: ntfy, Telegram or both)",
+        "The bot token stays on this Mac; alerts go straight to Telegram"
+      ]
+    },
+    {
       "version": "vA1.6.14",
       "date": "2026-11-22",
       "title": "Phone alerts fixed, smooth bars",

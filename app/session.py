@@ -23,6 +23,7 @@ import ipaddress
 import json
 import os
 import queue
+import re
 import secrets
 import socket
 import threading
@@ -246,6 +247,131 @@ class Publisher(threading.Thread):
                     time.sleep(2 * (attempt + 1))
 
 
+class Telegram(threading.Thread):
+    """
+    Phone alerts through your own Telegram bot (free, no daily limit). The bot token and chat id stay on this Mac:
+    messages go straight from the app to api.telegram.org, nothing passes through your website.
+    """
+    API = "https://api.telegram.org"
+    TOKEN_RE = re.compile(r"^\d{5,16}:[A-Za-z0-9_-]{30,64}$")
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.token, self.chat = "", ""
+        self.q = queue.Queue(maxsize=200)
+        self.last_error = None
+        self.last_ok = None
+        self.blocked_until = 0.0
+        self.sent = 0
+        self.day = time.strftime("%Y-%m-%d")
+
+    def configure(self, token, chat):
+        self.token = (token or "").strip()
+        self.chat = str(chat or "").strip()
+
+    def ready(self):
+        return bool(self.TOKEN_RE.match(self.token) and re.fullmatch(r"-?\d{1,20}", self.chat))
+
+    def _call(self, method, params=None, timeout=10):
+        if not self.TOKEN_RE.match(self.token):
+            raise ValueError("bot token doesn't look right")
+        data = json.dumps(params or {}).encode()
+        req = urllib.request.Request(f"{self.API}/bot{self.token}/{method}", data=data, method="POST",
+                                     headers={"Content-Type": "application/json", "User-Agent": "hc-driver"})
+        try:
+            raw = net.urlopen(req, timeout=timeout).read(200_000)
+        except urllib.error.HTTPError as e:
+            try:
+                raw = e.read(20_000)
+            except Exception:  # noqa: BLE001
+                raw = b"{}"
+            j = json.loads(raw or b"{}")
+            j.setdefault("error_code", e.code)
+            return j
+        return json.loads(raw)
+
+    def check_token(self):
+        """(ok, bot username or reason)."""
+        try:
+            j = self._call("getMe")
+        except Exception as e:  # noqa: BLE001
+            return False, net.describe(e) if hasattr(net, "describe") else type(e).__name__
+        if j.get("ok"):
+            return True, str(j["result"].get("username", ""))
+        return False, "Telegram says the token isn't valid" if j.get("error_code") in (401, 404) else \
+            str(j.get("description", "unknown error"))[:80]
+
+    def find_chat(self):
+        """After you press Start in your bot's chat: (chat id, your name) of the newest private chat, or (None, None)."""
+        try:
+            j = self._call("getUpdates", {"limit": 50, "allowed_updates": ["message"]})
+        except Exception:  # noqa: BLE001
+            return None, None
+        for u in reversed(j.get("result", []) if j.get("ok") else []):
+            m = u.get("message") or u.get("edited_message") or {}
+            c = m.get("chat") or {}
+            if c.get("type") == "private" and c.get("id") is not None:
+                name = c.get("first_name") or c.get("username") or ""
+                return str(c["id"]), str(name)[:40]
+        return None, None
+
+    def send(self, title, message, priority=3):
+        if not self.ready():
+            return
+        try:
+            self.q.put_nowait((title, message, priority))
+        except queue.Full:
+            pass
+
+    def status(self):
+        now = time.time()
+        if not self.ready():
+            return "idle", "Not connected - Settings > Phone notifications > Telegram"
+        if now < self.blocked_until:
+            return "limited", f"Telegram asked to slow down - resuming in {self.blocked_until - now:.0f} s"
+        if self.last_error:
+            return "error", f"Can't reach Telegram: {self.last_error}"
+        if self.last_ok:
+            return "ok", f"Working - {self.sent} sent today"
+        return "idle", "Ready"
+
+    def run(self):
+        while True:
+            title, message, priority = self.q.get()
+            if not self.ready():
+                continue
+            text = f"CH Fishing: {title}\n{message}"[:3500]
+            for attempt in range(3):
+                wait = self.blocked_until - time.time()
+                if wait > 0:
+                    time.sleep(min(wait, 60))
+                try:
+                    j = self._call("sendMessage", {"chat_id": self.chat, "text": text,
+                                                   "disable_notification": int(priority) <= 2})
+                except Exception as e:  # noqa: BLE001
+                    self.last_error = type(e).__name__
+                    time.sleep(2 * (attempt + 1))
+                    continue
+                if j.get("ok"):
+                    self.last_error = None
+                    self.last_ok = time.time()
+                    today = time.strftime("%Y-%m-%d")
+                    if today != self.day:
+                        self.day, self.sent = today, 0
+                    self.sent += 1
+                    break
+                code = j.get("error_code")
+                if code == 429:
+                    ra = (j.get("parameters") or {}).get("retry_after", 5)
+                    self.blocked_until = time.time() + max(1.0, min(600.0, float(ra)))
+                    self.last_error = None
+                    continue
+                self.last_error = {401: "the bot token was revoked", 403: "you blocked the bot - unblock it",
+                                   400: "chat not found - press Connect again"}.get(code, f"error {code}")
+                break
+            time.sleep(1.05)                 # Telegram: about one message a second per chat
+
+
 # ------------------------------------------------------------------ session
 class Session:
     def __init__(self, data_dir, web_dir, relay=DEFAULT_RELAY, push=True, app_version="", claim=None, live=None):
@@ -264,6 +390,9 @@ class Session:
         self.lock = threading.Lock()
         self.pub = Publisher(relay)
         self.pub.start()
+        self.tg = Telegram()
+        self.tg.start()
+        self.push_service = "ntfy"           # ntfy / Telegram / Both
         self.server = None
         self._last_snapshot = 0
         # live session to your website: live(fp, owner_hash, blob) -> (ok, reason); latest snapshot only
@@ -427,12 +556,25 @@ class Session:
         e = {"t": round(time.time()), "title": _txt(title, 40), "message": _txt(message, 140)}
         with self.lock:
             self.events = (self.events + [e])[-50:]
-        if self.code and self.push_enabled and push:
-            self.pub.send(push_topic(self.code), e["message"],
-                          {"Title": f"CH Fishing: {e['title']}", "Tags": ",".join(tags or []),
-                           "Priority": str(priority)})
+        if self.push_enabled and push:
+            if self.code and self.push_service in ("ntfy", "Both"):
+                self.pub.send(push_topic(self.code), e["message"],
+                              {"Title": f"CH Fishing: {e['title']}", "Tags": ",".join(tags or []),
+                               "Priority": str(priority)})
+            if self.push_service in ("Telegram", "Both"):
+                self.tg.send(e["title"], e["message"], priority)
         if self.code:
             self.snapshot(ended=ended, relay=self.relay_due(time.time()) or ended)
+
+    def push_status(self):
+        """(state, text) of the phone alerts, for the service you picked."""
+        if self.push_service == "Telegram":
+            return self.tg.status()
+        if self.push_service == "Both":
+            a, b = self.tg.status(), self.pub.status()
+            bad = next((x for x in (a, b) if x[0] in ("error", "limited")), None)
+            return bad or (a if a[0] == "ok" else b)
+        return self.pub.status()
 
     def relay_due(self, now):
         """

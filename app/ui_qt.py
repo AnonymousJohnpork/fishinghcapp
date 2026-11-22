@@ -330,6 +330,8 @@ class Window(QMainWindow):
         self.session = core.Session(core.DATA_DIR, core.WEB_DIR, relay=self.cfg["relay"],
                                     push=self.cfg["push_alerts"], app_version=core.APP_VERSION,
                                     claim=self.site.claim_code, live=self.site.live_put)
+        self.session.push_service = self.cfg.get("push_service", "ntfy")
+        self.session.tg.configure(self.cfg.get("telegram_token", ""), self.cfg.get("telegram_chat", ""))
         self.web_url = self.session.serve()
         self._shown_code = "unset"
         self.preview_visible = True
@@ -1015,7 +1017,7 @@ class Window(QMainWindow):
         for key, title in (("panel", "Fishing panel"), ("catch", "“Caught Fish” pop-up"),
                            ("inventory", "Inventory space"), ("drop", "Fish to drop"), ("boat", "Boat storage"),
                            ("rod", "Rod durability"), ("mod", "Moderation messages"), ("water", "Overboard watch"), ("players", "Nearby players"),
-                           ("web", "Phone dashboard"), ("ntfy", "Phone alerts (ntfy)"),
+                           ("web", "Phone dashboard"), ("ntfy", "Phone alerts"),
                            ("keys", "Your keys")):
             lb = QLabel("")
             lb.setWordWrap(True)
@@ -1108,12 +1110,13 @@ class Window(QMainWindow):
             row("players", "on", "Nobody nearby" + (" - pauses fishing if someone comes" if cfg.get("player_pause") else ""))
         else:
             row("players", "idle", "Watches while fishing: alerts you when someone comes near")
-        pst, ptext = self.session.pub.status()
+        pst, ptext = self.session.push_status()
+        ptext = f"{self.session.push_service}: {ptext}"
         if not cfg.get("push_alerts", True):
             row("ntfy", "idle", "Off (Settings > Phone notifications)")
         else:
             row("ntfy", {"ok": "on", "limited": "bad", "error": "bad"}.get(pst, "idle" if not self.session.active else "on"),
-                ptext if pst != "idle" else ("Ready" if self.session.active else "Starts with fishing"))
+                ptext)
         ls = self.session.live_status
         if not self.session.active:
             row("web", "idle", "Starts with fishing (or Session page > Start)")
@@ -1555,6 +1558,40 @@ class Window(QMainWindow):
             cb.toggled.connect(lambda v, kk=key: self.set_notify(kk, v))
             grid.addWidget(cb, i // 2, i % 2)
         nl.addLayout(grid)
+        srow = QHBoxLayout()
+        srow.addWidget(label("Send phone alerts with:", "dim"))
+        self.push_combo = self.combo(["ntfy", "Telegram", "Both"], self.cfg.get("push_service", "ntfy"),
+                                     self.set_push_service)
+        srow.addWidget(self.push_combo)
+        srow.addStretch(1)
+        nl.addLayout(srow)
+        self.tg_box = QFrame()
+        tl = QVBoxLayout(self.tg_box)
+        tl.setContentsMargins(0, 4, 0, 4)
+        tl.addWidget(label("Telegram setup (free, no daily limit):\n"
+                           "1. In Telegram, open @BotFather, send /newbot and follow the steps.\n"
+                           "2. Copy the token it gives you (looks like 123456789:AAF...) and paste it below.\n"
+                           "3. Press Connect, open your new bot and press Start, then press Connect again.\n"
+                           "The token stays on this Mac - alerts go straight from the app to Telegram.", "dim",
+                           wrap=True))
+        trow = QHBoxLayout()
+        self.tg_token = QLineEdit(self.cfg.get("telegram_token", ""))
+        self.tg_token.setEchoMode(QLineEdit.Password)
+        self.tg_token.setPlaceholderText("Bot token from @BotFather")
+        trow.addWidget(self.tg_token, 1)
+        self.tg_btn = QPushButton("Connect")
+        self.tg_btn.clicked.connect(self.connect_telegram)
+        trow.addWidget(self.tg_btn)
+        tg_off = QPushButton("Disconnect")
+        tg_off.clicked.connect(self.disconnect_telegram)
+        trow.addWidget(tg_off)
+        tl.addLayout(trow)
+        self.tg_msg = label("", "dim", wrap=True)
+        tl.addWidget(self.tg_msg)
+        nl.addWidget(self.tg_box)
+        self.tg_box.setVisible(self.cfg.get("push_service", "ntfy") != "ntfy")
+        if self.session.tg.ready():
+            self.tg_msg.setText("Connected - alerts go to your Telegram chat.")
         row = QHBoxLayout()
         pa = self.flag("Send phone alerts at all", "push_alerts")
         pa.toggled.connect(lambda v: setattr(self.session, "push_enabled", bool(v)))
@@ -1568,9 +1605,80 @@ class Window(QMainWindow):
         nl.addWidget(self.push_msg)
         lay.addWidget(n)
 
+    def set_push_service(self, v):
+        self.cfg["push_service"] = v
+        self.session.push_service = v
+        self.save_config()
+        self.tg_box.setVisible(v != "ntfy")
+        if self.push_combo.currentText() != v:
+            self.push_combo.setCurrentText(v)
+
+    def connect_telegram(self):
+        token = self.tg_token.text().strip()
+        tg = self.session.tg
+        if not tg.TOKEN_RE.match(token):
+            self.tg_msg.setText("That doesn't look like a bot token - copy the whole line from @BotFather "
+                                "(numbers, a colon, then letters).")
+            return
+        self.tg_btn.setEnabled(False)
+        self.tg_msg.setText("Checking with Telegram...")
+        res = {}
+
+        def work():
+            tg.configure(token, "")
+            ok, who = tg.check_token()
+            res["ok"], res["who"] = ok, who
+            if ok:
+                res["chat"], res["name"] = tg.find_chat()
+        threading.Thread(target=work, daemon=True).start()
+
+        def done():
+            if "ok" not in res:
+                QTimer.singleShot(300, done)
+                return
+            self.tg_btn.setEnabled(True)
+            if not res["ok"]:
+                tg.configure(self.cfg.get("telegram_token", ""), self.cfg.get("telegram_chat", ""))
+                self.tg_msg.setText(f"Couldn't connect: {res['who']}.")
+                return
+            self.cfg["telegram_token"] = token
+            bot = res["who"]
+            if not res.get("chat"):
+                self.cfg["telegram_chat"] = ""
+                self.save_config()
+                self.tg_msg.setText(f"Token works (bot @{bot}). Now open t.me/{bot} in Telegram, press Start, "
+                                    "then press Connect again.")
+                try:
+                    from PySide6.QtGui import QDesktopServices
+                    from PySide6.QtCore import QUrl
+                    QDesktopServices.openUrl(QUrl(f"https://t.me/{bot}"))
+                except Exception:
+                    pass
+                return
+            self.cfg["telegram_chat"] = res["chat"]
+            self.save_config()
+            tg.configure(token, res["chat"])
+            if self.cfg.get("push_service", "ntfy") == "ntfy":
+                self.set_push_service("Telegram")
+            tg.send("Connected", f"Hi {res.get('name') or 'there'} - CH Fishing alerts will arrive here.", 3)
+            self.tg_msg.setText(f"Connected to @{bot} - a test message is on its way to your Telegram.")
+        QTimer.singleShot(300, done)
+
+    def disconnect_telegram(self):
+        self.cfg["telegram_token"] = self.cfg["telegram_chat"] = ""
+        self.session.tg.configure("", "")
+        self.tg_token.setText("")
+        if self.cfg.get("push_service") == "Telegram":
+            self.set_push_service("ntfy")
+        self.save_config()
+        self.tg_msg.setText("Disconnected. The token was removed from this Mac.")
+
     def test_alert(self):
         sess = self.session
-        if not sess.code:
+        if sess.push_service == "Telegram" and not sess.tg.ready():
+            self.push_msg.setText("Connect your Telegram bot first (above).")
+            return
+        if not sess.code and sess.push_service != "Telegram":
             self.push_msg.setText("Start fishing (or Session page > Start) first - phone alerts go to your session "
                                   "code's ntfy topic.")
             return
@@ -1581,7 +1689,7 @@ class Window(QMainWindow):
         self.push_msg.setText("Sending...")
 
         def report():
-            st, text = sess.pub.status()
+            st, text = sess.push_status()
             if st == "ok":
                 self.push_msg.setText("Sent - check your phone.")
             elif st == "idle":
@@ -2908,7 +3016,7 @@ class Window(QMainWindow):
         o = d.offer
         self.offer_lbl.setText(f"Contract on screen: ${o['price']:,.0f} for {o['distance']} {o['unit']}" if o else "")
         self.refresh_updates()
-        pst, ptext = sess.pub.status()
+        pst, ptext = sess.push_status()
         if pst in ("limited", "error") and sess.active:
             self.code_hint.setText(ptext)
         visible = self.isVisible() and not self.isMinimized()
@@ -3161,6 +3269,13 @@ def main(core_module):
             assert win.chance_table.columnCount() == 6, "fish chance table"
             win.test_alert()
             assert win.push_msg.text(), "test alert reports what happened"
+            win.tg_token.setText("not a token")
+            win.connect_telegram()
+            assert "doesn't look like" in win.tg_msg.text(), "bad Telegram token refused without going online"
+            win.set_push_service("Telegram")
+            assert win.session.push_service == "Telegram" and win.tg_box.isVisible() is not None
+            win.disconnect_telegram()
+            assert win.cfg["telegram_token"] == "" and win.session.push_service == "ntfy"
             sb = SmoothBar("tension", 12)
             sb.setValue(80, "run")
             for _ in range(40):
