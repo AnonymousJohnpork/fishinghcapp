@@ -248,19 +248,42 @@ class FishMemory:
         with self.lock:
             return {"v": 1, "updated": self.data.get("_updated", 0), "fishing": json.loads(json.dumps(self.data))}
 
-    def adopt(self, snap):
-        """Use memory pulled from the website if it's newer than what's on this Mac. True if adopted."""
+    def adopt(self, snap, force=False):
+        """Use memory pulled from the database if it's newer than what's on this Mac (or always, with force).
+        True if adopted."""
         if not isinstance(snap, dict) or snap.get("v") != 1 or not isinstance(snap.get("fishing"), dict):
             return False
-        if snap.get("updated", 0) <= self.data.get("_updated", 0):
+        if not force and snap.get("updated", 0) <= self.data.get("_updated", 0):
             return False
         with self.lock:
-            self.data = snap["fishing"]
+            self.data = json.loads(json.dumps(snap["fishing"]))
             for k, v in (("rods", {}), ("cast", {"holds": {}, "aims": {}, "waits": []}), ("fish", {}),
                          ("manual", {"release": None, "press": None, "n": 0}), ("timing", {"inv_open": 0.6, "tip": 0.3})):
                 self.data.setdefault(k, v)
         self.save(touch=False)
         return True
+
+    def wipe(self):
+        """Delete the memory files on this Mac and start empty (the database copy isn't touched)."""
+        folder = os.path.dirname(self.path)
+        with self.lock:
+            try:
+                self.db.close()
+            except sqlite3.Error:
+                pass
+            for f in (self.path, self.path + "-journal", self.path + "-wal", self.path + "-shm",
+                      os.path.join(folder, "fish_memory.json")):
+                try:
+                    os.remove(f)
+                except OSError:
+                    pass
+            self.db = sqlite3.connect(self.path, check_same_thread=False)
+            self.db.execute("CREATE TABLE IF NOT EXISTS memory (name TEXT PRIMARY KEY, data TEXT, updated REAL)")
+            self.db.commit()
+            self.data = {"rods": {}, "cast": {"holds": {}, "aims": {}, "waits": []}, "fish": {},
+                         "manual": {"release": None, "press": None, "n": 0}, "timing": {"inv_open": 0.6, "tip": 0.3},
+                         "_updated": 0}
+        self.save(touch=False)
 
     def save(self, touch=True):
         with self.lock:

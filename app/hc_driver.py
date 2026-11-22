@@ -65,7 +65,7 @@ def load_modules():
     import route_memory as _route_memory
     learn, route_memory = _learn, _route_memory
 
-APP_VERSION = "vA1.5.04"
+APP_VERSION = "vA1.5.05"
 RELEASE_STAGE = "Alpha"          # shown next to the version; APP_VERSION itself stays plain for update checks
 APP_LABEL = f"{APP_VERSION} {RELEASE_STAGE}"
 UPDATE_EVERY_S = 180             # check the website for a new version every 3 minutes (downloads.json is ~300 bytes)
@@ -411,23 +411,44 @@ class FishIO:
         return [(t, (reg[0] + b[0] * sx, reg[1] + b[1] * sy, reg[0] + b[2] * sx, reg[1] + b[3] * sy))
                 for t, b in hud.ocr_lines(img, upscale=1, fast=fast)]
 
+    def _inv_log(self, *parts):
+        """Step-by-step log of the inventory sorting (inventory.log in the app's folder, kept small)."""
+        try:
+            path = os.path.join(DATA_DIR, "inventory.log")
+            if os.path.isfile(path) and os.path.getsize(path) > 200_000:
+                os.replace(path, path + ".old")
+            with open(path, "a") as fh:
+                fh.write(time.strftime("%H:%M:%S ") + " ".join(str(p) for p in parts) + "\n")
+        except OSError:
+            pass
+
+    def _inv_scan(self, fast=True):
+        """Text in the inventory window + the hotbar strip at the bottom (caught fish often land in the hotbar)."""
+        grid = self._ocr_region(self.INV_AREA, 1.5, fast=fast)
+        bar = self._ocr_region(self.HOTBAR_AREA, 2.0)
+        return grid + [ln for ln in bar if not any(ln[0] == g[0] and abs(ln[1][1] - g[1][1]) < 6 for g in grid)]
+
+    INV_AREA = (0.15, 0.12, 0.95, 0.86)
+    HOTBAR_AREA = (0.18, 0.82, 0.82, 1.0)
+
     def manage_inventory(self, decide=None, weight=None):
         """
         Open the inventory (G) and:
           - read 'NN units used / MM units'
-          - if `decide` is given: point at fish (items with a weight like '0.7lb') - only the one just caught when
-            its `weight` is known - read the name from the pop-up and, when decide(name) says drop, click it + E.
+          - if `decide` is given: find the fish (items with a weight like '3.3lb') in the inventory grid AND the
+            hotbar - only the one just caught when its `weight` is known - point at it, read its name from the
+            pop-up and, when decide(name) says drop, click it + E, then check it's really gone.
             Unreadable names are always kept.
-        Then close it (G). Fast: quick text reading for the grid, careful reading only for the short name, and
-        waits that are learned (how long the inventory takes to open / the pop-up takes to appear).
-        Returns {"units": (used, total) or None, "dropped": [names], "kept": [names]}.
+        Then close it (G). Every step goes to inventory.log.
+        Returns {"units", "dropped": [names], "kept": [names], "failed": [names], "note": text or None}.
         """
         import re
-        out = {"units": None, "dropped": [], "kept": []}
+        import fishing
+        out = {"units": None, "dropped": [], "kept": [], "failed": [], "note": None}
         if not hud.HAVE_OCR:
+            out["note"] = "Text recognition isn't available on this Mac"
             return out
         mem = getattr(self.app, "fish_mem", None)
-        area = (0.15, 0.12, 0.95, 0.88)
         self._key(5)                                                               # G = open inventory
         t0 = time.time()
         try:
@@ -435,7 +456,7 @@ class FishIO:
             first_wait = mem.timing("inv_open") if mem else 0.5
             time.sleep(max(0.05, first_wait * 0.8))
             while time.time() - t0 < 2.5:                                          # poll until it's open
-                lines = self._ocr_region(area, 1.5, fast=True)
+                lines = self._ocr_region(self.INV_AREA, 1.5, fast=True)
                 if any(re.search(r"units?\s*used", t, re.I) for t, _ in lines):
                     break
                 time.sleep(0.1)
@@ -449,50 +470,79 @@ class FishIO:
                 totals = [(abs(b[0] - ub[0]) + abs(b[1] - ub[3]), int(m.group(1))) for t, b in lines
                           for m in [re.search(r"/\s*(\d+)\s*units?", t, re.I)] if m]
                 out["units"] = (n, min(totals)[1]) if totals else None
-            if decide is None or not used:
+            if decide is None:
                 return out
-            wanted = None
-            if weight:
-                wanted = re.sub(r"[^0-9.]", "", str(weight))
+            if not used:
+                out["note"] = "The inventory didn't open (no 'units used' seen) - nothing dropped"
+                self._inv_log("drop: inventory not seen; text:", [t for t, _ in lines][:20])
+                return out
+            lines = lines + [ln for ln in self._ocr_region(self.HOTBAR_AREA, 2.0)]
+            static = list(lines)                                                   # labels before any hovering
+            wanted = fishing.weight_of(weight) if weight else None
+            self._inv_log("drop pass: wanted", wanted or "all", "| text:", [t for t, _ in lines][:40])
             checked = []
+            win = hud.window_bounds()
+            fresh = True
             for loop in range(25):
-                if loop:
-                    lines = self._ocr_region(area, 1.5, fast=True)
-                fish = [(t, b) for t, b in lines if re.fullmatch(r"\s*\d+(\.\d+)?\s*[l1I]bs?\s*", t)]
+                if not fresh:
+                    lines = self._inv_scan()
+                fresh = False
+                fish = fishing.find_fish_items(lines)
+                if loop == 0:
+                    self._inv_log("fish found:", [t for t, _ in fish])
+                    if not fish:
+                        out["note"] = ("No fish found in the inventory or hotbar (looked for weights like '3.3lb'). "
+                                       "Screenshot saved as debug-inventory.png in the app's folder.")
+                        try:
+                            from PIL import Image
+                            Image.fromarray(hud.grab_pts(self._sct(), hud.frame_region(win, (0, 0, 1, 1)), 1.0)
+                                            ).save(os.path.join(DATA_DIR, "debug-inventory.png"))
+                        except Exception:
+                            pass
                 if wanted is not None and loop == 0:
-                    exact = [(t, b) for t, b in fish if re.sub(r"[^0-9.]", "", t) == wanted]
+                    exact = [(t, b) for t, b in fish if fishing.weight_of(t) == wanted]
                     fish = exact or fish                                           # just-caught fish first
                 fish = [(t, b) for t, b in fish
                         if not any(abs(b[0] - c[0]) < 12 and abs(b[1] - c[1]) < 12 for c in checked)]
                 if not fish:
                     break
-                t_, b = sorted(fish, key=lambda q: (round(q[1][1] / 20), q[1][0]))[0]
-                h = b[3] - b[1]
+                t_, b = fish[0]
+                h = max(6, b[3] - b[1])
                 hx, hy = (b[0] + b[2]) / 2 - h * 0.6, b[3] + h * 1.2               # into the item's picture
                 mouse_move(hx, hy)
-                win = hud.window_bounds()
-                tipf = ((hx - win[0]) / win[2] + 0.005, (hy - win[1]) / win[3] - 0.07,
-                        min(1.0, (hx - win[0]) / win[2] + 0.28), (hy - win[1]) / win[3] + 0.06)
+                fx, fy = (hx - win[0]) / win[2], (hy - win[1]) / win[3]
+                tipf = (max(0.0, fx - 0.10), max(0.0, fy - 0.24), min(1.0, fx + 0.32), min(1.0, fy + 0.10))
                 wait = mem.timing("tip") if mem else 0.3
                 name = None
                 for attempt in range(3):                                           # pop-up: learned wait, retry
-                    time.sleep(wait if attempt == 0 else 0.12)
+                    time.sleep(wait if attempt == 0 else 0.15)
                     tip = self._ocr_region(tipf, 2.0)
-                    names = [t.strip() for t, q in sorted(tip, key=lambda z: z[1][1])
-                             if re.search(r"[A-Za-z]{3}", t) and not re.search(r"\blb\b|units|selected", t, re.I)]
-                    if names:
-                        name = names[0]
+                    name = fishing.pick_tip_name(tip, static, (hx, hy))
+                    if name:
                         break
                 if mem:
-                    mem.learn_timing("tip", wait if attempt == 0 else wait + 0.12 * attempt, ok=attempt == 0)
-                if name and decide(name) is False:
+                    mem.learn_timing("tip", wait if attempt == 0 else wait + 0.15 * attempt, ok=attempt == 0)
+                verdict = decide(name) if name else None
+                self._inv_log(f"item {t_} at {int(hx)},{int(hy)}: name={name!r} keep={verdict}"
+                              + ("" if name else f" | pop-up text: {[t for t, _ in tip][:12]}"))
+                if verdict is False:
                     mouse_button(True, hx, hy)
                     time.sleep(0.05)
                     mouse_button(False, hx, hy)                                    # select it
-                    time.sleep(0.12)
+                    time.sleep(0.15)
                     self._key(14)                                                  # E = drop selected
-                    time.sleep(0.25)
-                    out["dropped"].append(name)
+                    time.sleep(0.35)
+                    after = self._inv_scan()
+                    still = [x for x, bb in fishing.find_fish_items(after)
+                             if x == t_ and abs(bb[0] - b[0]) < 10 and abs(bb[1] - b[1]) < 10]
+                    if still:
+                        out["failed"].append(name)
+                        checked.append(b)
+                        self._inv_log("  drop didn't work - still there")
+                    else:
+                        out["dropped"].append(name)
+                        self._inv_log("  dropped")
+                    lines, fresh = after, True
                 else:
                     checked.append(b)
                     out["kept"].append(name or "?")
@@ -1944,6 +1994,8 @@ GUIDE = [
     ("i", ("Tension", "Tension climbs faster as the bar gets redder. The app reads the bar 45 times a second, works out how fast it's rising, and lets go early enough to stay clear of the red line.")),
     ("i", ("Phone alerts", "Every catch sends a phone alert (a session starts by itself when you start fishing).")),
     ("i", ("Inventory", "After each catch it opens the inventory (G), reads 'units used', and closes it. Nearly full: phone alert. Full: it stops fishing and tells you.")),
+    ("i", ("Dropping fish", "Fish not on your keep list are dropped: it finds the fish by its weight label (like 3.3lb) in the inventory AND the hotbar, points at it to read the name, clicks it and presses E, then checks it's gone. Every step is written to inventory.log in the app's folder (Learn > Show files).")),
+    ("i", ("Memory + database", "Everything learned is saved on this Mac and sent to the database every 5 minutes and when you quit. Learn page: Send to database now, Retrieve from database now (warns if this Mac has changes not sent yet), and Clear Mac memory files (the database copy stays).")),
     ("i", ("Keep / drop", "Only want certain fish? Fishing page > Keep / drop: list the names to keep (shark, orca, jellyfish, anglerfish...). After each catch it opens the inventory (G), points at each fish to read its name from the pop-up, and drops the others (click the fish, E). Unreadable names are kept. Fish it has seen are listed so you can keep them with one click.")),
     ("i", ("Escapes", "If a fish gets away it reels more carefully; clean catches speed it back up.")),
     ("i", ("Fishing memory", "It remembers, per fishing rod, how far the tension overshoots after letting go and how high it can safely reel; which cast strength and aim get bites fastest; and how long bites usually take (so it knows when to cast again). Reeling by hand with the app open teaches it your style too. See it on the Learn page.")),

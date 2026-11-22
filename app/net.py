@@ -87,3 +87,19 @@ def describe(e):
     if code:
         return f"site answered {code}"
     return text[:60] or type(e).__name__
+
+
+def explain(e, url):
+    """Plain reason an update check failed, naming the website and whether it's the site or the internet."""
+    import socket
+    import urllib.parse
+    host = urllib.parse.urlparse(url or "").hostname or "the website"
+    why = describe(e)
+    if why == "no internet / site not found":
+        try:
+            socket.getaddrinfo("github.com", 443)
+            return (f"{host} can't be found (its web address isn't working - the website's DNS or Cloudflare "
+                    "tunnel is down). Your internet is fine.")
+        except OSError:
+            return "no internet connection."
+    return f"{host}: {why}."

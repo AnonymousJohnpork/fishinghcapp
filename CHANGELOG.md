@@ -4,6 +4,13 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.5.05 (2026-11-22): Memory controls + drop fix
+- Fixed: fish that aren't on your keep list weren't dropped - caught fish land in the hotbar, which the app wasn't looking at. It now checks the hotbar and the inventory, reads the name more reliably, and checks each drop worked
+- Every drop step is written to inventory.log, and you get an alert if a fish couldn't be dropped
+- Learn page: Send to database now, Retrieve from database now (warns you if this Mac has changes that haven't been sent), Clear Mac memory files, and Show files
+- Shows what's on this Mac, when it was last sent and retrieved, and whether the database is up to date
+- Clearer update error: names the website and says whether it's the site's address or your internet
+
 ### vA1.5.04 (2026-11-21): Borderless corner window + hide
 - The corner window has no title bar (no close/minimise buttons) and sits flush in the very top-right of the screen
 - New Hide button: hides the window completely while fishing and your session keep going

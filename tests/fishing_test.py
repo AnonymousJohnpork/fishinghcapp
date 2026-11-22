@@ -135,6 +135,32 @@ checks = [("night, empty bars: seen, tension 0, reel", (lambda r: r["visible"] a
           ("inventory checked after the catch", getattr(io, "inv_checks", 0) == 1),
           ("memory: catch and bite remembered", mem.rod("Old Fishing Rod")["catches"] >= 1
            and len(mem.data["cast"]["waits"]) >= 1 and "Test Fish" in mem.data["fish"])]
+# drop system: find the fish (hotbar too) and read its name from the pop-up (lines like the 2026-11-21 screenshot)
+SCREEN = [("41 units used", (280, 102, 330, 112)), ("/ 100 units", (280, 114, 315, 123)),
+          ("0 selected", (475, 110, 512, 119)), ("ADDITIONALS", (42, 3, 88, 10)),
+          ("Master Fishing Rod", (187, 250, 258, 259)), ("643/1000", (213, 267, 248, 276)), ("1", (200, 268, 204, 276)),
+          ("3.3lb", (340, 268, 360, 277)), ("3", (316, 268, 320, 276)), ("2", (260, 268, 264, 276))]
+found = fishing.find_fish_items(SCREEN)
+TIP = [("Master Fishing Rod", (187, 250, 258, 259)), ("Large Uncommon Weakfish", (330, 228, 420, 238)),
+       ("Uncommon", (330, 240, 365, 248)), ("3.3lb", (330, 250, 350, 258))]
+checks += [("finds the fish in the hotbar", [t for t, _ in found] == ["3.3lb"]),
+           ("weights like '1,2 LB' and '0.7 lbs' count", len(fishing.find_fish_items(
+               [("1,2 LB", (0, 0, 9, 9)), ("0.7 lbs", (50, 50, 60, 60)), ("643/1000", (90, 90, 99, 99))])) == 2),
+           ("reads the fish name from the pop-up", fishing.pick_tip_name(TIP, SCREEN, (345, 285)) ==
+            "Large Uncommon Weakfish"),
+           ("drops a non-keeper read from the pop-up", mem.keep("Large Uncommon Weakfish", ["shark"], record=False)
+            is False)]
+try:                                       # real text recognition on the screenshot (only on a Mac)
+    sys.path.insert(0, os.path.join(os.path.dirname(FIX), "..", "app"))
+    import hud  # noqa: E402
+    if hud.HAVE_OCR:
+        img = np.array(Image.open(os.path.join(FIX, "no_panel_inventory.png")).convert("RGB"))
+        got = fishing.find_fish_items(hud.ocr_lines(img, upscale=3))
+        checks.append(("Mac text recognition finds '3.3lb' in the hotbar screenshot",
+                       any(fishing.weight_of(t) == "3.3" for t, _ in got)))
+        print("OCR fish:", [t for t, _ in got])
+except Exception as e:  # noqa: BLE001
+    print("skip OCR check:", e)
 for name, ok in checks:
     print(("PASS " if ok else "FAIL ") + name)
 sys.exit(0 if all(ok for _, ok in checks) else 1)

@@ -17,6 +17,7 @@ Reeling: hold the reel button while the tension is comfortable, let go before it
 let go early when the fish is about to run, and let go completely while it runs. When the bar is full the
 catch pop-up shows; the app then casts a new line towards the sea.
 """
+import re
 import threading
 import time
 
@@ -275,6 +276,59 @@ def water_point(img):
     return (x0 + cx) / W, (y0 + cy) / H
 
 
+_WEIGHT = re.compile(r"^\s*(\d+(?:[.,]\d+)?)\s*[lI1|]\s*[b8]s?\.?\s*$", re.I)
+_SKIP = re.compile(r"\brod\b|units?\b|selected|additionals?|inventory|hotbar|backpack|^\W*\d+\W*$", re.I)
+
+
+def find_fish_items(lines):
+    """
+    Fish in the inventory or the hotbar, from text recognition lines [(text, box)]: every item with a weight label
+    like '3.3lb' (fish are the only items that show one). Returns [(weight_text, box)], top row first.
+    A caught fish often lands in the HOTBAR (bottom of the screen), not the inventory grid - both are searched.
+    """
+    out = []
+    for t, b in lines:
+        if _WEIGHT.match(t or ""):
+            if not any(abs(b[0] - c[0]) < 8 and abs(b[1] - c[1]) < 8 for _, c in out):
+                out.append((t.strip(), b))
+    return sorted(out, key=lambda q: (round(q[1][1] / 20), q[1][0]))
+
+
+def weight_of(text):
+    m = re.search(r"(\d+(?:[.,]\d+)?)", text or "")
+    return m.group(1).replace(",", ".") if m else None
+
+
+def pick_tip_name(tip_lines, static_lines, cursor):
+    """
+    The fish's name from the pop-up that shows when the mouse is over it. Ignores text that was on screen before
+    hovering (labels like 'Master Fishing Rod', 'units used', section titles), weights, numbers and ALL-CAPS headers,
+    then takes the top line of the pop-up nearest the mouse.
+    """
+    def static(t, b):
+        return any(t.strip().lower() == s.strip().lower() and abs(b[1] - sb[1]) < 15 for s, sb in static_lines)
+    cand = []
+    for t, b in tip_lines:
+        t2 = (t or "").strip()
+        if len(re.findall(r"[A-Za-z]", t2)) < 3 or _WEIGHT.match(t2) or re.search(r"\d+\s*[lI1][b8]", t2):
+            continue
+        if _SKIP.search(t2) or (t2.isupper() and len(t2) > 3) or static(t2, b):
+            continue
+        cand.append((t2, b))
+    if not cand:
+        return None
+    cx, cy = cursor
+
+    def dist(b):
+        dx = 0 if b[0] <= cx <= b[2] else min(abs(b[0] - cx), abs(b[2] - cx))
+        dy = 0 if b[1] <= cy <= b[3] else min(abs(b[1] - cy), abs(b[3] - cy))
+        return (dx * dx + dy * dy) ** 0.5
+    near = min(cand, key=lambda q: dist(q[1]))
+    h = max(8, near[1][3] - near[1][1])
+    group = [q for q in cand if abs(q[1][1] - near[1][1]) < h * 5 and abs(q[1][0] - near[1][0]) < h * 12]
+    return min(group, key=lambda q: q[1][1])[0]
+
+
 class Fisher(threading.Thread):
     """
     The fishing loop. States: IDLE -> CASTING -> WAITING (line out) -> REELING (panel up) -> CAUGHT -> CASTING ...
@@ -516,17 +570,16 @@ class Fisher(threading.Thread):
         """
         drop = cfg.get("drop_enabled", True) and self.memory is not None
         keep_words = cfg.get("keep_fish", [])
+        # every 10th catch: check every fish (cleans up anything missed); otherwise just the new one
+        full = getattr(self, "caught", 0) % 10 == 0
         if drop and self.last_fish and self.memory.keep(self.last_fish, keep_words):
             sp = self.memory.species_of(self.last_fish)
             self.io.event("Keeper caught!", f"{sp} is on your keep list - kept it.", priority=4)
-            drop = False                                # the new fish is a keeper: just check the space
+            drop = full                                 # the new fish is a keeper: only the 10th-catch clean-up
         self.status = "Sorting the inventory" if drop else "Checking inventory space"
         if hasattr(self.io, "manage_inventory"):
-            import re as _re
-            m = _re.search(r"\(\s*([\d.]+)\s*lb", self.last_fish or "")
-            # every 10th catch: check every fish (cleans up anything missed); otherwise just the new one
-            full = getattr(self, "caught", 0) % 10 == 0
-            weight = None if full or not m else m.group(1)
+            m = re.search(r"\(\s*([\d.,]+)\s*lb", self.last_fish or "", re.I)
+            weight = None if full or not m else m.group(1).replace(",", ".")
             res = self.io.manage_inventory((lambda n: self.memory.keep(n, keep_words)) if drop else None,
                                            weight=weight)
             got = res.get("units")
@@ -534,6 +587,12 @@ class Fisher(threading.Thread):
                 self.dropped = getattr(self, "dropped", 0) + 1
                 self.io.event("Dropped", f"Dropped {self.memory.species_of(n) or n} (not on your keep list).",
                               quiet=True)
+            for n in res.get("failed", []):
+                self.io.event("Couldn't drop", f"Tried to drop {self.memory.species_of(n) or n} but it's still "
+                              "there. Details: inventory.log in the app's folder.", priority=3)
+            if drop and res.get("note"):
+                self.drop_note = res["note"]
+                self.io.event("Drop check", res["note"], quiet=True)
         else:
             got = self.io.check_inventory()
         if not got:

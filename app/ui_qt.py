@@ -993,11 +993,39 @@ class Window(QMainWindow):
         fl.addWidget(self.fish_mem_lbl)
         self.fish_species = label("", "dim", wrap=True)
         fl.addWidget(self.fish_species)
-        fr = QPushButton("Reset fishing memory")
-        fr.clicked.connect(lambda: self.ask("Reset fishing memory", "Forget everything learned about fishing?")
-                           and self.fish_mem.reset())
-        fl.addWidget(fr, 0, Qt.AlignLeft)
         lay.addWidget(fm)
+
+        db, dl = card("Memory on this Mac + database")
+        dl.addWidget(label("Everything learned and adapted is saved on this Mac as it happens, and sent to the "
+                           "database (MySQL through your website, encrypted with your session code) every 5 minutes "
+                           "and when you quit. When the app opens it downloads the database copy and uses it if "
+                           "it's newer.", "dim", wrap=True))
+        self.db_status = label("", "", wrap=True)
+        dl.addWidget(self.db_status)
+        row = QHBoxLayout()
+        sn = QPushButton("Send to database now")
+        sn.setObjectName("primary")
+        sn.clicked.connect(self.send_now)
+        row.addWidget(sn)
+        rt = QPushButton("Retrieve from database now")
+        rt.clicked.connect(self.retrieve_now)
+        row.addWidget(rt)
+        row.addStretch(1)
+        dl.addLayout(row)
+        row2 = QHBoxLayout()
+        cl = QPushButton("Clear Mac memory files")
+        cl.setObjectName("danger")
+        cl.clicked.connect(self.clear_mac_memory)
+        row2.addWidget(cl)
+        sf = QPushButton("Show files")
+        sf.clicked.connect(lambda: subprocess.Popen(["open", core.DATA_DIR]))
+        row2.addWidget(sf)
+        row2.addStretch(1)
+        dl.addLayout(row2)
+        self.db_msg = label("", "dim", wrap=True)
+        dl.addWidget(self.db_msg)
+        self.db_buttons = (sn, rt, cl)
+        lay.addWidget(db)
 
         m, ml = card("Route memory")
         ml.addWidget(label("Every contract you run is remembered (contract price + distance + minimap patterns). "
@@ -1147,6 +1175,7 @@ class Window(QMainWindow):
             sp = self.fish_mem.species()[:12]
             self.fish_species.setText("Caught so far: " + ", ".join(
                 f"{k} ×{v['n']}" + (f" (best {v['best']}lb)" if v.get("best") else "") for k, v in sp) if sp else "")
+            self.db_status.setText(self.db_status_text(now))
         lib = self.teach_lib
         items = lib.items()
         busy = lib.busy
@@ -1388,9 +1417,9 @@ class Window(QMainWindow):
             pass
         return snap
 
-    def adopt_snapshot(self, snap):
-        """Use what came from the database if it's newer than this Mac's copy."""
-        if not self.fish_mem.adopt(snap):
+    def adopt_snapshot(self, snap, force=False):
+        """Use what came from the database if it's newer than this Mac's copy (always, with force)."""
+        if not self.fish_mem.adopt(snap, force=force):
             return False
         st = snap.get("settings") if isinstance(snap, dict) else None
         if isinstance(st, dict):
@@ -1407,24 +1436,192 @@ class Window(QMainWindow):
                 pass
         return True
 
-    def sync_memory(self, now=False):
-        """Send everything stored to the database (through your website, encrypted with your session code)."""
+    # ---------------------------------------------------------------- memory: this Mac <-> database
+    SYNC_STATE = "sync_state.json"
+
+    def sync_state(self):
+        if not hasattr(self, "_sync"):
+            self._sync = core.load_json(os.path.join(core.DATA_DIR, self.SYNC_STATE),
+                                        {"sent_hash": None, "sent_t": 0, "pulled_t": 0, "paused": False})
+        return self._sync
+
+    def save_sync_state(self):
+        core.save_json(os.path.join(core.DATA_DIR, self.SYNC_STATE), self.sync_state())
+
+    @staticmethod
+    def snap_hash(snap):
+        """Fingerprint of what's stored (ignores save times), to tell whether there are changes not sent yet."""
+        import hashlib
+        import json as _json
+        s = dict(snap)
+        s.pop("updated", None)
+        f = dict(s.get("fishing") or {})
+        f.pop("_updated", None)
+        s["fishing"] = f
+        return hashlib.sha256(_json.dumps(s, sort_keys=True, default=str).encode()).hexdigest()
+
+    def unsent(self):
+        """True when this Mac has changes the database doesn't have yet."""
+        try:
+            return self.snap_hash(self.full_snapshot()) != self.sync_state().get("sent_hash")
+        except Exception:
+            return True
+
+    def mark_in_sync(self, pulled=False):
+        st = self.sync_state()
+        st["sent_hash"] = self.snap_hash(self.full_snapshot())
+        st["paused"] = False
+        st["pulled_t" if pulled else "sent_t"] = time.time()
+        self.save_sync_state()
+
+    def sync_memory(self, now=False, manual=False):
+        """Send everything stored to the database (through your website, encrypted with your session code).
+        Automatic sends skip when nothing changed, and are paused after the Mac's memory files were cleared (so
+        an empty memory never overwrites the database) until you press Send or Retrieve."""
         code = self.session.code or self.session.saved_code()
         if not code or not getattr(self.site, "base", None):
+            self._mem_err = "no session code yet" if not code else "no website set"
+            return False
+        st = self.sync_state()
+        if not manual and st.get("paused"):
             return False
 
         def work():
             self.fish_mem.save()
-            blob = self.session.encrypt_for(code, self.full_snapshot())
-            if blob:
-                self._mem_ok = self.site.stats("put", self.session.fingerprint(code), self.session.owner_hash(),
-                                               blob, kind="memory")
-                self._mem_sent_t = time.time()
-            return getattr(self, "_mem_ok", False)
+            snap = self.full_snapshot()
+            h = self.snap_hash(snap)
+            if not manual and h == st.get("sent_hash"):
+                self._mem_ok = True
+                return True                                  # nothing new since the last send
+            blob = self.session.encrypt_for(code, snap)
+            ok = bool(blob) and self.site.stats("put", self.session.fingerprint(code), self.session.owner_hash(),
+                                                blob, kind="memory")
+            self._mem_ok = ok
+            if ok:
+                st.update(sent_hash=h, sent_t=time.time(), paused=False)
+                self.save_sync_state()
+                self._mem_err = None
+            else:
+                self._mem_err = "the website couldn't be reached"
+            return ok
         if now:
             return work()
         threading.Thread(target=work, daemon=True).start()
         return True
+
+    def db_status_text(self, now):
+        st = self.sync_state()
+        c = self.fish_mem.counts()
+        try:
+            kb = os.path.getsize(self.fish_mem.path) / 1024
+        except OSError:
+            kb = 0
+
+        def ago(t):
+            if not t:
+                return "never"
+            m = int((now - t) / 60)
+            return "just now" if m < 1 else f"{m} min ago" if m < 60 else f"{m // 60} h ago" if m < 1440 \
+                else time.strftime("%b %d", time.localtime(t))
+        parts = [f"On this Mac: {c['catches']} catches, {c['species']} species ({kb:.0f} KB).",
+                 f"Last sent to the database: {ago(st.get('sent_t'))}. Last retrieved: {ago(st.get('pulled_t'))}."]
+        if st.get("paused"):
+            parts.append("⚠ Automatic sending is paused because the Mac's memory files were cleared. "
+                         "Press Retrieve to get the database copy back, or Send to replace it.")
+        elif self.unsent():
+            parts.append("Changes on this Mac not sent yet" + (f" ({self._mem_err})." if getattr(self, "_mem_err", None)
+                                                             else " - they go with the next 5-minute send."))
+        else:
+            parts.append("✓ The database is up to date.")
+        return "\n".join(parts)
+
+    def run_bg(self, work, done, busy_text):
+        """Run `work` off the main thread; call `done(result)` on the main thread when it finishes."""
+        for b in getattr(self, "db_buttons", ()):
+            b.setEnabled(False)
+        self.db_msg.setText(busy_text)
+        box = {}
+        th = threading.Thread(target=lambda: box.setdefault("r", work()), daemon=True)
+        th.start()
+        poll = QTimer(self)
+
+        def check():
+            if th.is_alive():
+                return
+            poll.stop()
+            for b in getattr(self, "db_buttons", ()):
+                b.setEnabled(True)
+            done(box.get("r"))
+            self._fm_t = 0                                   # refresh the status line now
+        poll.timeout.connect(check)
+        poll.start(100)
+
+    def send_now(self):
+        def done(ok):
+            self.db_msg.setText("✓ Sent everything to the database." if ok else
+                                f"Couldn't send: {getattr(self, '_mem_err', None) or 'unknown error'}. "
+                                "It stays saved on this Mac and will be sent later.")
+        self.run_bg(lambda: self.sync_memory(now=True, manual=True), done, "Sending to the database…")
+
+    def retrieve_now(self):
+        st = self.sync_state()
+        if not st.get("paused") and self.unsent():
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Warning)
+            box.setWindowTitle("Changes not sent yet")
+            box.setText("This Mac has memory that hasn't been sent to the database yet.")
+            box.setInformativeText("Retrieving replaces this Mac's memory with the database copy, so what was learned "
+                                   "since the last send would be lost.\n\nSend it first, or retrieve anyway?")
+            send_first = box.addButton("Send first, then retrieve", QMessageBox.AcceptRole)
+            anyway = box.addButton("Retrieve anyway", QMessageBox.DestructiveRole)
+            box.addButton(QMessageBox.Cancel)
+            box.exec()
+            if box.clickedButton() is send_first:
+                if not self.sync_memory(now=True, manual=True):
+                    QMessageBox.warning(self, "Couldn't send", "Couldn't send to the database "
+                                        f"({getattr(self, '_mem_err', None) or 'unknown error'}), so nothing was "
+                                        "retrieved. Your memory is still on this Mac.")
+                    return
+            elif box.clickedButton() is not anyway:
+                return
+        self.run_bg(lambda: download_memory(self), self.finish_retrieve, "Downloading from the database…")
+
+    def finish_retrieve(self, res):
+        snap, err = res if res else (None, "unknown error")
+        if not snap:
+            self.db_msg.setText(f"Nothing retrieved: {err}.")
+            return
+        self.adopt_snapshot(snap, force=True)
+        self.mark_in_sync(pulled=True)
+        c = self.fish_mem.counts()
+        self.db_msg.setText(f"✓ Retrieved from the database: {c['catches']} catches, {c['species']} species. "
+                            "This Mac now uses that memory.")
+
+    def clear_mac_memory(self):
+        if not self.ask("Clear Mac memory files",
+                        "Delete the memory files on this Mac? That's the fishing memory (reeling, casting, timings, "
+                        "catches, rods), the learned style and the downloaded database copy.\n\nThe database copy "
+                        "is NOT touched. Automatic sending pauses so the empty memory doesn't overwrite it - press "
+                        "Retrieve to get it back, or Send to replace it."):
+            return
+        if self.fisher.running:
+            self.fisher.stop_fishing("Memory cleared")
+        self.fish_mem.wipe()
+        try:
+            self.driver.learner.data = {}
+            os.remove(self.driver.learner.path)
+        except (OSError, AttributeError):
+            pass
+        try:
+            os.remove(os.path.join(core.DATA_DIR, "cache", "memory_download.hc1"))
+        except OSError:
+            pass
+        st = self.sync_state()
+        st.update(sent_hash=None, paused=True)
+        self.save_sync_state()
+        self._fm_t = 0
+        self.db_msg.setText("Cleared the memory files on this Mac. Automatic sending is paused until you press "
+                            "Retrieve or Send.")
 
     def sync_stats(self, now=False):
         """Upload your all-time fishing stats to the website, encrypted with your session code (only someone
@@ -1461,7 +1658,7 @@ class Window(QMainWindow):
                                 else f"You're up to date ({core.APP_VERSION}).")
             except Exception as e:
                 import net
-                self.upd_msg = f"Couldn't check for updates ({net.describe(e)})."
+                self.upd_msg = "Couldn't check for updates: " + net.explain(e, self.update_url)
         threading.Thread(target=work, daemon=True).start()
         if self.cfg["check_updates"] and not manual:
             QTimer.singleShot(core.UPDATE_EVERY_S * 1000, self.check_updates)   # tiny request
@@ -1697,6 +1894,8 @@ class Window(QMainWindow):
                 QApplication.processEvents()
                 time.sleep(0.05)
             ld.set(100, "Saved to the database" if getattr(self, "_mem_ok", False) else
+                   "Saved on this Mac (sending is paused after clearing - press Send or Retrieve next time)"
+                   if self.sync_state().get("paused") else
                    "Saved on this Mac (the database couldn't be reached - it'll be sent next time)")
             time.sleep(0.6)
             ld.close()
@@ -1821,6 +2020,12 @@ def main(core_module):
         out = os.environ.get("CH_SMOKE_OUT", "ui-preview")
 
         def shoot():
+            win.mark_in_sync()
+            assert not win.unsent(), "just marked in sync"
+            win.fish_mem.caught("Large Common Test Fish (1.2lb)")
+            win.fish_mem.save()
+            assert win.unsent(), "new catch should show as not sent"
+            win.db_status_text(time.time())
             for i in range(win.pages.count()):
                 win.nav.setCurrentRow(i)
                 app.processEvents()
@@ -1846,38 +2051,43 @@ def main(core_module):
     return app.exec()
 
 
-def sync_down(win, timeout=8.0):
+def download_memory(win):
     """
-    Pull the data saved in the database (through your website) into a temporary file, read it, and use it if
-    it's newer than this Mac's copy. Never blocks start-up for long.
+    Download the database copy into a file on this Mac (cache/memory_download.hc1 - downloaded again each time),
+    read it back and unlock it with your session code. Returns (snapshot or None, reason).
     """
-    code = win.session.saved_code()
-    if not code or not getattr(win.site, "base", None):
-        return False
-    result = {}
+    code = win.session.code or win.session.saved_code()
+    if not code:
+        return None, "no session code yet"
+    if not getattr(win.site, "base", None):
+        return None, "no website set"
     cache = os.path.join(core.DATA_DIR, "cache")
     os.makedirs(cache, exist_ok=True)
-    tmp = os.path.join(cache, "memory_download.hc1")
+    path = os.path.join(cache, "memory_download.hc1")
+    blob = win.site.fetch_store("memory", win.session.fingerprint(code))
+    if not blob:
+        return None, "the database has no memory for this session code yet (or the website couldn't be reached)"
+    with open(path + ".part", "w") as fh:
+        fh.write(blob)
+    os.replace(path + ".part", path)                    # 1. downloaded data -> file on this Mac
+    with open(path) as fh:                               # 2. read it back and unlock it with your code
+        snap = win.session.decrypt_for(code, fh.read())
+    if not isinstance(snap, dict):
+        return None, "the downloaded copy couldn't be unlocked with this session code"
+    return snap, None
 
-    def work():
-        blob = win.site.fetch_store("memory", win.session.fingerprint(code))
-        if not blob:
-            return
-        with open(tmp, "w") as fh:                       # 1. downloaded data -> temporary file
-            fh.write(blob)
-        with open(tmp) as fh:                            # 2. read it back and unlock it with your code
-            snap = win.session.decrypt_for(code, fh.read())
-        result["snap"] = snap
-    t = threading.Thread(target=work, daemon=True)
+
+def sync_down(win, timeout=8.0):
+    """At start-up: download the database copy and use it if it's newer than this Mac's. Never blocks long."""
+    result = {}
+    t = threading.Thread(target=lambda: result.setdefault("r", download_memory(win)), daemon=True)
     t.start()
     t0 = time.time()
     while t.is_alive() and time.time() - t0 < timeout:
         QApplication.processEvents()
         time.sleep(0.05)
-    snap = result.get("snap")
+    snap = (result.get("r") or (None, None))[0]
     ok = win.adopt_snapshot(snap) if snap else False     # 3. use it (main thread: settings + memory)
-    try:
-        os.remove(tmp)
-    except OSError:
-        pass
+    if ok:
+        win.mark_in_sync(pulled=True)
     return ok
