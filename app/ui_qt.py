@@ -299,7 +299,7 @@ class Window(QMainWindow):
         self.nav.setObjectName("sidebar")
         self.nav.setFixedWidth(170)
         self.nav.setIconSize(QSize(18, 18))
-        self.PAGES = ("Fishing", "Boats", "Session", "Learn", "Settings", "Guide")
+        self.PAGES = ("Fishing", "Boats", "Stats", "Session", "Learn", "Settings", "Guide")
         for name in self.PAGES:
             QListWidgetItem(name, self.nav)
         self.pages = QStackedWidget()
@@ -309,8 +309,8 @@ class Window(QMainWindow):
         for build in (self.page_drive, self.page_tuning):
             build(hidden_lay)
         self._hidden.hide()
-        for build in (self.page_fishing, self.page_boats, self.page_session, self.page_learn, self.page_settings,
-                      self.page_guide):
+        for build in (self.page_fishing, self.page_boats, self.page_stats, self.page_session, self.page_learn,
+                      self.page_settings, self.page_guide):
             sc = QScrollArea()
             sc.setWidgetResizable(True)
             inner = QWidget()
@@ -1056,6 +1056,62 @@ class Window(QMainWindow):
             self.recorder.status = (f"✓ {st['kind']} storage: " + (f"{st['boat'][0]}/{st['boat'][1]} units"
                                     if st.get("boat") else "space not readable"))
         threading.Thread(target=work, daemon=True).start()
+
+    # ---------------------------------------------------------------- Stats page
+    def page_stats(self, lay):
+        c, cl = card("Rare fish and big catches")
+        cl.addWidget(label("How often and when you catch the special ones: rare-or-better fish, sharks, orcas, "
+                           "anglerfish, jellyfish and everything on your keep list. Counts every catch the app has "
+                           "read since this was added (saved with your memory and in the database).", "dim", wrap=True))
+        self.stats_head = label("", "h2", wrap=True)
+        cl.addWidget(self.stats_head)
+        self.stats_table = QLabel("")
+        self.stats_table.setTextFormat(Qt.RichText)
+        self.stats_table.setWordWrap(True)
+        cl.addWidget(self.stats_table)
+        self.stats_note = label("", "dim", wrap=True)
+        cl.addWidget(self.stats_note)
+        lay.addWidget(c)
+        s2, sl = card("Which species")
+        self.stats_species = QLabel("")
+        self.stats_species.setTextFormat(Qt.RichText)
+        self.stats_species.setWordWrap(True)
+        sl.addWidget(self.stats_species)
+        lay.addWidget(s2)
+
+    def refresh_stats_page(self, now):
+        st = self.fish_mem.rare_stats(self.cfg.get("keep_fish", []), now)
+        self.stats_head.setText(f"{st['total']} fish caught · {st['fishing_min'] / 60:.1f} h of fishing · "
+                                f"{st['logged']} in the statistics")
+
+        def ago(t):
+            if not t:
+                return "-"
+            m = (now - t) / 60
+            return "just now" if m < 1 else f"{m:.0f} min ago" if m < 90 else f"{m / 60:.1f} h ago" if m < 2880 \
+                else time.strftime("%b %d", time.localtime(t))
+        th = f"style='text-align:left;padding:6px 10px;color:{C['dim']};font-weight:600'"
+        td = "style='padding:6px 10px'"
+        rows = [f"<tr><th {th}>Group</th><th {th}>Caught</th><th {th}>Share</th><th {th}>About every</th>"
+                f"<th {th}>Last one</th><th {th}>Since then</th><th {th}>Best hours</th></tr>"]
+        for g in st["groups"]:
+            every = "-" if not g["every_n"] else f"{g['every_n']:.0f} catches" + (
+                f" · {g['every_min']:.0f} min" if g["every_min"] else "")
+            since = "-" if g["since_n"] is None else f"{g['since_n']} catches · {g['since_min']:.0f} min"
+            due = f" <b style='color:{C['gps']}'>due</b>" if g["due"] else ""
+            hours = ", ".join(f"{h:02d}:00" for h in g["best_hours"]) or "-"
+            rows.append(f"<tr><td {td}><b>{g['group']}</b></td><td {td}>{g['count']}</td>"
+                        f"<td {td}>{g['share'] * 100:.1f}%</td><td {td}>{every}</td><td {td}>{ago(g['last_t'])}</td>"
+                        f"<td {td}>{since}{due}</td><td {td}>{hours}</td></tr>")
+        self.stats_table.setText("<table cellspacing='0'>" + "".join(rows) + "</table>")
+        self.stats_note.setText("'Due' = it's been longer than usual since the last one. Best hours = the hours of "
+                                "the day you caught them most often (needs a few catches in each hour).")
+        lines = []
+        for g in st["groups"]:
+            if g["species"]:
+                lines.append(f"<b>{g['group']}</b>: " + ", ".join(
+                    f"{k} ×{v}" for k, v in sorted(g["species"].items(), key=lambda kv: -kv[1])[:8]))
+        self.stats_species.setText("<br>".join(lines) or "Nothing special caught yet.")
 
     # ---------------------------------------------------------------- Settings page
     def page_settings(self, lay):
@@ -2383,6 +2439,9 @@ class Window(QMainWindow):
             self.refresh_learn(now)
         if page == self.PAGES.index("Boats"):
             self.refresh_boats(now)
+        if page == self.PAGES.index("Stats") and now - getattr(self, "_stats_page_t", 0) > 3:
+            self._stats_page_t = now
+            self.refresh_stats_page(now)
         if False and now - getattr(self, "_learn_t", 0) > 2:
             self._learn_t = now
             self.learn_lbl.setText("Learned: " + d.learner.summary(self.cfg["last_profile"]))
@@ -2621,12 +2680,13 @@ def main(core_module):
             win.db_status_text(time.time())
             for i in range(win.pages.count()):
                 win.nav.setCurrentRow(i)
-                win._fm_t = win._seen_t = win._watch_t = 0
+                win._fm_t = win._seen_t = win._watch_t = win._stats_page_t = 0
                 win.refresh()
                 app.processEvents()
                 win.grab().save(f"{out}-{i}.png")
             assert win.kept_list.count() >= 1 and win.drop_list.count() >= 1, "keeping / not keeping lists"
             assert "Session code" in win.fish_code.text()
+            assert "Shark" in win.stats_table.text() and "Great White Shark" in win.stats_species.text(), "stats page"
             win.set_compact(True)
             win.refresh()
             app.processEvents()

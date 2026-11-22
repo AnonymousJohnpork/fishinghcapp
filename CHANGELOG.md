@@ -4,6 +4,11 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.6.05 (2026-11-22): Rare fish statistics
+- New Stats page: how often and when you catch rare-or-better fish, sharks, orcas, anglerfish, jellyfish and everything on your keep list - count, share, about every N catches / M minutes of fishing, the last one, catches since, 'due', and your best hours of the day
+- Keeper alerts now say how long it's been, e.g. 'first shark in 23 catches (18 min of fishing)'
+- Every catch is logged with its time, rarity and weight (saved with your memory and in the database)
+
 ### vA1.6.04 (2026-11-22): Big-fish fighting + update fix
 - Big fish (sharks, orcas) that pull harder are recognised from the first clicks and fought more carefully: quicker, shorter clicks, easing off and letting go earlier, looking further ahead; big-fish escapes make it extra careful next time
 - Predicts the real tension from its own clicks (the screen always shows it a split second late), so a fast-rising bar is caught before it shows

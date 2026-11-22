@@ -302,12 +302,100 @@ class FishMemory:
         m = re.search(r"\(\s*([\d.]+)\s*lb", name)
         lb = float(m.group(1)) if m else None
         species = self.species_of(name) or name.strip()[:60]
+        rarity = self.rarity_of(name)
         with self.lock:
             f = self.data["fish"].setdefault(species, {"n": 0, "best": None})
             f["n"] += 1
             if lb is not None and (f["best"] is None or lb > f["best"]):
                 f["best"] = lb
+            if rarity:
+                f.setdefault("rarity", {})[rarity] = f.get("rarity", {}).get(rarity, 0) + 1
+            L = self.data.setdefault("life", {"seconds": 0.0, "caught": 0, "escaped": 0, "sessions": []})
+            # catch log for the statistics: when, what, how rare, and how much fishing time had passed
+            self.data["catch_log"] = (self.data.get("catch_log", []) + [
+                {"t": round(time.time()), "sp": species, "r": rarity, "lb": lb,
+                 "ft": round(L.get("seconds", 0.0)), "n": int(L.get("caught", 0))}])[-4000:]
         self.save()
+
+    RARITIES = ("Common", "Uncommon", "Rare", "Epic", "Legendary", "Mythic", "Exotic")
+
+    @classmethod
+    def rarity_of(cls, name):
+        m = re.search(r"\b(" + "|".join(cls.RARITIES) + r")\b", name or "", re.I)
+        return m.group(1).title() if m else None
+
+    def gap_note(self, name, keep_words=()):
+        """For the alert on a special catch: 'first Shark in 23 catches (18 min of fishing)'."""
+        log = self.data.get("catch_log", [])
+        if not log:
+            return None
+        cur = log[-1]
+        for label, match in self.stat_groups(keep_words)[1:] + self.stat_groups(keep_words)[:1]:
+            if match(cur):
+                prev = next((e for e in reversed(log[:-1]) if match(e)), None)
+                if not prev:
+                    return f"your first {label.lower()} on record"
+                return (f"first {label.lower()} in {max(1, cur['n'] - prev['n'])} catches "
+                        f"({max(0, cur['ft'] - prev['ft']) / 60:.0f} min of fishing)")
+        return None
+
+    def stat_groups(self, keep_words=()):
+        """The groups to track: rare-or-better fish, the big ones you asked about, and your keep list."""
+        groups = [("Rare or better", lambda e: e.get("r") in ("Rare", "Epic", "Legendary", "Mythic", "Exotic"))]
+        words = ["shark", "orca", "anglerfish", "jellyfish"]
+        for w in keep_words or ():
+            if self._norm(w) and self._norm(w) not in [self._norm(x) for x in words]:
+                words.append(w)
+        for w in words:
+            k = self._norm(w)
+            groups.append((w[:1].upper() + w[1:], lambda e, k=k: k in self._norm(e.get("sp"))))
+        return groups
+
+    def rare_stats(self, keep_words=(), now=None):
+        """
+        For each group: how many, share of all catches, how often (1 in N catches / every M min of fishing),
+        when the last one was, how long since, whether one is 'due', and the best hours of the day.
+        """
+        now = now or time.time()
+        log = list(self.data.get("catch_log", []))
+        L = self.data.get("life", {})
+        total_n, total_ft = int(L.get("caught", 0)), float(L.get("seconds", 0.0))
+        out = []
+        by_hour_all = {}
+        for e in log:
+            h = time.localtime(e["t"]).tm_hour
+            by_hour_all[h] = by_hour_all.get(h, 0) + 1
+        for label, match in self.stat_groups(keep_words):
+            hits = [e for e in log if match(e)]
+            g = {"group": label, "count": len(hits), "share": len(hits) / len(log) if log else 0.0,
+                 "every_n": None, "every_min": None, "last_t": None, "since_n": None, "since_min": None,
+                 "due": False, "best_hours": [], "species": {}}
+            for e in hits:
+                g["species"][e["sp"]] = g["species"].get(e["sp"], 0) + 1
+            if hits:
+                last = hits[-1]
+                g["last_t"] = last["t"]
+                g["since_n"] = max(0, total_n - last["n"])
+                g["since_min"] = max(0.0, (total_ft - last["ft"]) / 60)
+                if len(hits) >= 2:
+                    gaps_n = [b["n"] - a["n"] for a, b in zip(hits, hits[1:]) if b["n"] >= a["n"]]
+                    gaps_m = [(b["ft"] - a["ft"]) / 60 for a, b in zip(hits, hits[1:]) if b["ft"] >= a["ft"]]
+                    if gaps_n:
+                        g["every_n"] = sum(gaps_n) / len(gaps_n)
+                    if gaps_m:
+                        g["every_min"] = sum(gaps_m) / len(gaps_m)
+                elif log:
+                    g["every_n"] = len(log) / 1.0
+                if g["every_n"]:
+                    g["due"] = g["since_n"] >= g["every_n"]
+                hours = {}
+                for e in hits:
+                    h = time.localtime(e["t"]).tm_hour
+                    hours[h] = hours.get(h, 0) + 1
+                rated = [(c / by_hour_all[h], h) for h, c in hours.items() if by_hour_all.get(h, 0) >= 5]
+                g["best_hours"] = [h for _, h in sorted(rated, reverse=True)[:3]]
+            out.append(g)
+        return {"total": total_n, "logged": len(log), "fishing_min": total_ft / 60, "groups": out}
 
     # ---------------------------------------------------------------- keep / drop
     @staticmethod
@@ -499,6 +587,9 @@ class FishMemory:
         with self.lock:
             return {"v": 1, "updated": round(time.time()), "life": dict(self.data.get("life", {})),
                     "species": dict(self.data["fish"]),
+                    "rare": [{k: g[k] for k in ("group", "count", "share", "every_n", "every_min", "last_t",
+                                                 "since_n", "since_min", "due", "best_hours")}
+                             for g in self.rare_stats()["groups"]],
                     "rods": {k: {x: v.get(x) for x in ("catches", "escapes", "uses", "max")}
                              for k, v in self.data["rods"].items()}}
 

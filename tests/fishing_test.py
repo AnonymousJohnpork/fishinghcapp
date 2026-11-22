@@ -280,6 +280,17 @@ checks += [("learns: escape at the red line -> lets go earlier, looks further ah
            ("learns from clean catches -> a little bolder", _r4["release"] > _r3["release"]),
            ("zones stay in order (floor < resume < ease < release)",
             _r4["floor"] < _r4["resume"] < _r4["ease"] < _r4["release"] <= 0.74)]
+# rare / big-catch statistics
+_ms = _fm.FishMemory(os.path.join(_tf.mkdtemp(), "fish_memory.json"))
+for _k in range(30):
+    _ms.add_result(True)
+    _ms.add_time(60)
+    _ms.caught("Huge Rare Great White Shark (140.8lb)" if _k % 10 == 9 else "Medium Common Atlantic Menhaden (0.7lb)")
+_st = {g["group"]: g for g in _ms.rare_stats(["shark", "orca"])["groups"]}
+checks += [("stats: sharks counted, about every 10 catches / 10 min",
+            _st["Shark"]["count"] == 3 and abs(_st["Shark"]["every_n"] - 10) < 0.01 and abs(_st["Shark"]["every_min"] - 10) < 0.01),
+           ("stats: rare-or-better tracked, orca none yet", _st["Rare or better"]["count"] == 3 and _st["Orca"]["count"] == 0),
+           ("stats: alert note for a special catch", "shark in 10 catches" in (_ms.gap_note("Huge Rare Great White Shark (140.8lb)") or ""))]
 # learning from YOUR manual fishing: you let go ~62%, press ~44%, landed
 _mm = _fm.FishMemory(os.path.join(_tf.mkdtemp(), "fish_memory.json"))
 _tr, _tt, _dn = [], 0.1, True

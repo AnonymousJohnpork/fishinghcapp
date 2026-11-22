@@ -750,7 +750,9 @@ class Fisher(threading.Thread):
         kept_new = bool(self.memory and self.last_fish and self.memory.keep(self.last_fish, keep_words, record=False))
         if kept_new:
             sp = self.memory.species_of(self.last_fish)
-            self.io.event("Keeper caught!", f"{sp} is on your keep list - kept it.", priority=4)
+            note = self.memory.gap_note(self.last_fish, keep_words)
+            self.io.event("Keeper caught!", f"{sp} is on your keep list - kept it." + (f" That's your {note}."
+                                                                                    if note else ""), priority=4)
             # (still sort the rest: other fish in the inventory may need dropping - known ones cost nothing)
         self.status = "Sorting the inventory" if drop else "Checking inventory space"
         if hasattr(self.io, "manage_inventory"):

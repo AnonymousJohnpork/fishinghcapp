@@ -1,6 +1,16 @@
 {
   "app": [
     {
+      "version": "vA1.6.05",
+      "date": "2026-11-22",
+      "title": "Rare fish statistics",
+      "changes": [
+        "New Stats page: how often and when you catch rare-or-better fish, sharks, orcas, anglerfish, jellyfish and everything on your keep list - count, share, about every N catches / M minutes of fishing, the last one, catches since, 'due', and your best hours of the day",
+        "Keeper alerts now say how long it's been, e.g. 'first shark in 23 catches (18 min of fishing)'",
+        "Every catch is logged with its time, rarity and weight (saved with your memory and in the database)"
+      ]
+    },
+    {
       "version": "vA1.6.04",
       "date": "2026-11-22",
       "title": "Big-fish fighting + update fix",
