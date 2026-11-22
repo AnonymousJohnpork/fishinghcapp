@@ -88,7 +88,12 @@ jobs:
         env:
           UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
         run: |
-          if [ -z "$UPDATE_KEY" ]; then echo "::warning::UPDATE_KEY secret not set: this build can't download updates from your site"; fi
+          if [ -z "$UPDATE_KEY" ]; then
+            if [ "${{ steps.rel.outputs.release }}" = "true" ]; then
+              echo "::error::UPDATE_KEY secret not set. A release without it couldn't update itself later, so it isn't published. Add the secret and run again."; exit 1
+            fi
+            echo "::warning::UPDATE_KEY secret not set: this build can't download updates from your site"
+          fi
           bash macos/build_app.sh
           ls -la dist
 
