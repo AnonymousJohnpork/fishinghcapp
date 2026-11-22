@@ -82,11 +82,36 @@ for i in range(len(FIGHT) + 30):
         io.max_t_holding = max(io.max_t_holding, FIGHT[i][0] if i < len(FIGHT) else 0)
         if i < len(FIGHT) and FIGHT[i][2] == "run":
             io.held_running += 1
-checks = [("fish counted", f.caught == 1), ("catch pop-up shown", io.popups == 1), ("cast again", io.casts >= 1),
+# keep/drop: a non-keeper catch opens the inventory and drops non-keepers, keeps sharks
+dec = {}
+
+
+class IO2(IO):
+    def read_catch(self):
+        return "Medium Common Atlantic Menhaden (0.7lb)"
+
+    def manage_inventory(self, decide=None):
+        if decide:
+            for n in ("Atlantic Menhaden", "Great White Shark", "Moon Jellyfish", "Weakfish"):
+                dec[n] = decide(n)
+        return {"units": (50, 100), "dropped": [n for n, v in dec.items() if v is False], "kept": []}
+
+
+App.cfg = dict(App.cfg, keep_fish=["shark", "orca", "jellyfish", "anglerfish"], drop_enabled=True)
+io2 = IO2()
+f2 = fishing.Fisher(App(), io2, mem)
+f2.start_fishing()
+f2.state, f2.cast_t = "WAITING", 0
+for i in range(len(FIGHT) + 30):
+    io2.i = i
+    f2.tick(i / 10)
+checks = [("drops fish not on the keep list", dec.get("Atlantic Menhaden") is False and dec.get("Weakfish") is False),
+          ("keeps sharks and jellyfish", dec.get("Great White Shark") is True and dec.get("Moon Jellyfish") is True),
+("fish counted", f.caught == 1), ("catch pop-up shown", io.popups == 1), ("cast again", io.casts >= 1),
           ("never held near the red line", io.max_t_holding < 0.9), ("let go while the fish runs", io.held_running == 0),
           ("inventory checked after the catch", getattr(io, "inv_checks", 0) == 1),
-          ("memory: catch and bite remembered", mem.rod("Old Fishing Rod")["catches"] == 1
-           and len(mem.data["cast"]["waits"]) == 1 and "Test Fish" in mem.data["fish"])]
+          ("memory: catch and bite remembered", mem.rod("Old Fishing Rod")["catches"] >= 1
+           and len(mem.data["cast"]["waits"]) >= 1 and "Test Fish" in mem.data["fish"])]
 for name, ok in checks:
     print(("PASS " if ok else "FAIL ") + name)
 sys.exit(0 if all(ok for _, ok in checks) else 1)

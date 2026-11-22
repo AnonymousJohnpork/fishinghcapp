@@ -391,7 +391,7 @@ class Fisher(threading.Thread):
                 self.io.catch_popup(name)
                 self.io.event("Fish caught", f"You landed {name or 'a fish'}. Total this session: {self.caught}.",
                               priority=4)
-                self._check_inv = cfg.get("inv_check", True)
+                self._check_inv = cfg.get("inv_check", True) or cfg.get("drop_enabled", True)
             else:
                 self.escaped += 1
                 self.reel.escaped()
@@ -429,9 +429,26 @@ class Fisher(threading.Thread):
                 self.state = "CASTING"
 
     def check_inventory(self, cfg):
-        """Open the inventory (G), read 'NN units used / MM units', close it (G). Alerts when nearly full."""
-        self.status = "Checking inventory space"
-        got = self.io.check_inventory()
+        """
+        Open the inventory (G): drop fish that aren't on the keep list (click the fish, E), read the units used,
+        close it (G). Alerts when a keeper is caught, when space is nearly full, and stops when it's full.
+        """
+        drop = cfg.get("drop_enabled", True) and self.memory is not None
+        keep_words = cfg.get("keep_fish", [])
+        if drop and self.last_fish and self.memory.keep(self.last_fish, keep_words):
+            sp = self.memory.species_of(self.last_fish)
+            self.io.event("Keeper caught!", f"{sp} is on your keep list - kept it.", priority=4)
+            drop = False                                # the new fish is a keeper: just check the space
+        self.status = "Sorting the inventory" if drop else "Checking inventory space"
+        if hasattr(self.io, "manage_inventory"):
+            res = self.io.manage_inventory((lambda n: self.memory.keep(n, keep_words)) if drop else None)
+            got = res.get("units")
+            for n in res.get("dropped", []):
+                self.dropped = getattr(self, "dropped", 0) + 1
+                self.io.event("Dropped", f"Dropped {self.memory.species_of(n) or n} (not on your keep list).",
+                              quiet=True)
+        else:
+            got = self.io.check_inventory()
         if not got:
             return
         used, total = got
@@ -451,4 +468,5 @@ class Fisher(threading.Thread):
         mins = max(1e-6, (time.time() - self.started) / 60) if self.started else 0
         rate = self.caught / (mins / 60) if mins else 0
         return {"caught": self.caught, "escaped": self.escaped, "per_hour": rate, "last": self.last_fish,
+                "dropped": getattr(self, "dropped", 0),
                 "inventory": getattr(self, "inventory", None)}

@@ -4,6 +4,12 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.4.05 (2026-11-21): Keep / drop fish
+- Keep / drop: only keep the fish you want (shark, orca, jellyfish, anglerfish by default). After each catch it opens the inventory (G), points at each fish to read its name, and drops the rest (click, E)
+- Edit the keep list on the Fishing page (add, edit, remove). A name only needs to contain the word, so 'shark' keeps every shark
+- Adapts to what it sees: misread names are matched to fish it already knows, unreadable names are always kept, and every fish it has seen is listed so you can keep it with one click
+- Phone alert when a fish on your keep list is caught
+
 ### vA1.4.04 (2026-11-21): Fishing that learns
 - Fishing memory: learns how far the tension overshoots after letting go and lets go early by exactly that much, remembered per fishing rod
 - Gets bolder after a streak of clean catches and more careful after an escape, and remembers it between sessions

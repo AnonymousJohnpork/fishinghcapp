@@ -311,6 +311,39 @@ class Window(QMainWindow):
         sl.addWidget(self.fish_learn)
         lay.addWidget(st)
 
+        kd, kl = card("Keep / drop")
+        kl.addWidget(self.flag("Drop fish that aren't on my keep list", "drop_enabled"))
+        kl.addWidget(label("After each catch it opens the inventory (G), points at each fish to read its name, and "
+                           "drops the ones you don't want (click, E). A fish is kept if its name contains any word "
+                           "below - so \"shark\" keeps every kind of shark. Names it can't read are always kept.",
+                           "dim", wrap=True))
+        kr = QHBoxLayout()
+        self.keep_list = QListWidget()
+        self.keep_list.setMaximumHeight(130)
+        self.keep_list.setStyleSheet(f"QListWidget{{background:{C['well']};border:1px solid {C['line']};"
+                                     f"border-radius:8px;padding:4px}} QListWidget::item{{padding:4px}}")
+        self.reload_keep()
+        kr.addWidget(self.keep_list, 1)
+        kb = QVBoxLayout()
+        for text, fn in (("Add…", self.keep_add), ("Edit…", self.keep_edit), ("Remove", self.keep_remove)):
+            x = QPushButton(text)
+            x.clicked.connect(fn)
+            kb.addWidget(x)
+        kb.addStretch(1)
+        kr.addLayout(kb)
+        kl.addLayout(kr)
+        kl.addWidget(label("Fish it has seen (select one to keep it from now on):", "dim"))
+        sr = QHBoxLayout()
+        self.seen_list = QListWidget()
+        self.seen_list.setMaximumHeight(130)
+        self.seen_list.setStyleSheet(self.keep_list.styleSheet())
+        sr.addWidget(self.seen_list, 1)
+        kk = QPushButton("Keep this fish")
+        kk.clicked.connect(self.keep_seen)
+        sr.addWidget(kk, 0, Qt.AlignTop)
+        kl.addLayout(sr)
+        lay.addWidget(kd)
+
         hw, hl = card("How it fishes")
         hl.addWidget(label("1. Casts towards open sea (it aims the mouse at water, away from the boat).\n"
                            "2. Waits for a bite. No bite for a while: casts again.\n"
@@ -354,6 +387,44 @@ class Window(QMainWindow):
         sg.addWidget(tb, 0, Qt.AlignLeft)
         lay.addWidget(se)
 
+    def reload_keep(self):
+        self.keep_list.clear()
+        for w in self.cfg.get("keep_fish", []):
+            self.keep_list.addItem(w)
+
+    def save_keep(self, words):
+        clean = []
+        for w in words:
+            w = w.strip()
+            if w and w.lower() not in [c.lower() for c in clean]:
+                clean.append(w[:40])
+        self.set_cfg("keep_fish", clean)
+        self.reload_keep()
+
+    def keep_add(self):
+        w, ok = QInputDialog.getText(self, "Keep a fish", "Name or part of a name (e.g. shark, Orca, Bluefin Tuna):")
+        if ok and w.strip():
+            self.save_keep(self.cfg.get("keep_fish", []) + [w])
+
+    def keep_edit(self):
+        it = self.keep_list.currentItem()
+        if not it:
+            return
+        w, ok = QInputDialog.getText(self, "Edit", "Name or part of a name:", text=it.text())
+        if ok:
+            words = [w if x == it.text() else x for x in self.cfg.get("keep_fish", [])]
+            self.save_keep(words)
+
+    def keep_remove(self):
+        it = self.keep_list.currentItem()
+        if it:
+            self.save_keep([x for x in self.cfg.get("keep_fish", []) if x != it.text()])
+
+    def keep_seen(self):
+        it = self.seen_list.currentItem()
+        if it:
+            self.save_keep(self.cfg.get("keep_fish", []) + [it.data(Qt.UserRole)])
+
     def delayed_fish(self):
         self.fisher.status = "Starting in 3 s - click into Roblox now"
         QTimer.singleShot(3000, self.fisher.start_fishing)
@@ -373,9 +444,21 @@ class Window(QMainWindow):
         self.fish_seen.setText("Fishing panel: " + (f"seen - tension {pn['tension'] * 100:.0f}%, progress "
                                                      f"{pn['progress'] * 100:.0f}%" if pn.get("visible") else "not on screen"))
         sm = f.summary()
-        self.fish_stats.setText(f"{sm['caught']} caught · {sm['escaped']} got away · {sm['per_hour']:.0f} per hour")
+        self.fish_stats.setText(f"{sm['caught']} caught · {sm['escaped']} got away · {sm.get('dropped', 0)} dropped · "
+                                f"{sm['per_hour']:.0f} per hour")
         inv = sm.get("inventory")
         self.fish_learn.setText("Learned: " + self.fish_mem.summary(f.rod))
+        if now - getattr(self, "_seen_t", 0) > 3 and self.pages.currentIndex() == 0:
+            self._seen_t = now
+            seen = self.fish_mem.seen()[:30]
+            sig = tuple((k, v["n"]) for k, v in seen)
+            if sig != getattr(self, "_seen_sig", None):
+                self._seen_sig = sig
+                self.seen_list.clear()
+                for k, v in seen:
+                    w = QListWidgetItem(f"{k}  ·  seen {v['n']}, kept {v['kept']}, dropped {v['dropped']}")
+                    w.setData(Qt.UserRole, k)
+                    self.seen_list.addItem(w)
         self.fish_last.setText("   ".join(x for x in (
             f"Last catch: {sm['last']}" if sm["last"] else "",
             f"Inventory: {inv[0]}/{inv[1]} units ({inv[0] / max(1, inv[1]) * 100:.0f}%)" if inv else "") if x))

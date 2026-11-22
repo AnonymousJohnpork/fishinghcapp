@@ -65,7 +65,7 @@ def load_modules():
     import route_memory as _route_memory
     learn, route_memory = _learn, _route_memory
 
-APP_VERSION = "vA1.4.04"
+APP_VERSION = "vA1.4.05"
 RELEASE_STAGE = "Alpha"          # shown next to the version; APP_VERSION itself stays plain for update checks
 APP_LABEL = f"{APP_VERSION} {RELEASE_STAGE}"
 UPDATE_EVERY_S = 180             # check the website for a new version every 3 minutes (downloads.json is ~300 bytes)
@@ -128,6 +128,8 @@ DEFAULT_CONFIG = {
     "fish_recast_s": 45,              # no bite after this many seconds: cast again
     "inv_check": True,                # after each catch: open inventory (G), read the units, close it
     "inv_warn_pct": 85,               # phone alert when inventory is this full
+    "drop_enabled": True,             # drop fish that aren't on the keep list (inventory: click fish, E)
+    "keep_fish": ["shark", "orca", "jellyfish", "anglerfish"],   # keep a fish if its name contains one of these
     "over_fullscreen": True,          # show the window on top of fullscreen Roblox (all Spaces)
     "limit_mode": "Read signs",       # Read signs (remembered until the next sign) / Manual / Off (top speed)
     "manual_limit": 35,
@@ -371,6 +373,81 @@ class FishIO:
     def ensure_session(self):
         if not self.app.session.active:
             self.app.session.start()
+
+    def _key(self, code):
+        self.keys.set(code, True)
+        time.sleep(0.05)
+        self.keys.set(code, False)
+
+    def _ocr_region(self, frac, scale=2.0):
+        """OCR a window-fraction region. Returns ([(text, (x0, y0, x1, y1) in screen points)], region)."""
+        win = hud.window_bounds()
+        reg = hud.frame_region(win, frac)
+        img = hud.grab_pts(self._sct(), reg, scale)
+        sx, sy = reg[2] / max(1, img.shape[1]), reg[3] / max(1, img.shape[0])
+        return [(t, (reg[0] + b[0] * sx, reg[1] + b[1] * sy, reg[0] + b[2] * sx, reg[1] + b[3] * sy))
+                for t, b in hud.ocr_lines(img, upscale=1, fast=False)]
+
+    def manage_inventory(self, decide=None):
+        """
+        Open the inventory (G) and:
+          - read 'NN units used / MM units'
+          - if `decide` is given: hover each fish (items with a weight like '0.7lb'), read its name from the
+            pop-up, and when decide(name) says drop: click it and press E. Unreadable names are always kept.
+        Then close it (G). Returns {"units": (used, total) or None, "dropped": [names], "kept": [names]}.
+        """
+        import re
+        out = {"units": None, "dropped": [], "kept": []}
+        if not hud.HAVE_OCR:
+            return out
+        self._key(5)                                                               # G = open inventory
+        try:
+            for _ in range(5):                                                     # wait for it to open
+                time.sleep(0.35)
+                lines = self._ocr_region((0.15, 0.12, 0.95, 0.88), 1.0)
+                used = [(b[0], b, int(m.group(1))) for t, b in lines
+                        for m in [re.search(r"(\d+)\s*units?\s*used", t, re.I)] if m]
+                if used:
+                    x, ub, n = min(used)
+                    totals = [(abs(b[0] - ub[0]) + abs(b[1] - ub[3]), int(m.group(1))) for t, b in lines
+                              for m in [re.search(r"/\s*(\d+)\s*units?", t, re.I)] if m]
+                    out["units"] = (n, min(totals)[1]) if totals else None
+                    break
+            if decide is None or not out["units"]:
+                return out
+            checked = []                                                           # positions of fish we keep
+            for _ in range(25):
+                lines = self._ocr_region((0.15, 0.12, 0.95, 0.88), 2.0)
+                fish = [b for t, b in lines if re.fullmatch(r"\s*\d+(\.\d+)?\s*[l1I]bs?\s*", t)]
+                fish = [b for b in fish if not any(abs(b[0] - c[0]) < 12 and abs(b[1] - c[1]) < 12 for c in checked)]
+                if not fish:
+                    break
+                b = sorted(fish, key=lambda q: (round(q[1] / 20), q[0]))[0]      # top-left first
+                h = b[3] - b[1]
+                hx, hy = (b[0] + b[2]) / 2 - h * 0.6, b[3] + h * 1.2               # into the item's picture
+                mouse_move(hx, hy)
+                time.sleep(0.4)                                                    # name pop-up appears
+                win = hud.window_bounds()
+                tip = self._ocr_region(((hx - win[0]) / win[2] + 0.005, (hy - win[1]) / win[3] - 0.07,
+                                        min(1.0, (hx - win[0]) / win[2] + 0.28), (hy - win[1]) / win[3] + 0.06), 2.0)
+                names = [t.strip() for t, q in sorted(tip, key=lambda z: z[1][1])
+                         if re.search(r"[A-Za-z]{3}", t) and not re.search(r"\blb\b|units|selected", t, re.I)]
+                name = names[0] if names else None
+                if name and decide(name) is False:
+                    mouse_button(True, hx, hy)
+                    time.sleep(0.06)
+                    mouse_button(False, hx, hy)                                    # select it
+                    time.sleep(0.2)
+                    self._key(14)                                                  # E = drop selected
+                    time.sleep(0.5)
+                    out["dropped"].append(name)
+                else:
+                    checked.append(b)
+                    out["kept"].append(name or "?")
+            return out
+        finally:
+            time.sleep(0.15)
+            self._key(5)                                                           # G = close inventory
 
     def check_inventory(self):
         """Press G, read 'NN units used / MM units' from the inventory window, press G again. (used, total)."""
@@ -1740,6 +1817,7 @@ GUIDE = [
     ("i", ("Tension", "Tension climbs faster as the bar gets redder. The app reads the bar 45 times a second, works out how fast it's rising, and lets go early enough to stay clear of the red line.")),
     ("i", ("Phone alerts", "Every catch sends a phone alert (a session starts by itself when you start fishing).")),
     ("i", ("Inventory", "After each catch it opens the inventory (G), reads 'units used', and closes it. Nearly full: phone alert. Full: it stops fishing and tells you.")),
+    ("i", ("Keep / drop", "Only want certain fish? Fishing page > Keep / drop: list the names to keep (shark, orca, jellyfish, anglerfish...). After each catch it opens the inventory (G), points at each fish to read its name from the pop-up, and drops the others (click the fish, E). Unreadable names are kept. Fish it has seen are listed so you can keep them with one click.")),
     ("i", ("Escapes", "If a fish gets away it reels more carefully; clean catches speed it back up.")),
     ("i", ("Fishing memory", "It remembers, per fishing rod, how far the tension overshoots after letting go and how high it can safely reel; which cast strength and aim get bites fastest; and how long bites usually take (so it knows when to cast again). Reeling by hand with the app open teaches it your style too. See it on the Learn page.")),
     ("i", ("Reel button", "Fishing settings: Left mouse (default), Space or E, whichever the game uses to reel.")),

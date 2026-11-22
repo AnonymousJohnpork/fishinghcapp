@@ -157,6 +157,52 @@ class FishMemory:
                 f["best"] = lb
         self.save()
 
+    # ---------------------------------------------------------------- keep / drop
+    @staticmethod
+    def _norm(t):
+        return re.sub(r"[^a-z]", "", (t or "").lower())
+
+    def species_of(self, name):
+        """Clean species name from what was read ('Medium Common Atlantic Menhaden (0.7lb)' -> 'Atlantic Menhaden'),
+        snapped to a species seen before when the text recognition misread a letter or two."""
+        if not name:
+            return None
+        sp = re.sub(r"\(.*?\)", "", name).strip()
+        sp = re.sub(r"^(an?\s+)?((Tiny|Small|Medium|Large|Huge|Giant|Massive)\s+)?"
+                    r"((Common|Uncommon|Rare|Epic|Legendary|Mythic|Exotic)\s+)?", "", sp, flags=re.I).strip()
+        import difflib
+        known = list(self.data["fish"]) + list(self.data.get("seen", {}))
+        close = difflib.get_close_matches(sp, known, n=1, cutoff=0.82)
+        return close[0] if close else sp[:60]
+
+    def keep(self, name, keywords):
+        """True = keep, False = drop, None = can't tell (unreadable: keep it to be safe)."""
+        sp = self.species_of(name)
+        if not sp or len(self._norm(sp)) < 3:
+            return None
+        n = self._norm(sp)
+        words = [self._norm(w) for w in sp.split()]
+        import difflib
+        verdict = False
+        for k in keywords:
+            kn = self._norm(k)
+            if not kn:
+                continue
+            # a letter or two misread still counts (better to keep one fish too many than drop a shark)
+            if kn in n or any(difflib.SequenceMatcher(None, kn, w).ratio() >= 0.78 for w in words):
+                verdict = True
+                break
+        with self.lock:
+            seen = self.data.setdefault("seen", {})
+            e = seen.setdefault(sp, {"n": 0, "kept": 0, "dropped": 0})
+            e["n"] += 1
+            e["kept" if verdict else "dropped"] += 1
+        return verdict
+
+    def seen(self):
+        """Species the app has looked at in the inventory, most common first."""
+        return sorted(self.data.get("seen", {}).items(), key=lambda kv: -kv[1]["n"])
+
     # ---------------------------------------------------------------- misc
     def summary(self, rod):
         r = self.rod(rod)
