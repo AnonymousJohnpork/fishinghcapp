@@ -65,7 +65,7 @@ def load_modules():
     import route_memory as _route_memory
     learn, route_memory = _learn, _route_memory
 
-APP_VERSION = "vA1.5.03"
+APP_VERSION = "vA1.5.04"
 RELEASE_STAGE = "Alpha"          # shown next to the version; APP_VERSION itself stays plain for update checks
 APP_LABEL = f"{APP_VERSION} {RELEASE_STAGE}"
 UPDATE_EVERY_S = 180             # check the website for a new version every 3 minutes (downloads.json is ~300 bytes)
@@ -1122,7 +1122,9 @@ class Driver(threading.Thread):
         if self.pressed("F8"):
             self.app.corner1 = (x, y)
             self.status = f"Top-left set at {x},{y}. Now hover bottom-right and press F9"
-        if self.pressed("F9"):
+        if cfg.get("mode") == "Fishing" and self.pressed("F9"):
+            self.app._toggle_hide_req = True          # hide / show the window (fishing keeps going)
+        elif cfg.get("mode") != "Fishing" and self.pressed("F9"):
             c1 = getattr(self.app, "corner1", None)
             if c1 and x > c1[0] + 10 and y > c1[1] + 10:
                 cfg["anchors"]["minimap"] = hud.to_spec("left", c1[0], c1[1], x - c1[0], y - c1[1],
@@ -1935,6 +1937,7 @@ FEATURE_TIPS = {
 GUIDE = [
     ("h", "Fishing"),
     ("i", ("Start", "Stand on your boat or the shore with the fishing rod out, facing the sea. Press Start (or F10 in the game). F12 stops.")),
+    ("i", ("Corner window", "While Roblox is in front the app shrinks to a small window with no title bar, pinned to the very top-right of the screen. Hide tucks it away completely - fishing and your session keep going. F9 (or the fish icon in the menu bar) brings it back.")),
     ("i", ("Casting", "It aims the mouse at open water and casts. No bite after a while (Fishing settings): it casts again.")),
     ("i", ("Reeling", "When the fishing panel shows it holds the reel button while the tension is comfortable and lets go before the red line. 'About to run': it eases off early. 'It's running': it lets go completely.")),
     ("i", ("Caught", "Progress bar full = fish caught: a pop-up shows in the app, your phone gets an alert with the fish's name, then it casts a new line towards the sea.")),

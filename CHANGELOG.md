@@ -4,6 +4,11 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.5.04 (2026-11-21): Borderless corner window + hide
+- The corner window has no title bar (no close/minimise buttons) and sits flush in the very top-right of the screen
+- New Hide button: hides the window completely while fishing and your session keep going
+- Bring it back with F9 or the fish icon in the menu bar (which also has Start, Stop and Quit)
+
 ### vA1.5.03 (2026-11-21): Database sync
 - Every 5 minutes everything stored - fishing memory, what it learned and adapted (reeling, casting, timings, rods, catches) and your fishing settings - is sent to the database (MySQL through your website, encrypted with your session code)
 - When you close the app, a screen shows it saving and sending your data to the database before it quits; quitting from the Dock, logging out or being told to quit still sends it

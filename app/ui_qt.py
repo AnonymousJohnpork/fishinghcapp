@@ -14,11 +14,11 @@ import threading
 import time
 
 from PySide6.QtCore import Qt, QTimer, QSize
-from PySide6.QtGui import QIcon, QImage, QPixmap, QGuiApplication, QFont
+from PySide6.QtGui import QIcon, QImage, QPixmap, QGuiApplication, QFont, QAction
 from PySide6.QtWidgets import (
     QApplication, QWidget, QMainWindow, QLabel, QPushButton, QVBoxLayout, QHBoxLayout, QGridLayout, QFrame,
     QListWidget, QListWidgetItem, QStackedWidget, QComboBox, QCheckBox, QSlider, QProgressBar, QScrollArea,
-    QMessageBox, QInputDialog, QFileDialog, QSizePolicy, QTextBrowser, QSplashScreen,
+    QMessageBox, QInputDialog, QFileDialog, QSizePolicy, QTextBrowser, QSplashScreen, QSystemTrayIcon, QMenu,
 )
 
 core = None          # hc_driver module, set by main()
@@ -34,6 +34,8 @@ QMainWindow, #root {{ background: {C['bg']}; }}
 #sidebar::item:selected {{ background: {C['panel']}; color: {C['ink']}; }}
 #sidebar::item:hover {{ color: {C['ink']}; }}
 QFrame#card {{ background: {C['panel']}; border: 1px solid {C['line']}; border-radius: 12px; }}
+QFrame#mini {{ background: {C['panel']}; border: 1px solid {C['line']}; border-radius: 0; }}
+QPushButton#ghost {{ padding: 4px 8px; min-width: 0; }}
 QLabel#h1 {{ font-size: 20px; font-weight: 700; }}
 QLabel#h2 {{ font-size: 15px; font-weight: 700; }}
 QLabel#big {{ font-size: 34px; font-weight: 800; }}
@@ -146,7 +148,9 @@ class Window(QMainWindow):
         if self.cfg.get("always_on_top", True):
             self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
         self.resize(820, 640)
+        self.hidden_mode = False
         self.build()
+        self.build_tray()
 
         self.driver = core.Driver(self)
         self.driver.start()
@@ -274,7 +278,7 @@ class Window(QMainWindow):
 
     def build_mini(self):
         w = QFrame()
-        w.setObjectName("card")
+        w.setObjectName("mini")
         lay = QVBoxLayout(w)
         lay.setContentsMargins(12, 10, 12, 10)
         lay.setSpacing(4)
@@ -302,11 +306,76 @@ class Window(QMainWindow):
         st.clicked.connect(self.mini_stop)
         row.addWidget(st)
         ex = QPushButton("⤢")
+        ex.setObjectName("ghost")
         ex.setToolTip("Full window")
         ex.clicked.connect(lambda: self.set_compact(False, manual=True))
         row.addWidget(ex)
+        hd = QPushButton("Hide")
+        hd.setObjectName("ghost")
+        hd.setToolTip("Hide this window - fishing and your session keep going. F9 or the 🐟 in the menu bar brings it back.")
+        hd.clicked.connect(self.hide_window)
+        row.addWidget(hd)
         lay.addLayout(row)
         return w
+
+    # ---------------------------------------------------------------- hide / show (fishing keeps going)
+    def build_tray(self):
+        """Fish icon in the menu bar: brings the window back, start/stop, quit - works while it's hidden."""
+        self.tray = None
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        icon = os.path.join(core.HERE, "AppIcon.png")
+        self.tray = QSystemTrayIcon(QIcon(icon) if os.path.isfile(icon) else self.windowIcon(), self)
+        self.tray.setToolTip("CH Fishing")
+        m = QMenu()
+        self.tray_toggle = QAction("Hide window  (F9)", m)
+        self.tray_toggle.triggered.connect(self.toggle_hidden)
+        m.addAction(self.tray_toggle)
+        m.addSeparator()
+        for text, fn in (("Start fishing  (F10)", self.mini_start), ("Stop  (F12)", self.mini_stop)):
+            a = QAction(text, m)
+            a.triggered.connect(fn)
+            m.addAction(a)
+        m.addSeparator()
+        q = QAction("Quit CH Fishing", m)
+        q.triggered.connect(self.close)
+        m.addAction(q)
+        self.tray_menu = m
+        self.tray.setContextMenu(m)
+        self.tray.show()
+
+    def hide_window(self):
+        self.hidden_mode = True
+        self.hide()
+        if getattr(self, "tray_toggle", None):
+            self.tray_toggle.setText("Show window  (F9)")
+        if getattr(self, "tray", None) and not self.cfg.get("_hide_tip_shown"):
+            self.cfg["_hide_tip_shown"] = True
+            self.save_config()
+            self.tray.showMessage("CH Fishing is still running",
+                                  "Fishing and your session keep going. Press F9 or click the fish in the menu bar "
+                                  "to bring the window back.", QSystemTrayIcon.Information, 5000)
+
+    def show_window(self):
+        self.hidden_mode = False
+        if getattr(self, "tray_toggle", None):
+            self.tray_toggle.setText("Hide window  (F9)")
+        self.show()
+        if self.compact:
+            self.pin_corner()
+        self.raise_()
+        QTimer.singleShot(60, self.apply_fullscreen_overlay)
+
+    def toggle_hidden(self):
+        if getattr(self, "hidden_mode", False):
+            self.show_window()
+        else:
+            self.hide_window()
+
+    def pin_corner(self):
+        """Corner window flush against the very top-right of the screen (just under the menu bar)."""
+        geo = (self.screen() or QGuiApplication.primaryScreen()).availableGeometry()
+        self.move(geo.x() + geo.width() - self.width(), geo.y())
 
     def mini_start(self):
         if self.cfg.get("mode") == "Fishing":
@@ -320,6 +389,8 @@ class Window(QMainWindow):
 
     def check_front(self):
         """Shrink to the top-right corner while Roblox is the app in front; full size again when you click here."""
+        if getattr(self, "hidden_mode", False):
+            return
         if not self.cfg.get("mini_on_roblox", True):
             if self.compact:
                 self.set_compact(False)
@@ -347,19 +418,28 @@ class Window(QMainWindow):
             self.full_root.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)   # don't hold the window big
             self.full_root.setMinimumSize(0, 0)
             self.views.setCurrentIndex(1)
+            self.set_frameless(True)                 # no title bar (close/minimise buttons) in the corner
             self.setMinimumSize(0, 0)
-            self.resize(330, 140)
-            geo = (self.screen() or QGuiApplication.primaryScreen()).availableGeometry()
-            self.move(geo.right() - self.width() - 12, geo.top() + 36)
+            self.resize(330, 110)
+            self.pin_corner()
         else:
             self.compact = False
             self._manual_full = manual
             self.full_root.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
             self.views.setCurrentIndex(0)
+            self.set_frameless(False)
             if self._full_geo:
                 self.setGeometry(self._full_geo)
             else:
                 self.resize(820, 640)
+
+    def set_frameless(self, on):
+        if bool(self.windowFlags() & Qt.FramelessWindowHint) == on:
+            return
+        self.setWindowFlag(Qt.FramelessWindowHint, on)   # Qt rebuilds the window, so show it again
+        if not getattr(self, "hidden_mode", False):
+            self.show()
+        QTimer.singleShot(60, self.apply_fullscreen_overlay)
 
     def refresh_mini(self):
         if self.cfg.get("mode") == "Fishing":
@@ -1476,6 +1556,9 @@ class Window(QMainWindow):
 
     # ---------------------------------------------------------------- refresh (UI thread)
     def refresh(self):
+        if getattr(self, "_toggle_hide_req", False):     # F9 pressed (seen by the hotkey thread)
+            self._toggle_hide_req = False
+            self.toggle_hidden()
         d, sess = self.driver, self.session
         now = time.time()
         self.status_lbl.setText(d.status)
@@ -1629,7 +1712,10 @@ class Window(QMainWindow):
         t0 = time.time()
         while not self.session.pub.q.empty() and time.time() - t0 < 3:
             time.sleep(0.1)
+        if getattr(self, "tray", None):
+            self.tray.hide()
         ev.accept()
+        QTimer.singleShot(0, QApplication.quit)
 
 
 class Loading(QWidget):
@@ -1685,6 +1771,7 @@ def main(core_module):
     core = core_module
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("CH Fishing")
+    app.setQuitOnLastWindowClosed(False)             # the window can be hidden while fishing keeps going
     smoke = os.environ.get("CH_SMOKE") == "1"
     load = None
     if not smoke:
@@ -1741,6 +1828,14 @@ def main(core_module):
             win.set_compact(True)
             win.refresh()
             app.processEvents()
+            assert win.windowFlags() & Qt.FramelessWindowHint, "corner window should have no title bar"
+            win.hide_window()
+            app.processEvents()
+            assert not win.isVisible() and win.fisher.is_alive(), "hidden window must keep fishing running"
+            win._toggle_hide_req = True                   # same path as F9
+            win.refresh()
+            app.processEvents()
+            assert win.isVisible() and win.compact, "F9 should bring the corner window back"
             win.grab().save(f"{out}-mini.png")
             ld = Loading(os.path.join(core.HERE, "AppIcon.png"), core.APP_LABEL)
             ld.set(60, "Syncing your memory from the website…")
