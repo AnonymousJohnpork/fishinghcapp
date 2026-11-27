@@ -3,7 +3,7 @@
 (() => {
 "use strict";
 const $ = id => document.getElementById(id);
-const WEB_VERSION = "Web.1.3.04";
+const WEB_VERSION = "Web.1.3.05";
 const STAGE = "Alpha";
 const CFG = window.HC_CONFIG || {};
 const esc = s => String(s ?? "").slice(0, 300).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -23,7 +23,7 @@ async function getJSON(path) {
 }
 
 function showDetails(d) {
-  const version = typeof d.version === "string" && /^vA\d{1,3}\.\d{1,3}\.\d{2}$/.test(d.version) ? d.version : null;
+  const version = typeof d.version === "string" && /^vA\d{1,3}\.\d{1,3}\.\d{2}(\.\d{1,2})?$/.test(d.version) ? d.version : null;
   const file = typeof d.file === "string" && /^downloads\/[\w.\-]+\.(zip|dmg)$/.test(d.file) ? d.file : null;
   const sha = typeof d.sha256 === "string" && /^[a-f0-9]{64}$/.test(d.sha256) ? d.sha256 : null;
   const isDmg = !!file && /\.dmg$/.test(file);

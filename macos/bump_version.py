@@ -5,6 +5,8 @@ Bump ONE part's version and add its changelog entry. Only the part you changed g
   python3 macos/bump_version.py web "Short title" "Change one" "Change two"
   python3 macos/bump_version.py app "Short title" "Change one" ...
   python3 macos/bump_version.py web --minor "Title" "..."     # 1.0.03 -> 1.1.00   (--major: -> 2.0.00)
+  python3 macos/bump_version.py app --patch-note "Title" "..." # vA1.6.18 -> vA1.6.18.1 (Patch Note 1), .1 -> .2
+                                                               # the next normal bump goes vA1.6.18.x -> vA1.6.19
 
   web  = website pages, scripts, styles, the Node.js server, setup files     -> Web.X.Y.ZZ
   app  = the Mac app (anything in app/ or macos/ that ships in the app)      -> vA X.Y.ZZ
@@ -34,7 +36,9 @@ def write(p, s):
 
 
 def bump(nums, kind):
-    major, minor, patch = nums
+    if kind == "patch-note":                       # vA1.6.18 -> vA1.6.18.1, vA1.6.18.1 -> vA1.6.18.2
+        return tuple(nums[:3]) + ((nums[3] + 1) if len(nums) > 3 else 1,)
+    major, minor, patch = nums[:3]
     if kind == "major":
         return major + 1, 0, 0
     if kind == "minor":
@@ -46,7 +50,8 @@ def bump(nums, kind):
 
 def current(part):
     if part == "app":
-        return re.search(r'APP_VERSION = "vA(\d+)\.(\d+)\.(\d{2})"', read(P("app", "hc_driver.py"))).groups()
+        m = re.search(r'APP_VERSION = "vA(\d+)\.(\d+)\.(\d{2})(?:\.(\d+))?"', read(P("app", "hc_driver.py")))
+        return m.groups()[:3] + ((m.group(4),) if m.group(4) else ())
     return re.search(r'WEB_VERSION = "Web\.(\d+)\.(\d+)\.(\d{2})"', read(P("web", "app.js"))).groups()
 
 
@@ -65,15 +70,17 @@ def main():
         sys.exit(__doc__)
     part = args.pop(0)
     kind = "patch"
-    if args and args[0] in ("--minor", "--major"):
+    if args and args[0] in ("--minor", "--major", "--patch-note"):
         kind = args.pop(0)[2:]
+        if kind == "patch-note" and part != "app":
+            sys.exit("--patch-note is for the Mac app")
     if len(args) < 2:
         sys.exit("Give a title and at least one change, e.g.:\n  python3 macos/bump_version.py web \"Admin fixes\" \"Fixed login on Safari\"")
     title, changes = args[0], args[1:]
 
     old = tuple(int(x) for x in current(part))
     new = bump(old, kind)
-    fmt = (lambda t: f"vA{t[0]}.{t[1]}.{t[2]:02d}") if part == "app" else (lambda t: f"Web.{t[0]}.{t[1]}.{t[2]:02d}")
+    fmt = (lambda t: f"vA{t[0]}.{t[1]}.{t[2]:02d}" + (f".{t[3]}" if len(t) > 3 else "")) if part == "app" else (lambda t: f"Web.{t[0]}.{t[1]}.{t[2]:02d}")
     old_v, new_v = fmt(old), fmt(new)
 
     if part == "app":

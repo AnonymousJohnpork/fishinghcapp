@@ -52,8 +52,9 @@ def main():
     files = plan()
 
     # safety net: refuse to publish a dashboard that's missing its core parts
-    required = {"app.js": ["async function open", "async function connectRelay", "async function tryLocal",
-                           "URLSearchParams", "async function decrypt"],
+    required = {"app.js": ["async function open", "function connectRelay", "async function pollLive",
+                           "function validate(", "function applyLife(", "URLSearchParams", "async function decrypt"],
+                "index.html": ["dash.css", "app.js", "Content-Security-Policy", 'id="codeIn"'],
                 "download.js": ["async function loadInfo", "api/download/unlock"],
                 "admin.js": ["api/admin/login", "api/admin/codes"]}
     for name, needles in required.items():

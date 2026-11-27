@@ -5,7 +5,7 @@
 (() => {
 "use strict";
 const $ = id => document.getElementById(id);
-const WEB_VERSION = "Web.1.3.04";
+const WEB_VERSION = "Web.1.3.05";
 const STAGE = "Alpha";
 const RELAY = String((window.HC_CONFIG || {}).relay || "https://ntfy.sh").replace(/\/+$/, "");
 const ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -66,7 +66,7 @@ function validate(st) {
   if (!st || typeof st !== "object" || st.v !== 1) return null;
   const s = st.summary || {}, lv = st.live || {}, a = st.agg && typeof st.agg === "object" ? st.agg : null;
   return {
-    app: typeof st.app === "string" && /^vA\d{1,3}\.\d{1,3}\.\d{2}$/.test(st.app) ? st.app : null,
+    app: typeof st.app === "string" && /^vA\d{1,3}\.\d{1,3}\.\d{2}(\.\d{1,2})?$/.test(st.app) ? st.app : null,
     ended: !!st.ended, statsT: num(st.stats_t), started: num(st.started),
     minutes: num(s.minutes),
     live: {state: str(lv.state, 40), detail: str(lv.detail, 120),
@@ -590,7 +590,7 @@ else { const last = store.get("hc_code"); if (last) { $("codeIn").value = fmtCod
 (async () => {
   try {
     const d = await (await fetch("downloads.json", {cache: "no-cache", credentials: "omit"})).json();
-    if (typeof d.version === "string" && /^vA\d{1,3}\.\d{1,3}\.\d{2}$/.test(d.version)) setText("homeDl", "Get the Mac app " + d.version);
+    if (typeof d.version === "string" && /^vA\d{1,3}\.\d{1,3}\.\d{2}(\.\d{1,2})?$/.test(d.version)) setText("homeDl", "Get the Mac app " + d.version);
   } catch (x) {}
 })();
 // announcement from the site's admin

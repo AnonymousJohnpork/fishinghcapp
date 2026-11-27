@@ -27,7 +27,9 @@ import urllib.request
 import net
 import zipfile
 
-VERSION_RE = re.compile(r"^vA(\d{1,3})\.(\d{1,3})\.(\d{2})$")
+# vA1.6.18 = a version, vA1.6.18.1 = Patch Note 1 for it (a patch note is never the next version: it sorts
+# after vA1.6.18 and before vA1.6.19)
+VERSION_RE = re.compile(r"^vA(\d{1,3})\.(\d{1,3})\.(\d{2})(?:\.(\d{1,2}))?$")
 MAX_MANIFEST = 64 * 1024
 MAX_ZIP = 300 * 1024 * 1024
 TRUSTED_EXTRA_HOSTS = {"raw.githubusercontent.com", "github.com", "objects.githubusercontent.com"}
@@ -36,7 +38,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 def parse(v):
     m = VERSION_RE.match(v or "")
-    return tuple(int(x) for x in m.groups()) if m else None
+    return tuple(int(x or 0) for x in m.groups()) if m else None
 
 
 def is_newer(candidate, current):

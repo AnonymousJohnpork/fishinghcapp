@@ -65,7 +65,7 @@ def load_modules():
     import route_memory as _route_memory
     learn, route_memory = _learn, _route_memory
 
-APP_VERSION = "vA1.6.18"
+APP_VERSION = "vA1.6.18.1"
 RELEASE_STAGE = "Alpha"          # shown next to the version; APP_VERSION itself stays plain for update checks
 APP_LABEL = f"{APP_VERSION} {RELEASE_STAGE}"
 UPDATE_EVERY_S = 180             # check the website for a new version every 3 minutes (downloads.json is ~300 bytes)
@@ -354,24 +354,79 @@ def drag_camera(x, y, dx, steps=8):
 
 def float_over_fullscreen(win_id, on=True):
     """
-    Let the app's window show on top of fullscreen Roblox (in Roblox's own Space) and on every Space.
-    Clicking it then doesn't switch you away from the game, so Roblox stays on screen and readable.
-    The app hides its Dock icon while this is on (macOS only allows this for accessory apps).
+    Let the app's window show on every Space, incl. on top of a full-screen Roblox. (Whether the app is in the Dock
+    is decided separately - see set_in_dock - so the Dock icon and its 'open' dot stay while you aren't in a
+    full-screen game.)
     """
     try:
         import objc
-        from AppKit import NSApplication
         view = objc.objc_object(c_void_p=int(win_id))
         w = view.window()
         if w is None:
             return False
-        NSApplication.sharedApplication().setActivationPolicy_(1 if on else 0)   # 1 accessory, 0 regular
         # CanJoinAllSpaces (1) | FullScreenAuxiliary (256); level 3 = floating
         w.setCollectionBehavior_((1 | 256) if on else 0)
         w.setLevel_(3 if on else 0)
         return True
     except Exception:
         return False
+
+
+def set_in_dock(on):
+    """
+    In the Dock (normal app: icon + the white 'open' dot, clicking it brings the window back) or not (accessory
+    app: macOS only lets accessory apps show windows on top of ANOTHER app's full-screen Space). The app is only
+    taken out of the Dock while Roblox is full screen and in front - when the Dock is hidden anyway.
+    """
+    try:
+        from AppKit import NSApplication
+        app = NSApplication.sharedApplication()
+        want = 0 if on else 1                          # 0 regular, 1 accessory
+        if int(app.activationPolicy()) != want:
+            app.setActivationPolicy_(want)
+        return True
+    except Exception:
+        return False
+
+
+def roblox_fullscreen():
+    """Is the Roblox window covering a whole screen (full screen), menu bar included?"""
+    try:
+        if not hud.roblox_found():
+            return False
+        x, y, w, h = hud.window_bounds()
+        from AppKit import NSScreen
+        for sc in NSScreen.screens():
+            f = sc.frame()
+            if abs(w - f.size.width) <= 2 and h >= f.size.height - 2:
+                return True
+        return False
+    except Exception:
+        return False
+
+
+def on_dock_click(callback):
+    """
+    Call `callback` (on the main thread) when the Dock icon is clicked while the app is already open - macOS sends
+    the 'reopen' Apple Event. Returns the handler object (keep a reference) or None.
+    """
+    try:
+        import objc
+        from Foundation import NSObject, NSAppleEventManager
+
+        class _Reopen(NSObject):
+            def handleReopen_withReply_(self, event, reply):
+                try:
+                    callback()
+                except Exception:  # noqa: BLE001
+                    pass
+        h = _Reopen.alloc().init()
+        four = lambda s: int.from_bytes(s.encode(), "big")
+        NSAppleEventManager.sharedAppleEventManager().setEventHandler_andSelector_forEventClass_andEventID_(
+            h, objc.selector(_Reopen.handleReopen_withReply_, signature=b"v@:@@"), four("aevt"), four("rapp"))
+        return h
+    except Exception:
+        return None
 
 
 def mouse_button(down, x=None, y=None):

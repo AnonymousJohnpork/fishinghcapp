@@ -1241,6 +1241,10 @@ import updater as UPD  # noqa: E402
 _sl = UPD.SiteLink.__new__(UPD.SiteLink); _sl.base = "https://example.invalid/"
 _old_ok = _sl.live_put("a" * 64, "b" * 64, "hc1.x", slot="stats")
 checks.append(("live stats: not sent to a website that hasn't been updated", _old_ok[0] is False and "support" in _old_ok[1]))
+checks.append(("versions: a patch note (vA1.6.18.1) is newer than vA1.6.18 and older than vA1.6.19",
+               UPD.is_newer("vA1.6.18.1", "vA1.6.18") and UPD.is_newer("vA1.6.19", "vA1.6.18.1")
+               and UPD.is_newer("vA1.6.18.2", "vA1.6.18.1") and not UPD.is_newer("vA1.6.18", "vA1.6.18.1")
+               and UPD.parse("vA1.6.18 Patch Note 1") is None and UPD.parse("vA1.6.18.") is None))
 
 # ---- memory health: damaged record, damaged database file, impossible values
 import sqlite3 as _sq  # noqa: E402

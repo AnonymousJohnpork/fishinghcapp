@@ -60,7 +60,7 @@ const LOGIN_MAX_TRIES = num(process.env.LOGIN_MAX_TRIES, 5, 3, 20);
 const LOGIN_LOCK_MS = num(process.env.LOGIN_LOCK_MINUTES, 15, 1, 1440) * 60 * 1000;
 const PUBLIC_URL = String(process.env.PUBLIC_URL || "https://<your-domain>").replace(/\/+$/, "");
 const RELAY_HOST = (() => { try { return new URL(process.env.RELAY_URL || "https://ntfy.sh").origin; } catch (e) { return "https://ntfy.sh"; } })();
-const VERSION_RE = /^vA\d{1,3}\.\d{1,3}\.\d{2}$/;
+const VERSION_RE = /^vA\d{1,3}\.\d{1,3}\.\d{2}(\.\d{1,2})?$/;                 // vA1.6.18, or vA1.6.18.1 = its Patch Note 1
 
 fs.mkdirSync(path.join(DATA, "downloads"), {recursive: true, mode: 0o700});
 
@@ -561,7 +561,7 @@ async function handleAdmin(req, res, route) {
 async function handleRelease(req, res) {
   const version = str(req.headers["x-hc-version"], 20);
   const kind = req.headers["x-hc-kind"] === "dmg" ? "dmg" : "zip";
-  if (!VERSION_RE.test(version)) return sendErr(res, 400, "version must look like vA1.0.02");
+  if (!VERSION_RE.test(version)) return sendErr(res, 400, "version must look like vA1.0.02 (or vA1.0.02.1 for a patch note)");
   const tmp = path.join(DATA, "downloads", "upload-" + crypto.randomBytes(6).toString("hex") + ".part");
   let hash = crypto.createHash("sha256"); let size = 0; let head = Buffer.alloc(0);
   try {
@@ -685,7 +685,7 @@ function zipAppVersion(buf) {
   }
   const main = entries.find(en => /^CH (Trucking|Fishing)\.app\/Contents\/Resources\/hc_driver\.py$/.test(en.name));
   if (!main) throw Object.assign(new Error("zip doesn't contain CH Fishing.app"), {status: 400});
-  const m = zipRead(buf, main).toString("utf8").match(/APP_VERSION = "(vA\d{1,3}\.\d{1,3}\.\d{2})"/);
+  const m = zipRead(buf, main).toString("utf8").match(/APP_VERSION = "(vA\d{1,3}\.\d{1,3}\.\d{2}(?:\.\d{1,2})?)"/);
   if (!m) throw Object.assign(new Error("couldn't find the app version inside the zip"), {status: 400});
   return m[1];
 }

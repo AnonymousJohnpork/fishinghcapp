@@ -14,14 +14,14 @@ import sys
 import threading
 import time
 
-from PySide6.QtCore import Qt, QTimer, QSize, QRectF, QElapsedTimer
+from PySide6.QtCore import Qt, QTimer, QSize, QRectF, QRect, QElapsedTimer
 from PySide6.QtGui import (QIcon, QImage, QPixmap, QGuiApplication, QAction, QColor, QPainter,
                            QLinearGradient, QBrush, QPen)
 from PySide6.QtWidgets import (
     QApplication, QWidget, QMainWindow, QLabel, QPushButton, QVBoxLayout, QHBoxLayout, QGridLayout, QFrame,
     QListWidget, QListWidgetItem, QStackedWidget, QComboBox, QCheckBox, QSlider, QProgressBar, QScrollArea,
     QMessageBox, QInputDialog, QFileDialog, QSizePolicy, QTextBrowser, QSystemTrayIcon, QMenu,
-    QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView, QLineEdit,
+    QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView, QLineEdit, QSizeGrip,
 )
 
 core = None          # hc_driver module, set by main()
@@ -255,6 +255,61 @@ class SmoothBar(QWidget):
         p.end()
 
 
+class MiniFrame(QFrame):
+    """The small panel: drag it anywhere by its background, resize it from any edge or the corner grip."""
+    EDGE = 7
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.setMouseTracking(True)
+        self._drag = None
+
+    def _edges(self, pos):
+        r, e = self.rect(), self.EDGE
+        ed = Qt.Edges()
+        if pos.x() <= e:
+            ed |= Qt.LeftEdge
+        if pos.x() >= r.width() - e:
+            ed |= Qt.RightEdge
+        if pos.y() <= e:
+            ed |= Qt.TopEdge
+        if pos.y() >= r.height() - e:
+            ed |= Qt.BottomEdge
+        return ed
+
+    def mousePressEvent(self, e):
+        if e.button() != Qt.LeftButton:
+            return super().mousePressEvent(e)
+        handle = self.win.windowHandle()
+        ed = self._edges(e.position().toPoint())
+        if handle is not None and ed and handle.startSystemResize(ed):
+            return
+        if handle is not None and not ed and handle.startSystemMove():
+            return
+        self._drag = e.globalPosition().toPoint() - self.win.frameGeometry().topLeft()   # fallback: move by hand
+
+    def mouseMoveEvent(self, e):
+        if self._drag is not None and e.buttons() & Qt.LeftButton:
+            self.win.move(e.globalPosition().toPoint() - self._drag)
+            return
+        ed = self._edges(e.position().toPoint())
+        shape = Qt.ArrowCursor
+        if ed in (Qt.LeftEdge | Qt.TopEdge, Qt.RightEdge | Qt.BottomEdge):
+            shape = Qt.SizeFDiagCursor
+        elif ed in (Qt.RightEdge | Qt.TopEdge, Qt.LeftEdge | Qt.BottomEdge):
+            shape = Qt.SizeBDiagCursor
+        elif ed & (Qt.LeftEdge | Qt.RightEdge):
+            shape = Qt.SizeHorCursor
+        elif ed & (Qt.TopEdge | Qt.BottomEdge):
+            shape = Qt.SizeVerCursor
+        self.setCursor(shape)
+
+    def mouseReleaseEvent(self, e):
+        self._drag = None
+        super().mouseReleaseEvent(e)
+
+
 class StatsOverlay(QWidget):
     """
     Statistics on top of the game while fishing: clear background, white text with a dark outline so it reads on
@@ -269,25 +324,29 @@ class StatsOverlay(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        if hasattr(Qt, "WA_MacAlwaysShowToolWindow"):
+            self.setAttribute(Qt.WA_MacAlwaysShowToolWindow)  # don't hide when this app isn't the active one
         self.lines, self.tension, self.mood, self.backdrop, self.px = [], None, None, False, 14
-        self._mac_done = False
 
     def _mac_float(self):
-        """Keep it above a full-screen Roblox, on every Space, without stealing focus (macOS)."""
-        if self._mac_done:
-            return
-        self._mac_done = True
+        """
+        Keep it on screen while you play: a macOS 'tool' window normally HIDES whenever its app isn't the active one
+        (= as soon as you click into Roblox). Turn that off, float above a full-screen Roblox, on every Space,
+        click-through. Done on every show (cheap) in case macOS rebuilt the window.
+        """
         try:
             import objc
-            from AppKit import (NSWindowCollectionBehaviorCanJoinAllSpaces, NSWindowCollectionBehaviorFullScreenAuxiliary,
-                                NSWindowCollectionBehaviorStationary, NSStatusWindowLevel)
             view = objc.objc_object(c_void_p=int(self.winId()))
             w = view.window()
-            w.setLevel_(NSStatusWindowLevel)
-            w.setCollectionBehavior_(NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary
-                                     | NSWindowCollectionBehaviorStationary)
+            if w is None:
+                return
+            w.setHidesOnDeactivate_(False)
+            # CanJoinAllSpaces (1) | Stationary (16) | IgnoresCycle (64) | FullScreenAuxiliary (256)
+            w.setCollectionBehavior_(1 | 16 | 64 | 256)
+            w.setLevel_(25)                                  # status-window level: above the game
             w.setIgnoresMouseEvents_(True)
             w.setHasShadow_(False)
+            w.orderFrontRegardless()
         except Exception:  # noqa: BLE001
             pass
 
@@ -631,12 +690,15 @@ class Window(QMainWindow):
         self.setStyleSheet(STYLE)
         self.compact = False
         self._full_geo = None
+        self._mini_save_t = QTimer(self)
+        self._mini_save_t.setSingleShot(True)
+        self._mini_save_t.timeout.connect(self.remember_mini)
         self.front_timer = QTimer(self)
         self.front_timer.timeout.connect(self.check_front)
         self.front_timer.start(800)
 
     def build_mini(self):
-        w = QFrame()
+        w = MiniFrame(self)
         w.setObjectName("mini")
         lay = QVBoxLayout(w)
         lay.setContentsMargins(12, 10, 12, 10)
@@ -686,6 +748,15 @@ class Window(QMainWindow):
         hd.clicked.connect(self.hide_window)
         row.addWidget(hd, 1)
         lay.addLayout(row)
+        grip = QHBoxLayout()
+        grip.setContentsMargins(0, 0, 0, 0)
+        hint = label("Drag to move · edges to resize", "dim")
+        hint.setStyleSheet("font-size:10px;")
+        grip.addWidget(hint, 1)
+        sg = QSizeGrip(w)
+        sg.setToolTip("Drag to resize")
+        grip.addWidget(sg, 0, Qt.AlignRight | Qt.AlignBottom)
+        lay.addLayout(grip)
         return w
 
     # ---------------------------------------------------------------- hide / show (fishing keeps going)
@@ -732,17 +803,24 @@ class Window(QMainWindow):
             self.tray_toggle.setText("Hide window  (F9)")
         self.show()
         if self.compact:
-            self.pin_corner()
+            self.place_mini()
         self.raise_()
         QTimer.singleShot(60, self.apply_fullscreen_overlay)
 
     def bring_back(self):
-        """Someone opened CH Fishing again (Dock, Launchpad, Finder): show THIS copy - full window, in front."""
+        """
+        The Dock icon was clicked (or CH Fishing opened again): bring back THIS window the way you left it - out
+        of the Dock minimise, un-hidden, in front. The small panel stays small (only its Full button opens the
+        full window).
+        """
         if getattr(self, "hidden_mode", False):
             self.show_window()
+        if self.isMinimized():
+            self.showNormal()
+        if not self.isVisible():
+            self.show()
         if self.compact:
-            self.set_compact(False, manual=True)
-        self.showNormal()
+            self.place_mini()
         self.raise_()
         self.activateWindow()
         try:
@@ -757,6 +835,36 @@ class Window(QMainWindow):
             self.show_window()
         else:
             self.hide_window()
+
+    def place_mini(self):
+        """The small panel where you left it (and at the size you gave it); the very top-right the first time."""
+        g = self.cfg.get("mini_geo")
+        if isinstance(g, list) and len(g) == 4 and all(isinstance(v, (int, float)) for v in g):
+            x, y, w, h = (int(v) for v in g)
+            on_screen = any(sc.availableGeometry().intersects(QRect(x, y, w, h)) for sc in QGuiApplication.screens())
+            if on_screen and w >= 260 and h >= 150:
+                self.setGeometry(x, y, w, h)
+                return
+        self.resize(340, 168)
+        self.pin_corner()
+
+    def remember_mini(self):
+        if self.compact and self.isVisible():
+            g = self.geometry()
+            geo = [g.x(), g.y(), g.width(), g.height()]
+            if self.cfg.get("mini_geo") != geo:
+                self.cfg["mini_geo"] = geo
+                self.save_config()
+
+    def moveEvent(self, e):
+        super().moveEvent(e)
+        if getattr(self, "compact", False):
+            self._mini_save_t.start(400)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if getattr(self, "compact", False) and hasattr(self, "_mini_save_t"):
+            self._mini_save_t.start(400)
 
     def pin_corner(self):
         """Corner window flush against the very top-right of the screen (just under the menu bar)."""
@@ -785,11 +893,14 @@ class Window(QMainWindow):
 
     def check_front(self):
         """Shrink to the top-right corner while Roblox is the app in front; full size again when you click here."""
-        if getattr(self, "hidden_mode", False):
-            return
-        if not self.cfg.get("mini_on_roblox", True):
-            if self.compact:
+        if not self.cfg.get("mini_on_roblox", True) or getattr(self, "hidden_mode", False):
+            if self.compact and not getattr(self, "hidden_mode", False):
                 self.set_compact(False)
+            try:
+                from AppKit import NSWorkspace
+                self.update_dock(str(NSWorkspace.sharedWorkspace().frontmostApplication().localizedName() or "").lower())
+            except Exception:
+                pass
             return
         try:
             from AppKit import NSWorkspace
@@ -798,12 +909,24 @@ class Window(QMainWindow):
             ours = int(app.processIdentifier()) == os.getpid()
         except Exception:
             return
+        self.update_dock(name)
         if "roblox" in name and not self.compact and not getattr(self, "_manual_full", False):
             self.set_compact(True)
-        elif ours and self.compact and not self.mini.underMouse():
-            self.set_compact(False)
+        # (it never opens the full window by itself - clicking Start / Stop / Manual on the small panel brings this
+        # app to the front, and that used to switch to the full window. Only the Full button does that now.)
         if "roblox" not in name:
             self._manual_full = False           # next time Roblox comes to the front, shrink again
+
+    def update_dock(self, front_name):
+        """In the Dock (with its 'open' dot) unless Roblox is full screen and in front - only then is the app taken
+        out of the Dock so the panel and statistics can show on top of the game's full-screen Space."""
+        if QGuiApplication.platformName() != "cocoa":
+            return
+        hide = bool(self.cfg.get("over_fullscreen", True)) and "roblox" in front_name and core.roblox_fullscreen()
+        if hide != getattr(self, "_out_of_dock", False):
+            self._out_of_dock = hide
+            core.set_in_dock(not hide)
+            QTimer.singleShot(60, self.apply_fullscreen_overlay)
 
     def set_compact(self, on, manual=False):
         if on == self.compact:
@@ -815,9 +938,8 @@ class Window(QMainWindow):
             self.full_root.setMinimumSize(0, 0)
             self.views.setCurrentIndex(1)
             self.set_frameless(True)                 # no title bar (close/minimise buttons) in the corner
-            self.setMinimumSize(0, 0)
-            self.resize(340, 168)
-            self.pin_corner()
+            self.setMinimumSize(260, 150)
+            self.place_mini()
         else:
             self.compact = False
             self._manual_full = manual
@@ -2123,6 +2245,9 @@ class Window(QMainWindow):
         ov.place(core.hud.window_bounds(), cfg.get("overlay_pos", "Left"))
         if not ov.isVisible():
             ov.show()
+        elif now - getattr(self, "_ov_front_t", 0) > 5:      # make sure macOS keeps it in front of the game
+            self._ov_front_t = now
+            ov._mac_float()
 
     def refresh_fishing(self, now):
         f = self.fisher
@@ -3545,6 +3670,9 @@ def main(core_module):
     if server is not None:
         win._instance_server = server
         server.newConnection.connect(lambda: (server.nextPendingConnection(), win.bring_back()))
+    # Dock icon clicked while the app is open -> bring the window back (instead of nothing / a second copy)
+    win._reopen = core.on_dock_click(lambda: QTimer.singleShot(0, win.bring_back))
+    core.set_in_dock(True)
     if load and not smoke:
         load.set(60, "Syncing your memory from the website…")
         pulled = sync_down(win)
@@ -3668,6 +3796,22 @@ def main(core_module):
             win.refresh()
             app.processEvents()
             assert win.isVisible() and win.compact, "F9 should bring the corner window back"
+            # the small panel keeps where you put it and its size; Start/Stop never open the full window
+            win.setGeometry(400, 300, 380, 200)
+            win.remember_mini()
+            assert win.cfg.get("mini_geo") == [win.geometry().x(), win.geometry().y(), 380, 200], "panel spot saved"
+            win.mini_stop()
+            assert win.compact, "Stop on the small panel keeps it small"
+            win.set_compact(False, manual=True)
+            win.set_compact(True)
+            assert win.compact and win.geometry().width() == 380 and win.geometry().height() == 200, \
+                "small panel comes back where you left it, at your size"
+            assert isinstance(win.mini, MiniFrame) and win.mini.findChild(QSizeGrip) is not None, "drag + resize grip"
+            # Dock click while the small panel is up: same small panel comes back, never the full window
+            win.showMinimized(); app.processEvents()
+            win.bring_back(); app.processEvents()
+            assert win.compact and not win.isMinimized() and win.isVisible(), "Dock click restores the small panel"
+            assert callable(core.set_in_dock) and callable(core.on_dock_click) and callable(core.roblox_fullscreen)
             win.grab().save(f"{out}-mini.png")
             ld = Loading(os.path.join(core.HERE, "AppIcon.png"), core.APP_LABEL)
             ld.set(60, "Syncing your memory from the website…")

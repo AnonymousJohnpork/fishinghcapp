@@ -4,6 +4,14 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.6.18.1 (2026-11-27): Patch Note 1
+- Dock: the app keeps its Dock icon and white 'open' dot (it only steps out of the Dock while Roblox is full screen and in front)
+- Clicking the Dock icon (or opening the app again) brings back the window that's already open - un-minimised, un-hidden, same small panel - instead of a new or full window
+- On-screen statistics stay visible when you click into Roblox
+- The small top-right panel can be dragged anywhere and resized from its edges/corner, and remembers its spot and size
+- Start/Stop on the small panel never open the full window - only the Full button does
+- Patch notes (vA1.6.18.1) are now real versions: offered on the download page and as in-app updates
+
 ### vA1.6.18 (2026-11-27): Smarter inventory, rod, players, overlay
 - Memory checked and repaired on every start (damaged memory restored from backup, no crash on a damaged database); settings saved all-or-nothing
 - Tension colour read from the bar's left end - works in dim light; readings about 4x faster
@@ -325,6 +333,9 @@ The website shows this from `changelog.json`, which is the source of truth.
 - Finds the HUD in fullscreen or windowed mode; route profiles with per-route tuning
 
 ## Website
+
+### Web.1.3.05 (2026-11-27): Patch-note versions
+- The download page, home page, admin release form and server accept patch-note versions like vA1.6.18.1 (Patch Note 1 for vA1.6.18)
 
 ### Web.1.3.04 (2026-11-27): Dark dashboard
 - New dark statistics dashboard with a sidebar; live readings and session catches kept
