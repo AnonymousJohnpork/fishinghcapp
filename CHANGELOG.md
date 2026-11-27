@@ -4,6 +4,15 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.6.18.4 (2026-11-27): Patch Note #4: floating panel, rod equip, faster storage and drops
+- The small panel is now a floating panel that macOS allows over a full-screen game, and clicking its buttons doesn't switch you away from Roblox (same for the on-screen statistics)
+- Drag-to-move and resize removed from the small panel: Settings > Small panel picks its corner (top/bottom, left/right) and size (Small / Medium / Large)
+- Rod put away: the app presses the rod's own hotbar number once to take it out again - never any other slot, never twice; alerts if that doesn't work (Settings > Fishing rod)
+- The hotbar is never clicked any more (clicking a hotbar slot equips that item - a fish in your hand instead of the rod); drops and storage only use the inventory grid
+- Faster dropping: all unwanted fish are selected and dropped with one press of E, then checked once; anything left is done one at a time
+- Faster boat storage: all keepers are selected and moved with one press of T
+- Safer: nothing is dropped if something else was already selected, fish you keep are never clicked, and the app checks afterwards that every kept fish is still there
+
 ### vA1.6.18.3 (2026-11-27): Patch Note #3: panel on top, Moderation! alerts
 - The small panel and the on-screen statistics stay on top of Roblox when you click into the game (windowed or full screen), also after dragging or resizing the panel
 - Minimising the full window, then going back to Roblox, shows the small panel instead of leaving it stuck in the Dock

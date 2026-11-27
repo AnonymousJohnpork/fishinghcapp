@@ -732,16 +732,18 @@ if core is not None:
     W0 = (0, 0, 1000, 700)
     # x, y of each item's weight label; names the game shows when pointing at it
     ITEMS = {"3.3lb": [(600, 220), "Large Uncommon Weakfish"], "140.8lb": [(660, 220), "Huge Rare Great White Shark"],
-             "0.71b": [(720, 220), "Medium Common Atlantic Menhaden"], "4.5lb": [(340, 668), "Small Common Bluegill"]}
-    state = {"mouse": (0, 0), "sel": None, "hovers": 0}
+             "0.71b": [(720, 220), "Medium Common Atlantic Menhaden"], "4.5lb": [(540, 220), "Small Common Bluegill"]}
+    state = {"mouse": (0, 0), "sel": set(), "hovers": 0, "hot_clicks": 0, "presses": 0}
 
     def fake_ocr(self, frac, scale=2.0, fast=False):
-        if frac == self.INV_AREA:
-            return [("41 units used", (300, 400, 360, 410)), ("/ 100 units", (300, 412, 340, 420))] + \
-                [(k, (x, y, x + 30, y + 9)) for k, ((x, y), _) in ITEMS.items() if y < 600]
+        if frac == self.INV_AREA:                   # the window also reaches over the hotbar (its copies of the fish)
+            return [("41 units used", (300, 400, 360, 410)), ("/ 100 units", (300, 412, 340, 420)),
+                    (f"{len(state['sel'])} selected", (500, 405, 540, 413))] + \
+                [(k, (x, y, x + 30, y + 9)) for k, ((x, y), _) in ITEMS.items()] + \
+                [(k, (300 + 60 * i, 640, 330 + 60 * i, 649)) for i, k in enumerate(ITEMS)]
         if frac == self.HOTBAR_AREA:
             return [("Master Fishing Rod", (200, 640, 280, 650))] + \
-                [(k, (x, y, x + 30, y + 9)) for k, ((x, y), _) in ITEMS.items() if y >= 600]
+                [(k, (300 + 60 * i, 640, 330 + 60 * i, 649)) for i, k in enumerate(ITEMS)]
         mx, my = state["mouse"]                     # pop-up next to the mouse
         for k, ((x, y), nm) in ITEMS.items():
             if abs(mx - (x + 15 - 9 * 0.6)) < 3 and abs(my - (y + 9 + 9 * 1.2)) < 3:
@@ -752,17 +754,22 @@ if core is not None:
         state["mouse"] = (x, y)
         state["hovers"] += 1
 
-    def fake_button(down, x=None, y=None):
+    def fake_button(down, x=None, y=None):       # a click adds the fish to the selection (or takes it out)
         if not down:
-            state["sel"] = state["mouse"] if x is None else (x, y)
+            px, py = state["mouse"] if x is None else (x, y)
+            if py > 574:
+                state["hot_clicks"] += 1             # a hotbar slot: that would EQUIP the item
+            for k, ((ix, iy), _) in ITEMS.items():
+                if abs(px - (ix + 15 - 9 * 0.6)) < 3 and abs(py - (iy + 9 + 9 * 1.2)) < 3:
+                    state["sel"] ^= {k}
 
     class K:
         def set(self, code, down):
             if down and code == core.KEYCODES["E"] and state["sel"]:
-                sx, sy = state["sel"]
-                for k, ((x, y), _) in list(ITEMS.items()):
-                    if abs(sx - (x + 15 - 9 * 0.6)) < 3 and abs(sy - (y + 9 + 9 * 1.2)) < 3:
-                        del ITEMS[k]
+                state["presses"] += 1
+                for k in list(state["sel"]):
+                    ITEMS.pop(k, None)
+                state["sel"] = set()
 
     core.FishIO._ocr_region = fake_ocr
     core.mouse_move, core.mouse_button = fake_move, fake_button
@@ -781,9 +788,11 @@ if core is not None:
     res = fio.manage_inventory(lambda n, record=True: m2.keep(n, ["shark"], record=record),
                                weight="3.3", name="Large Uncommon Weakfish (3.3lb)")
     print("inventory pass:", res, "hovers:", state["hovers"])
-    checks += [("inventory pass: every fish checked, non-keepers dropped (grid + hotbar)",
+    checks += [("inventory pass: every fish checked, non-keepers dropped",
                 sorted(res["dropped"]) == ["Large Uncommon Weakfish (3.3lb)", "Medium Common Atlantic Menhaden",
                                            "Small Common Bluegill"] and set(ITEMS) == {"140.8lb"}),
+               ("inventory pass: all unwanted fish dropped with ONE press of E", state["presses"] == 1),
+               ("inventory pass: the hotbar is never clicked (no fish equipped)", state["hot_clicks"] == 0),
                ("inventory pass: shark kept", any("Shark" in k for k in res["kept"])),
                ("inventory pass: known fish not pointed at (new catch known from the notification)",
                 m2.inv_name("0.7") is None and state["hovers"] <= 2 + 3)]
@@ -792,7 +801,7 @@ if core is not None:                       # two fish share the label '0.7lb': a
     ITEMS.clear()                          # the name remembered for the OTHER one
     ITEMS.update({"0.7lb": [(600, 220), "Small Common Moon Jellyfish"], "0.71b": [(660, 220), "Medium Common Atlantic Menhaden"],
                   "2.2lb": [(720, 220), "Small Common Bluegill"]})
-    state.update({"mouse": (0, 0), "sel": None, "hovers": 0})
+    state.update({"mouse": (0, 0), "sel": set(), "hovers": 0})
     m3 = fm.FishMemory(os.path.join(tempfile.mkdtemp(), "fish_memory.json"))
     m3.set_inv_name("0.7", "Medium Common Atlantic Menhaden")        # learned in an earlier pass
     m3.set_inv_name("2.2", "Small Common Bluegill")
@@ -806,6 +815,16 @@ if core is not None:                       # two fish share the label '0.7lb': a
                 "Medium Common Atlantic Menhaden" in res3["dropped"]),
                ("inventory: an old remembered name is re-checked before dropping",
                 "Small Common Bluegill" in res3["dropped"] and state["hovers"] >= 3)]
+
+if core is not None:                       # something else already selected (e.g. a tile you clicked): drop nothing
+    ITEMS.clear()
+    ITEMS.update({"1.2lb": [(600, 220), "Small Common Atlantic Menhaden"], "2/30": [(660, 220), "Duct Tape"]})
+    state.update({"mouse": (0, 0), "sel": {"2/30"}, "hovers": 0, "presses": 0})
+    m4 = fm.FishMemory(os.path.join(tempfile.mkdtemp(), "fish_memory.json"))
+    A.fish_mem = m4
+    res4 = fio.manage_inventory(lambda n, record=True: m4.keep(n, ["shark"], record=record))
+    checks += [("inventory: something else already selected -> nothing dropped at all", state["presses"] == 0
+                and "1.2lb" in ITEMS and "2/30" in ITEMS and res4["note"] and "selected" in res4["note"])]
 
 if core is not None:                       # keep one of each item, on the REAL inventory picture (2026-11-27)
     _inv = np.array(Image.open(os.path.join(FIX, "inventory_items.png")).convert("RGB"))
@@ -1097,6 +1116,18 @@ if core is not None:                       # the boat storage trip with a script
                 and "366.5lb" in fs["boat"] and "0.7lb" in fs["mine"] and fs["moves"] == 0),
                ("in reach: storage closed with its X, 'click + T' remembered", not fs["open"] and fr["ok"]
                 and book.get(fb["id"])["move"] == "click_t" and fr["boat"] == (82, 1500) and fr["kind"] == "Roll-On Ferry")]
+
+    # two keepers + one to keep with you: both keepers go with ONE press of T
+    NAMES.update({"212.4lb": "Huge Rare Great White Shark", "1.1lb": "Small Common Atlantic Menhaden"})
+    fs.update(open=False, sel=set(), mine={"366.5lb": (262, 205), "1.1lb": (330, 205), "212.4lb": (398, 205)},
+              boat={}, used=72, moves=0, keys=[])
+    fr2 = bio2.store_on_boat(lambda n: bool(n and m3.keep(n, ["shark"], record=False))) if (
+        setattr(book, "current", lambda: book.get(fb["id"])) or True) else None
+    book.current = _cur
+    print("ferry trip 2:", fr2, fs["keys"])
+    checks += [("in reach: two keepers moved with ONE press of T, the menhaden stays and is never clicked",
+                sorted(fr2["moved"]) == ["Huge Rare Great White Shark", "Huge Rare White Shark"]
+                and fs["keys"].count(core.KEYCODES["T"]) == 1 and set(fs["mine"]) == {"1.1lb"} and not fs["open"])]
 
 # ---- 'Moderation!' notification cards (2026-11-27 screenshots)
 import modcards as MC  # noqa: E402
@@ -1504,6 +1535,54 @@ print("rod in hand loop:", _rio.evs, "casts", _rio.casts, "waited", "WAIT_ROD" i
 checks += [("rod in hand: unequipped -> stops casting, alerts 'Rod unequipped', resumes when back in hand",
             "WAIT_ROD" in _states and "Rod unequipped" in _rio.evs and "Rod back in hand" in _rio.evs
             and _rf.state != "WAIT_ROD" and _rio.casts >= 2)]
+
+
+class _EqIO(_RodIO):
+    def __init__(self, seq, works):
+        super().__init__(seq)
+        self.works, self.presses = works, 0
+
+    def equip_rod(self):
+        self.presses += 1
+        if self.works:
+            self.seq = []                              # in hand from now on
+        return self.works
+
+
+def _run_eq(io, n=200):
+    f = fishing.Fisher(App(), io, None)
+    f.start_fishing()
+    t, st = 0.0, []
+    for _k in range(n):
+        t += 0.5
+        f.tick(t)
+        if f.state == "WAITING":
+            f.cast_t = -1e9
+        st.append(f.state)
+    return st
+
+
+_eq1 = _EqIO(["yes", "no", "no"], True)
+_eqs1 = _run_eq(_eq1)
+_eq2 = _EqIO(["yes"] + ["no"] * 60, False)
+_eqs2 = _run_eq(_eq2)
+_eq3 = _EqIO(["yes", "none", "none"] + ["none"] * 30, True)
+_run_eq(_eq3)
+checks += [("rod put away: the app puts it back in hand (one press of its own slot) and keeps fishing",
+            _eq1.presses == 1 and "Rod equipped" in _eq1.evs and "WAIT_ROD" not in _eqs1),
+           ("rod put away and equipping didn't work: pressed once only (a 2nd press would unequip), then waits + alerts",
+            _eq2.presses == 1 and "WAIT_ROD" in _eqs2 and "Rod unequipped" in _eq2.evs),
+           ("no rod in the hotbar at all: nothing is pressed", _eq3.presses == 0),
+           ("rod slot: the '1' next to 910/1000 (or glued '1910/1000'); unknown = None (never guess)",
+            fishing.rod_slot([("Master Fishing Rod", (1057, 1395, 1208, 1413)), ("1", (1083, 1433, 1092, 1450)),
+                              ("910/1000", (1115, 1433, 1190, 1450)), ("2", (1215, 1440, 1225, 1456)),
+                              ("4.0lb", (1270, 1440, 1310, 1456))]) == 1
+            and fishing.rod_slot([("1910/1000", (1083, 1433, 1190, 1450))], 1000) == 1
+            and fishing.rod_slot([("910/1000", (1115, 1433, 1190, 1450))], 1000) is None),
+           ("boat storage: fish in the hotbar under the window are never clicked",
+            [t for t, _ in boats.parse_storage(FERRY + [("4.0lb", (560, 640, 590, 650))], fishing.find_fish_items)["your_fish"]
+             + boats.parse_storage(FERRY + [("4.0lb", (560, 640, 590, 650))], fishing.find_fish_items)["boat_fish"]]
+            == ["366.5lb"])]
 
 # ---- boat storage: smart trips, never a walk with nothing to store
 _bf = fishing.Fisher(App(), IO(), mem)

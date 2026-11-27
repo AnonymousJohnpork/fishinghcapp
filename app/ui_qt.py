@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QApplication, QWidget, QMainWindow, QLabel, QPushButton, QVBoxLayout, QHBoxLayout, QGridLayout, QFrame,
     QListWidget, QListWidgetItem, QStackedWidget, QComboBox, QCheckBox, QSlider, QProgressBar, QScrollArea,
     QMessageBox, QInputDialog, QFileDialog, QSizePolicy, QTextBrowser, QSystemTrayIcon, QMenu,
-    QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView, QLineEdit, QSizeGrip,
+    QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView, QLineEdit,
 )
 
 core = None          # hc_driver module, set by main()
@@ -255,61 +255,6 @@ class SmoothBar(QWidget):
         p.end()
 
 
-class MiniFrame(QFrame):
-    """The small panel: drag it anywhere by its background, resize it from any edge or the corner grip."""
-    EDGE = 7
-
-    def __init__(self, win):
-        super().__init__()
-        self.win = win
-        self.setMouseTracking(True)
-        self._drag = None
-
-    def _edges(self, pos):
-        r, e = self.rect(), self.EDGE
-        ed = Qt.Edges()
-        if pos.x() <= e:
-            ed |= Qt.LeftEdge
-        if pos.x() >= r.width() - e:
-            ed |= Qt.RightEdge
-        if pos.y() <= e:
-            ed |= Qt.TopEdge
-        if pos.y() >= r.height() - e:
-            ed |= Qt.BottomEdge
-        return ed
-
-    def mousePressEvent(self, e):
-        if e.button() != Qt.LeftButton:
-            return super().mousePressEvent(e)
-        handle = self.win.windowHandle()
-        ed = self._edges(e.position().toPoint())
-        if handle is not None and ed and handle.startSystemResize(ed):
-            return
-        if handle is not None and not ed and handle.startSystemMove():
-            return
-        self._drag = e.globalPosition().toPoint() - self.win.frameGeometry().topLeft()   # fallback: move by hand
-
-    def mouseMoveEvent(self, e):
-        if self._drag is not None and e.buttons() & Qt.LeftButton:
-            self.win.move(e.globalPosition().toPoint() - self._drag)
-            return
-        ed = self._edges(e.position().toPoint())
-        shape = Qt.ArrowCursor
-        if ed in (Qt.LeftEdge | Qt.TopEdge, Qt.RightEdge | Qt.BottomEdge):
-            shape = Qt.SizeFDiagCursor
-        elif ed in (Qt.RightEdge | Qt.TopEdge, Qt.LeftEdge | Qt.BottomEdge):
-            shape = Qt.SizeBDiagCursor
-        elif ed & (Qt.LeftEdge | Qt.RightEdge):
-            shape = Qt.SizeHorCursor
-        elif ed & (Qt.TopEdge | Qt.BottomEdge):
-            shape = Qt.SizeVerCursor
-        self.setCursor(shape)
-
-    def mouseReleaseEvent(self, e):
-        self._drag = None
-        super().mouseReleaseEvent(e)
-
-
 class StatsOverlay(QWidget):
     """
     Statistics on top of the game while fishing: clear background, white text with a dark outline so it reads on
@@ -341,9 +286,16 @@ class StatsOverlay(QWidget):
             if w is None:
                 return
             w.setHidesOnDeactivate_(False)
+            try:
+                from AppKit import NSPanel
+                if w.isKindOfClass_(NSPanel):                # non-activating panel: allowed over a full-screen game
+                    w.setStyleMask_(int(w.styleMask()) | (1 << 7))
+                    w.setFloatingPanel_(True)
+            except Exception:  # noqa: BLE001
+                pass
             # CanJoinAllSpaces (1) | Stationary (16) | IgnoresCycle (64) | FullScreenAuxiliary (256)
             w.setCollectionBehavior_(1 | 16 | 64 | 256)
-            w.setLevel_(25)                                  # status-window level: above the game
+            w.setLevel_(101)                                 # pop-up level: above a full-screen game
             w.setIgnoresMouseEvents_(True)
             w.setHasShadow_(False)
             w.orderFrontRegardless()
@@ -690,15 +642,12 @@ class Window(QMainWindow):
         self.setStyleSheet(STYLE)
         self.compact = False
         self._full_geo = None
-        self._mini_save_t = QTimer(self)
-        self._mini_save_t.setSingleShot(True)
-        self._mini_save_t.timeout.connect(self.remember_mini)
         self.front_timer = QTimer(self)
         self.front_timer.timeout.connect(self.check_front)
         self.front_timer.start(800)
 
     def build_mini(self):
-        w = MiniFrame(self)
+        w = QFrame()
         w.setObjectName("mini")
         lay = QVBoxLayout(w)
         lay.setContentsMargins(12, 10, 12, 10)
@@ -748,15 +697,6 @@ class Window(QMainWindow):
         hd.clicked.connect(self.hide_window)
         row.addWidget(hd, 1)
         lay.addLayout(row)
-        grip = QHBoxLayout()
-        grip.setContentsMargins(0, 0, 0, 0)
-        hint = label("Drag to move · edges to resize", "dim")
-        hint.setStyleSheet("font-size:10px;")
-        grip.addWidget(hint, 1)
-        sg = QSizeGrip(w)
-        sg.setToolTip("Drag to resize")
-        grip.addWidget(sg, 0, Qt.AlignRight | Qt.AlignBottom)
-        lay.addLayout(grip)
         return w
 
     # ---------------------------------------------------------------- hide / show (fishing keeps going)
@@ -836,40 +776,29 @@ class Window(QMainWindow):
         else:
             self.hide_window()
 
+    MINI_SIZES = {"Small": (300, 150), "Medium": (340, 168), "Large": (400, 196)}
+    MINI_SPOTS = ("Top right", "Top left", "Bottom right", "Bottom left")
+
     def place_mini(self):
-        """The small panel where you left it (and at the size you gave it); the very top-right the first time."""
-        g = self.cfg.get("mini_geo")
-        if isinstance(g, list) and len(g) == 4 and all(isinstance(v, (int, float)) for v in g):
-            x, y, w, h = (int(v) for v in g)
-            on_screen = any(sc.availableGeometry().intersects(QRect(x, y, w, h)) for sc in QGuiApplication.screens())
-            if on_screen and w >= 260 and h >= 150:
-                self.setGeometry(x, y, w, h)
-                return
-        self.resize(340, 168)
+        """The small panel at the corner and size chosen in Settings (top right, medium by default)."""
+        w, h = self.MINI_SIZES.get(self.cfg.get("mini_size"), self.MINI_SIZES["Medium"])
+        self.setMinimumSize(w, h)
+        self.setMaximumSize(w, h)
+        self.resize(w, h)
         self.pin_corner()
 
-    def remember_mini(self):
-        if self.compact and self.isVisible():
-            g = self.geometry()
-            geo = [g.x(), g.y(), g.width(), g.height()]
-            if self.cfg.get("mini_geo") != geo:
-                self.cfg["mini_geo"] = geo
-                self.save_config()
-
-    def moveEvent(self, e):
-        super().moveEvent(e)
-        if getattr(self, "compact", False):
-            self._mini_save_t.start(400)
-
-    def resizeEvent(self, e):
-        super().resizeEvent(e)
-        if getattr(self, "compact", False) and hasattr(self, "_mini_save_t"):
-            self._mini_save_t.start(400)
-
     def pin_corner(self):
-        """Corner window flush against the very top-right of the screen (just under the menu bar)."""
+        """The small panel flush in the chosen corner of the screen (under the menu bar at the top)."""
         geo = (self.screen() or QGuiApplication.primaryScreen()).availableGeometry()
-        self.move(geo.x() + geo.width() - self.width(), geo.y())
+        spot = self.cfg.get("mini_pos") if self.cfg.get("mini_pos") in self.MINI_SPOTS else "Top right"
+        x = geo.x() if "left" in spot else geo.x() + geo.width() - self.width()
+        y = geo.y() if spot.startswith("Top") else geo.y() + geo.height() - self.height()
+        self.move(x, y)
+
+    def set_mini_look(self, key, value):
+        self.set_cfg(key, value)
+        if self.compact:
+            self.place_mini()
 
     def mini_start(self):
         if self.cfg.get("mode") == "Fishing":
@@ -955,8 +884,7 @@ class Window(QMainWindow):
             self.views.setCurrentIndex(1)
             if self.isMinimized():                   # minimised to the Dock: the small panel goes on screen
                 self.showNormal()
-            self.set_frameless(True)                 # no title bar (close/minimise buttons) in the corner
-            self.setMinimumSize(260, 150)
+            self.set_frameless(True)                 # floating panel, no title bar, in the corner
             self.place_mini()
             QTimer.singleShot(80, self.refloat)      # on top of the game straight away
         else:
@@ -964,6 +892,8 @@ class Window(QMainWindow):
             self._manual_full = manual
             self.full_root.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
             self.views.setCurrentIndex(0)
+            self.setMinimumSize(0, 0)
+            self.setMaximumSize(16777215, 16777215)
             self.set_frameless(False)
             QTimer.singleShot(80, self.apply_fullscreen_overlay)   # full window: back to a normal floating level
             if self._full_geo:
@@ -974,7 +904,15 @@ class Window(QMainWindow):
     def set_frameless(self, on):
         if bool(self.windowFlags() & Qt.FramelessWindowHint) == on:
             return
-        self.setWindowFlag(Qt.FramelessWindowHint, on)   # Qt rebuilds the window, so show it again
+        # the small panel is a floating TOOL panel (a macOS panel that can sit over a full-screen game and be
+        # clicked without switching you away from Roblox); the full window is a normal window again
+        flags = self.windowFlags() & ~(Qt.FramelessWindowHint | Qt.Tool)
+        if on:
+            flags |= Qt.FramelessWindowHint | Qt.Tool | Qt.WindowStaysOnTopHint
+        elif not self.cfg.get("always_on_top", True):
+            flags &= ~Qt.WindowStaysOnTopHint
+        self.setAttribute(Qt.WA_MacAlwaysShowToolWindow, on)   # don't hide when Roblox is the active app
+        self.setWindowFlags(flags)                    # Qt rebuilds the window, so show it again
         if not getattr(self, "hidden_mode", False):
             self.show()
         QTimer.singleShot(60, self.apply_fullscreen_overlay)
@@ -1861,6 +1799,8 @@ class Window(QMainWindow):
                            "unequipped while fishing. It learns what 'in hand' looks like every time you catch a fish; "
                            "the buttons below teach it faster (have Roblox showing your hotbar).", "dim", wrap=True))
         rl.addWidget(self.flag("Wait for the rod to be equipped, alert if it's unequipped", "rod_wait"))
+        rl.addWidget(self.flag("Put the rod back in my hands if it's unequipped (presses only the rod's own hotbar "
+                               "number, once)", "rod_equip"))
         rrow = QHBoxLayout()
         b_in = QPushButton("It's in my hand")
         b_in.clicked.connect(lambda: self.teach_rod(True))
@@ -2584,10 +2524,18 @@ class Window(QMainWindow):
         top.setChecked(self.cfg.get("always_on_top", True))
         top.toggled.connect(self.set_on_top)
         vl.addWidget(top)
-        mn = self.flag("Shrink to the top-right corner while Roblox is in front", "mini_on_roblox")
+        mn = self.flag("Shrink to a small panel while Roblox is in front", "mini_on_roblox")
         mn.setToolTip("A small status card (state, fish/speed, Start/Stop) sits in the corner while you play; "
                       "click it to get the full window back")
         vl.addWidget(mn)
+        r = QHBoxLayout()
+        r.addWidget(label("Small panel:"))
+        r.addWidget(self.combo(list(self.MINI_SPOTS), self.cfg.get("mini_pos", "Top right"),
+                               lambda v: self.set_mini_look("mini_pos", v)))
+        r.addWidget(self.combo(list(self.MINI_SIZES), self.cfg.get("mini_size", "Medium"),
+                               lambda v: self.set_mini_look("mini_size", v)))
+        r.addStretch(1)
+        vl.addLayout(r)
         fs = QCheckBox("Show over fullscreen Roblox (hides the Dock icon)")
         fs.setToolTip("The window appears on top of fullscreen Roblox and on every Space, so clicking it never "
                       "switches you away from the game")
@@ -3052,7 +3000,7 @@ class Window(QMainWindow):
 
     SYNC_SETTINGS = ("keep_fish", "drop_enabled", "reel_with", "reel_style", "cast_hold", "fish_pause",
                      "fish_recast_s", "inv_check", "inv_warn_pct", "rod_warn_pct", "learn_cast", "mod_watch",
-                     "mod_keywords", "mod_pause", "mini_on_roblox", "keys", "notify", "boat_store",
+                     "mod_keywords", "mod_pause", "mini_on_roblox", "mini_pos", "mini_size", "rod_equip", "keys", "notify", "boat_store",
                      "boat_store_what", "boat_warn_pct")
 
     def full_snapshot(self):
@@ -3817,17 +3765,20 @@ def main(core_module):
             win.refresh()
             app.processEvents()
             assert win.isVisible() and win.compact, "F9 should bring the corner window back"
-            # the small panel keeps where you put it and its size; Start/Stop never open the full window
-            win.setGeometry(400, 300, 380, 200)
-            win.remember_mini()
-            assert win.cfg.get("mini_geo") == [win.geometry().x(), win.geometry().y(), 380, 200], "panel spot saved"
+            # the small panel sits in the corner / at the size chosen in Settings; Start/Stop never open the full window
+            win.set_mini_look("mini_size", "Large")
+            assert win.width() == 400 and win.height() == 196, "panel size from Settings"
+            win.set_mini_look("mini_pos", "Bottom left")
+            _ag = (win.screen() or QGuiApplication.primaryScreen()).availableGeometry()
+            assert win.x() == _ag.x() and win.y() + win.height() == _ag.y() + _ag.height(), "panel corner from Settings"
+            win.set_mini_look("mini_pos", "Top right"); win.set_mini_look("mini_size", "Medium")
             win.mini_stop()
             assert win.compact, "Stop on the small panel keeps it small"
-            win.set_compact(False, manual=True)
-            win.set_compact(True)
-            assert win.compact and win.geometry().width() == 380 and win.geometry().height() == 200, \
-                "small panel comes back where you left it, at your size"
-            assert isinstance(win.mini, MiniFrame) and win.mini.findChild(QSizeGrip) is not None, "drag + resize grip"
+            assert bool(win.windowFlags() & Qt.Tool) and bool(win.windowFlags() & Qt.WindowStaysOnTopHint), \
+                "small panel is a floating tool panel"
+            win.set_compact(False, manual=True); app.processEvents()
+            assert not (win.windowFlags() & Qt.Tool), "full window is a normal window again"
+            win.set_compact(True); app.processEvents()
             # Dock click while the small panel is up: same small panel comes back, never the full window
             win.showMinimized(); app.processEvents()
             win.bring_back(); app.processEvents()

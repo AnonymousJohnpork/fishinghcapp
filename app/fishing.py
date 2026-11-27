@@ -781,6 +781,34 @@ def parse_uses(lines, prefer_max=None):
 
 
 
+def rod_slot(lines, prefer_max=None):
+    """
+    The hotbar slot number of the fishing rod (the small '1' left of its '910/1000'), or None if it can't be told
+    for sure - the app then never presses a number (pressing the wrong one would take out another item).
+    """
+    _name, cur, mx, b = parse_uses(lines, prefer_max)
+    if b is None:
+        return None
+    h = max(6, b[3] - b[1])
+    for t, bb in lines:                               # '1910/1000': the slot number glued on
+        raw = (t or "").strip()
+        if bb == b:
+            m = re.match(r"^([1-9])\s*([0-9]{1,4})\s*/", raw)
+            if m and int(m.group(2)) == cur:
+                return int(m.group(1))
+    best = None
+    for t, bb in lines:
+        raw = (t or "").strip().translate(str.maketrans("lI|i", "1111"))
+        if not re.fullmatch(r"[1-9]", raw):
+            continue
+        cy, by = (bb[1] + bb[3]) / 2, (b[1] + b[3]) / 2
+        gap = b[0] - bb[2]
+        if abs(cy - by) <= h * 1.2 and -h * 0.3 <= gap <= h * 4:
+            if best is None or gap < best[0]:
+                best = (gap, int(raw))
+    return best[1] if best else None
+
+
 def _nm(t):
     return re.sub(r"[^a-z]", "", (t or "").lower())
 
@@ -1266,6 +1294,7 @@ class Fisher(threading.Thread):
                 self._rod_chk_t = now
                 st = self.io.rod_in_hand() if hasattr(self.io, "rod_in_hand") else None
                 if st != "no" and st != "none":
+                    self._equip_tried = False
                     self.io.event("Rod back in hand", "Your fishing rod is equipped again - fishing.", quiet=True)
                     self.state, self._rod_no = "CASTING", 0
             return
@@ -1277,9 +1306,19 @@ class Fisher(threading.Thread):
             self._rod_no = getattr(self, "_rod_no", 0) + 1 if st in ("no", "none") else 0
             if st == "yes":
                 self._rod_seen = True
+                self._equip_tried = False
             if self._rod_no == 1:
                 self._rod_chk_t = now - 14                 # look again in a second
                 return
+            if self._rod_no >= 2 and st == "no" and cfg.get("rod_equip", True) and hasattr(self.io, "equip_rod") \
+                    and not getattr(self, "_equip_tried", False):
+                self._equip_tried = True                   # one press per time it's put away (a 2nd would unequip)
+                self.status = "Putting the fishing rod back in your hands"
+                if self.io.equip_rod():
+                    self._rod_no, self._rod_seen = 0, True
+                    self.io.event("Rod equipped", "Your fishing rod was put away - the app put it back in your "
+                                  "hands (its own hotbar slot) and carries on.", quiet=True)
+                    return
             if self._rod_no >= 2:
                 what = "isn't in your hotbar" if st == "none" else "isn't in your hands"
                 if getattr(self, "_rod_seen", False):

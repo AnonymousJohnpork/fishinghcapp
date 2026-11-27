@@ -212,7 +212,10 @@ def parse_storage(lines, find_fish):
         m = re.search(r"(\d+)\s*selected", t or "", re.I)
         if m:
             out["boat_sel" if b[0] >= out["split"] else "your_sel"] = int(m.group(1))
+    bottom = max((b[3] for b, _ in used), default=None)    # nothing below 'units used' (the hotbar) is clicked
     for t, b in find_fish(lines):
+        if bottom is not None and b[1] > bottom + 30:
+            continue
         (out["boat_fish"] if b[0] >= out["split"] else out["your_fish"]).append((t, b))
     return out
 

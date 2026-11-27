@@ -65,7 +65,7 @@ def load_modules():
     import route_memory as _route_memory
     learn, route_memory = _learn, _route_memory
 
-APP_VERSION = "vA1.6.18.3"
+APP_VERSION = "vA1.6.18.4"
 RELEASE_STAGE = "Alpha"          # shown next to the version; APP_VERSION itself stays plain for update checks
 APP_LABEL = f"{APP_VERSION} {RELEASE_STAGE}"
 
@@ -225,6 +225,7 @@ DEFAULT_CONFIG = {
     "overlay_pos": "Left",            # Left / Right / Top
     "overlay_size": "Medium",         # Small / Medium / Large
     "overlay_backdrop": False,        # a faint dark backdrop behind the text (off = clear)
+    "rod_equip": True,                # rod unequipped: put it back in your hands (its own hotbar slot only)
     "rod_wait": True,                 # don't cast until the fishing rod is in your hands; alert if it's unequipped
     "keep_one_items": True,           # keep ONE of each item below, drop extra copies
     "keep_one_list": ["Box of Batteries", "PVC Pipe", "Tape", "Fertilizer"],
@@ -376,9 +377,21 @@ def float_over_fullscreen(win_id, on=True, top=False):
         if w is None:
             return False
         w.setHidesOnDeactivate_(False)
-        # CanJoinAllSpaces (1) | Stationary (16) | FullScreenAuxiliary (256)
-        w.setCollectionBehavior_(((1 | 16 | 256) if top else (1 | 256)) if on else 0)
-        w.setLevel_((25 if top else 3) if on else 0)
+        if top:
+            try:
+                from AppKit import NSPanel
+                if w.isKindOfClass_(NSPanel):
+                    # a non-activating floating panel: macOS lets it sit over another app's full-screen Space,
+                    # and clicking its buttons doesn't switch you away from Roblox
+                    w.setStyleMask_(int(w.styleMask()) | (1 << 7))      # NSWindowStyleMaskNonactivatingPanel
+                    w.setFloatingPanel_(True)
+                    w.setBecomesKeyOnlyIfNeeded_(True)
+                    w.setWorksWhenModal_(True)
+            except Exception:  # noqa: BLE001
+                pass
+        # CanJoinAllSpaces (1) | Stationary (16) | IgnoresCycle (64) | FullScreenAuxiliary (256)
+        w.setCollectionBehavior_(((1 | 16 | 64 | 256) if top else (1 | 256)) if on else 0)
+        w.setLevel_((101 if top else 3) if on else 0)            # 101 = pop-up level: above a full-screen game
         if on and top:
             w.orderFrontRegardless()
         return True
@@ -395,7 +408,7 @@ def keep_in_front(win_id):
             return False
         if w.isMiniaturized():
             w.deminiaturize_(None)                     # minimised into the Dock: the panel belongs on screen
-        elif w.isVisible() and w.isOnActiveSpace() and int(w.level()) >= 25:
+        elif w.isVisible() and w.isOnActiveSpace() and int(w.level()) >= 101:
             return False
         float_over_fullscreen(win_id, True, top=True)
         return True
@@ -615,6 +628,37 @@ class FishIO:
         self._last_hotbar = (lines, img, reg)
         return lines, img
 
+    def _in_hotbar(self, b):
+        """Is this screen box in the hotbar strip at the bottom (never clicked)?"""
+        try:
+            win = hud.window_bounds()
+            return (b[1] + b[3]) / 2 >= win[1] + win[3] * self.HOTBAR_AREA[1]
+        except Exception:
+            return False
+
+    def equip_rod(self):
+        """
+        The rod is in the hotbar but not in your hands: press ITS slot number once (the '1' next to '910/1000') and
+        check. Never presses any other slot, never presses when the slot can't be read, and never twice (pressing
+        the rod's number again would put it away). True if the rod is in hand afterwards.
+        """
+        import fishing
+        lines, _img = self.hotbar_look()
+        if lines is None:
+            return False
+        if fishing.rod_in_hand_text(lines, getattr(self, "_rod_max", None)) == "yes":
+            return True
+        slot = fishing.rod_slot(lines, getattr(self, "_rod_max", None))
+        if slot is None:
+            self._inv_log("rod: slot number not readable - not equipping")
+            return False
+        focus_roblox()
+        self._key(KEYCODES[str(slot)])
+        time.sleep(0.6)
+        st = self.rod_in_hand()
+        self._inv_log(f"rod: pressed {slot} to equip ->", st)
+        return st == "yes"
+
     def read_rod_state(self):
         """(rod name, uses left, max uses) from the hotbar: the rod's name and the '80/100' in its slot."""
         import fishing
@@ -763,10 +807,9 @@ class FishIO:
             pass
 
     def _inv_scan(self):
-        """Text in the inventory window + the hotbar strip at the bottom (caught fish often land in the hotbar)."""
-        grid = self._ocr_region(self.INV_AREA, 1.5)          # the fast model can't read the small labels
-        bar = self._ocr_region(self.HOTBAR_AREA, 2.0)
-        return grid + [ln for ln in bar if not any(ln[0] == g[0] and abs(ln[1][1] - g[1][1]) < 6 for g in grid)]
+        """Text in the inventory window (the grid only: the hotbar shows the same items, and clicking a hotbar slot
+        would equip that item)."""
+        return [(t, b) for t, b in self._ocr_region(self.INV_AREA, 1.5) if not self._in_hotbar(b)]
 
     INV_AREA = (0.15, 0.12, 0.95, 0.86)
     HOTBAR_AREA = (0.18, 0.82, 0.82, 1.0)
@@ -858,7 +901,9 @@ class FishIO:
                 out["note"] = "The inventory didn't open (no 'units used' seen) - nothing dropped"
                 self._inv_log("drop: inventory not seen; text:", [t for t, _ in lines][:20])
                 return out
-            lines = lines + self._ocr_region(self.HOTBAR_AREA, 2.0)
+            # only the inventory GRID is ever clicked: clicking a hotbar slot EQUIPS that item (a fish in your hand
+            # instead of the rod). The hotbar shows the same items as the grid, so nothing is missed.
+            lines = [(t, b) for t, b in lines if not self._in_hotbar(b)]
             static = list(lines)                                            # labels before any hovering
             if keep_one:
                 self._keep_one_each(keep_one, lines, out)
@@ -872,25 +917,21 @@ class FishIO:
                     return decide(nm, first)
                 except TypeError:
                     return decide(nm)
-            done = []                                                       # boxes already handled this pass
-            unreadable = set()                                              # weights whose name couldn't be read
-            kept_w = set()
+            # 1) judge every fish first (nothing is clicked while reading names), 2) drop all the unwanted ones in
+            # ONE go: click each (they're added to the selection), one press of E, one check. Fish to keep are
+            # never clicked; nothing is dropped if anything else was already selected.
+            kept_w, plan = set(), []
             hovered = 0
-            for _ in range(40):
-                items = [(t, b) for t, b in fishing.find_fish_items(lines)
-                         if not any(abs(b[0] - c[0]) < 12 and abs(b[1] - c[1]) < 12 for c in done)]
-                if not items:
-                    break
-                if not done and not out["kept"] and not out["dropped"]:
-                    self._inv_log("drop pass:", len(items), "fish:", [t for t, _ in items])
-                t_, b = items[0]
+            items = fishing.find_fish_items(lines)
+            self._inv_log("drop pass:", len(items), "fish:", [t for t, _ in items])
+            for t_, b in items:
                 w = fishing.weight_of(t_)
                 h = max(6, b[3] - b[1])
                 hx, hy = (b[0] + b[2]) / 2 - h * 0.6, b[3] + h * 1.2               # into the item's picture
                 # A name remembered by weight label is enough to KEEP a fish. To DROP one, the name must be certain:
                 # read fresh from its pop-up - or straight from the catch notification (last 2 min) when no other fish
                 # in the inventory has the same weight label. Two fish can share a label like '0.7lb'.
-                same_w = sum(1 for x, _ in fishing.find_fish_items(lines) if fishing.weight_of(x) == w)
+                same_w = sum(1 for x, _ in items if fishing.weight_of(x) == w)
                 nm, age, src = mem.inv_entry(w) if mem else (None, None, None)
                 if nm and same_w > 1:
                     nm = None                                              # ambiguous: read this one's own name
@@ -905,45 +946,14 @@ class FishIO:
                         mem.set_inv_name(w, nm)
                 verdict = judge(nm, first) if nm else None
                 self._inv_log(f"item {t_}: {nm!r} ({'read' if first else 'known'}) keep={verdict}")
-                done.append(b)
                 if verdict is False:
-                    mouse_move(hx, hy)
-                    time.sleep(0.03)
-                    mouse_button(True, hx, hy)
-                    time.sleep(0.04)
-                    mouse_button(False, hx, hy)                            # select it
-                    time.sleep(0.08)
-                    self._key(self.code("drop"))                           # E = drop selected
-                    time.sleep(0.22)
-                    after = self._inv_scan()
-                    still = [x for x, bb in fishing.find_fish_items(after)
-                             if fishing.weight_of(x) == w and abs(bb[0] - b[0]) < 10 and abs(bb[1] - b[1]) < 10]
-                    if still:
-                        out["failed"].append(nm)
-                        self._inv_log("  drop didn't work - still there")
-                    else:
-                        out["dropped"].append(nm)
-                        if mem:
-                            mem.forget_inv_name(w)
-                        self._inv_log("  dropped")
-                        done = []                                           # the grid may have shifted: re-check
-                        for x, bb in fishing.find_fish_items(after):        # (fish already judged stay judged)
-                            wx = fishing.weight_of(x)
-                            nx = mem.inv_name(wx) if mem else None
-                            if wx in unreadable:
-                                done.append(bb)
-                            elif nx and judge(nx, False) is not False:
-                                done.append(bb)
-                                if wx not in kept_w:
-                                    kept_w.add(wx)
-                                    out["kept"].append(nx)
-                    lines = after
+                    plan.append((t_, b, w, hx, hy, nm))
                 else:
-                    if w not in kept_w:
+                    if w not in kept_w:                                    # kept - or unreadable: never dropped
                         kept_w.add(w)
                         out["kept"].append(nm or "?")
-                    if not nm:
-                        unreadable.add(w)
+            if plan:
+                self._drop_plan(plan, items, out, mem)
             if not out["kept"] and not out["dropped"] and not out["failed"]:
                 out["note"] = ("No fish found in the inventory or hotbar (looked for weights like '3.3lb'). "
                                "Screenshot saved as debug-inventory.png in the app's folder.")
@@ -960,6 +970,105 @@ class FishIO:
         finally:
             time.sleep(0.05)
             self._key(self.code("inventory"))                              # G = close inventory
+
+    @staticmethod
+    def _selected(lines):
+        """The 'N selected' count under the inventory (None if it can't be read)."""
+        import re
+        for t, _ in lines:
+            m = re.search(r"(\d+)\s*selected", t or "", re.I)
+            if m:
+                return int(m.group(1))
+        return None
+
+    def _drop_plan(self, plan, items, out, mem):
+        """
+        Drop the fish in `plan` [(text, box, weight, x, y, name)]. Fast path: click them all, press E once, check
+        once. Anything still there is tried one at a time. Checks before pressing E that ONLY these fish are
+        selected, and afterwards that every fish you keep is still there (alerts if not).
+        """
+        import fishing
+        from collections import Counter
+        keep_count = Counter(fishing.weight_of(x) for x, _ in items) - Counter(p[2] for p in plan)
+        pre = self._selected(self._ocr_region(self.INV_AREA, 1.5))
+        if pre:                                                     # something else is already selected
+            out["note"] = "Something was already selected in your inventory - nothing dropped (to be safe)"
+            out["failed"] += [p[5] for p in plan]
+            self._inv_log("drop:", out["note"])
+            return
+
+        def click(x, y):
+            mouse_move(x, y)
+            time.sleep(0.02)
+            mouse_button(True, x, y)
+            time.sleep(0.03)
+            mouse_button(False, x, y)
+
+        def gone(after, p):
+            return not any(fishing.weight_of(x) == p[2] and abs(bb[0] - p[1][0]) < 10 and abs(bb[1] - p[1][1]) < 10
+                           for x, bb in fishing.find_fish_items(after))
+
+        left = list(plan)
+        if len(left) > 1 and pre == 0:
+            for p in left:
+                click(p[3], p[4])
+                time.sleep(0.05)
+            n = self._selected(self._ocr_region(self.INV_AREA, 1.5))
+            if n is not None and n <= len(left):                    # only fish to drop are selected
+                self._key(self.code("drop"))                        # E = drop selected (all at once)
+                after, t0 = [], time.time()
+                while time.time() - t0 < 0.9:
+                    time.sleep(0.12)
+                    after = self._inv_scan()
+                    if all(gone(after, p) for p in left):
+                        break
+                done = [p for p in left if gone(after, p)]
+                left = [p for p in left if p not in done]
+                for p in done:
+                    out["dropped"].append(p[5])
+                    if mem:
+                        mem.forget_inv_name(p[2])
+                self._inv_log(f"drop: {len(done)} dropped in one go, {len(left)} left")
+                if left and self._selected(after):                  # something stayed selected: un-select it
+                    for p in left:
+                        click(p[3], p[4])
+                    time.sleep(0.05)
+        for p in left:                                              # one at a time (positions re-read each time)
+            now = self._inv_scan()
+            here = [(x, bb) for x, bb in fishing.find_fish_items(now) if fishing.weight_of(x) == p[2]]
+            if not here:
+                out["dropped"].append(p[5])
+                continue
+            x_, bb = min(here, key=lambda q: abs(q[1][0] - p[1][0]) + abs(q[1][1] - p[1][1]))
+            h = max(6, bb[3] - bb[1])
+            hx, hy = (bb[0] + bb[2]) / 2 - h * 0.6, bb[3] + h * 1.2
+            if len(here) > 1 and (abs(bb[0] - p[1][0]) > 10 or abs(bb[1] - p[1][1]) > 10):
+                out["failed"].append(p[5])                          # moved and another has the same label: unsure
+                continue
+            click(hx, hy)
+            time.sleep(0.06)
+            n = self._selected(self._ocr_region(self.INV_AREA, 1.5))
+            if n is not None and n != 1:
+                click(hx, hy)                                       # not just this fish: un-select, don't drop
+                out["failed"].append(p[5])
+                self._inv_log(f"drop: {n} selected instead of 1 - skipped {p[5]!r}")
+                continue
+            self._key(self.code("drop"))
+            time.sleep(0.2)
+            after = self._inv_scan()
+            if not any(fishing.weight_of(x) == p[2] and abs(b2[0] - bb[0]) < 10 and abs(b2[1] - bb[1]) < 10
+                       for x, b2 in fishing.find_fish_items(after)):
+                out["dropped"].append(p[5])
+                if mem:
+                    mem.forget_inv_name(p[2])
+            else:
+                out["failed"].append(p[5])
+        final = Counter(fishing.weight_of(x) for x, _ in fishing.find_fish_items(self._inv_scan()))
+        lost = [w for w, c in keep_count.items() if c > 0 and final.get(w, 0) < c]
+        if lost:                                                    # should never happen - but say so if it does
+            out["note"] = f"A fish you keep may have gone missing ({', '.join(w + 'lb' for w in lost)}) - check your inventory"
+            self._inv_log("drop: KEEPER MISSING", lost)
+        self._inv_log("drop:", len(out["dropped"]), "dropped,", len(out["failed"]), "failed")
 
     def _keep_one_each(self, names, lines, out):
         """
@@ -1145,6 +1254,61 @@ class FishIO:
             order = ("click_t", "drag", "click", "double")
             tries = [method] + [m for m in order if m != method] if method in order else list(order)
             checked = []
+            # fast path: read which fish go (names), click them all, ONE press of T, one check. Fish that stay are
+            # never clicked; skipped if anything is already selected. Whatever didn't move goes one at a time below.
+            plan, mine0 = [], list(st["your_fish"])
+            if method in (None, "click_t") and st.get("your_sel") == 0 and len(mine0) > 1:
+                for t_, b in mine0:
+                    h = max(6, b[3] - b[1])
+                    hx, hy = (b[0] + b[2]) / 2 - h * 0.6, b[3] + h * 1.2
+                    w = fishing.weight_of(t_)
+                    same_w = sum(1 for x, _ in mine0 if fishing.weight_of(x) == w)
+                    name = mem.inv_name(w) if mem and same_w == 1 else None
+                    if not name:
+                        mouse_move(hx, hy)
+                        name = self._read_tip(hx, hy, static, mem, weight=w)
+                        if name and mem and same_w == 1:
+                            mem.set_inv_name(w, name)
+                    if decide(name):
+                        plan.append((t_, b, w, hx, hy, name))
+                    else:
+                        self._inv_log(f"boat: {t_} {name!r} stays with you")
+            if len(plan) > 1:
+                for p in plan:
+                    mouse_click(p[3], p[4])
+                    time.sleep(0.05)
+                mouse_move(*rest)
+                st = self._storage()
+                if st["open"] and st.get("your_sel") is not None and st["your_sel"] <= len(plan):
+                    self._key(self.code("transfer"))                               # T = all of them at once
+                    t0 = time.time()
+                    while time.time() - t0 < 1.2:
+                        time.sleep(0.15)
+                        st = self._storage()
+                        if not st["open"] or not any(fishing.weight_of(x) == p[2] and abs(bb[0] - p[1][0]) < 10
+                                                     and abs(bb[1] - p[1][1]) < 10
+                                                     for p in plan for x, bb in st["your_fish"]):
+                            break
+                    left = [p for p in plan if any(fishing.weight_of(x) == p[2] for x, _ in st["your_fish"])]
+                    for p in plan:
+                        if p not in left:
+                            out["moved"].append(p[5] or p[0])
+                            if mem:
+                                mem.forget_inv_name(p[2])
+                    if len(left) < len(plan):
+                        method = "click_t"
+                        tries = ["click_t"] + [m for m in tries if m != "click_t"]
+                    self._inv_log(f"boat: {len(plan) - len(left)} moved in one go (click + T), {len(left)} left")
+                    if not left:
+                        mine_left = [x for x, _ in st["your_fish"]]
+                        checked = [bb for _x, bb in st["your_fish"]]                # only fish that stay are left
+                        self._inv_log("boat: staying with you:", mine_left)
+                elif st["open"] and st.get("your_sel"):
+                    for p in plan:                                                 # un-select, go one at a time
+                        mouse_click(p[3], p[4])
+                    mouse_move(*rest)
+                    time.sleep(0.1)
+                    st = self._storage()
             for _ in range(25):
                 if not still_ok():
                     break
@@ -2880,7 +3044,7 @@ GUIDE = [
     ("i", ("Nearby players", "While fishing (auto or manual) it reads the name tags floating above other players every few seconds - only in the 3D part of the screen, not the chat or player list - and checks them against the player list. A player has to be seen twice in a row before you're alerted (phone + Mac), and the same player won't alert you again for 5 minutes. Your own name and any friends you list are ignored. You can also have it pause fishing while someone is around (Settings > Nearby players).")),
     ("i", ("Telegram alerts", "Free phone alerts with no daily limit, through your own Telegram bot. In Telegram open @BotFather, send /newbot, copy the token into Settings > Phone notifications and press Connect; then open your bot, press Start and press Connect again. You can send alerts to Telegram, ntfy or both. The token stays on this Mac (config.json, readable only by you) and alerts go straight to Telegram, not through your website.")),
     ("i", ("On-screen statistics", "While fishing, your stats float on top of the game: catches, per hour, a tension bar in the game's colours, kept / dropped / got away, when the next keeper and the next shark are likely, rod uses and inventory space - and a red line when a player is nearby. Clear background with outlined text so it reads on any scenery; clicks go straight through to the game. Only shown while Roblox is in front. Settings > On-screen statistics: where, text size, an optional faint backdrop.")),
-    ("i", ("Fishing rod in hand", "The app won't cast until your fishing rod is in your hands, and alerts you (phone + Mac) if it gets unequipped while fishing - then waits and carries on once it's back. It learns what 'in hand' looks like from your hotbar every time you catch a fish; Settings > Fishing rod has buttons to teach it straight away. Rod durability is read from the rod's own slot, a number that doesn't make sense is re-read before it counts (no false 'Rod broken'), and uses per catch is worked out over the whole stretch since the last repair.")),
+    ("i", ("Fishing rod in hand", "The app won't cast until your fishing rod is in your hands. If it gets put away, the app presses the rod's OWN hotbar number once to take it out again (never any other slot, never twice - Settings > Fishing rod); if that doesn't work it alerts you (phone + Mac), waits and carries on once it's back. Nothing else in the hotbar is ever clicked or equipped. It learns what 'in hand' looks like from your hotbar every time you catch a fish; Settings > Fishing rod has buttons to teach it straight away. Rod durability is read from the rod's own slot, a number that doesn't make sense is re-read before it counts (no false 'Rod broken'), and uses per catch is worked out over the whole stretch since the last repair.")),
     ("i", ("Items: keep one of each", "When it sorts the inventory it also keeps ONE Box of Batteries, PVC Pipe, Tape and Fertilizer (change the list in Settings) and drops extra copies. Items only show a picture, so it groups tiles with the same picture, learns each picture's name once by pointing at it, and drops extras one at a time - checking one copy is always left. The hotbar shows the same items as the inventory, so it isn't counted twice.")),
     ("i", ("Smarter dropping and storage", "A fish on your keep list is never dropped by a guess: a remembered name can keep a fish, but to drop one the app reads that fish's own name (or uses the catch notification when no other fish has the same weight label), and checks the name pop-up belongs to that fish. Keep-list words also match rarity words like 'Rare' or 'Legendary'. Boat storage 'Smart' mode learns how much space a catch takes and goes when you're about 2 catches from full, past your warning level, or with several keepers waiting - never a walk with nothing to store.")),
     ("i", ("Memory check", "Every time the app starts it checks its learned memory: bad values are fixed, a damaged record is kept aside and the last good backup (taken every 30 minutes) is used, and a damaged database file is moved aside instead of crashing the app. You see a short note when it fixed something. Memory downloaded from your website is checked the same way.")),
