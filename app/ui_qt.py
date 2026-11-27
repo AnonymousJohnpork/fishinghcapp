@@ -563,7 +563,7 @@ class Window(QMainWindow):
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Warning)
         box.setWindowTitle("Update didn't install")
-        box.setText(f"The last update couldn't replace the app, so you're still on {core.APP_VERSION}.")
+        box.setText(f"The last update couldn't replace the app, so you're still on {core.version_label(core.APP_VERSION)}.")
         box.setInformativeText("Easiest fix: download the latest version from your website, open the .dmg and drag "
                                "CH Fishing into Applications (replace the old one). Your memory and settings stay.")
         box.setDetailedText(tail)
@@ -629,7 +629,7 @@ class Window(QMainWindow):
         names_ = QVBoxLayout()
         names_.setSpacing(0)
         names_.addWidget(label("CH Fishing", "brandname"))
-        names_.addWidget(label(core.APP_VERSION, "dim"))
+        names_.addWidget(label(core.version_label(core.APP_VERSION), "dim"))
         head.addLayout(names_, 1)
         sl_.addLayout(head)
         self.nav = QListWidget()
@@ -2546,7 +2546,7 @@ class Window(QMainWindow):
 
         v, vl = card("App")
         r = QHBoxLayout()
-        r.addWidget(label(f"Version {core.APP_VERSION}"))
+        r.addWidget(label(f"Version {core.version_label(core.APP_VERSION)}"))
         r.addWidget(label(core.RELEASE_STAGE.upper(), "tag"))
         r.addStretch(1)
         cu = QPushButton("Check for updates")
@@ -2879,7 +2879,7 @@ class Window(QMainWindow):
         ver = info["version"]
         core.notify("CH Fishing update", f"{ver} is available. Open CH Fishing to install it.")
         if self.session.code and core.notify_allowed(self.cfg, "Update available"):
-            self.session.event("Update available", f"CH Fishing {ver} is available. Open the app to install it.",
+            self.session.event("Update available", f"CH Fishing {core.version_label(ver)} is available. Open the app to install it.",
                                tags=["arrow_up"], priority=3)
 
         def work():
@@ -2904,7 +2904,7 @@ class Window(QMainWindow):
         box.setWindowTitle("Update available")
         box.setIconPixmap(QPixmap(os.path.join(core.HERE, "AppIcon.png")).scaled(64, 64, Qt.KeepAspectRatio,
                                                                                   Qt.SmoothTransformation))
-        box.setText(f"<b>CH Fishing {ver} is available</b><br>You have {core.APP_VERSION}.")
+        box.setText(f"<b>CH Fishing {core.version_label(ver)} is available</b><br>You have {core.version_label(core.APP_VERSION)}.")
         if notes:
             title, changes = notes[0], notes[1:]
             box.setInformativeText(f"<b>{title}</b><ul>" + "".join(f"<li>{c}</li>" for c in changes) + "</ul>")
@@ -3285,8 +3285,8 @@ class Window(QMainWindow):
             try:
                 info = self.upd.check()
                 self.upd_info = info
-                self.upd_msg = (f"Update {info['version']} is available." if info
-                                else f"You're up to date ({core.APP_VERSION}).")
+                self.upd_msg = (f"Update {core.version_label(info['version'])} is available." if info
+                                else f"You're up to date ({core.version_label(core.APP_VERSION)}).")
             except Exception as e:
                 import net
                 self.upd_msg = "Couldn't check for updates: " + net.explain(e, self.update_url)
@@ -3321,7 +3321,7 @@ class Window(QMainWindow):
         info = self.upd_info
         if not info or self.upd_busy:
             return
-        if confirm and not self.ask("Install update", f"Install CH Fishing {info['version']}?\n\nDriving stops, the update is "
+        if confirm and not self.ask("Install update", f"Install CH Fishing {core.version_label(info['version'])}?\n\nDriving stops, the update is "
                         "downloaded and checked, then the app restarts by itself."):
             return
         self.driver.stop("Updating", sound=None)
@@ -3359,10 +3359,10 @@ class Window(QMainWindow):
         elif self.upd_info:
             self.upd_btn.show()
             for b in (self.upd_now1, self.upd_now2):
-                b.setText(f"Update now to {self.upd_info['version']}" if b is self.upd_now2
-                          else f"{self.upd_info['version']} is available - Update now")
+                b.setText(f"Update now to {core.version_label(self.upd_info['version'])}" if b is self.upd_now2
+                          else f"{core.version_label(self.upd_info['version'])} is available - Update now")
                 b.setVisible(not self.upd_busy)
-            self.banner_lbl.setText(f"Update {self.upd_info['version']} is available")
+            self.banner_lbl.setText(f"Update {core.version_label(self.upd_info['version'])} is available")
             if getattr(self, "_upd_shown", None) != self.upd_info["version"]:   # each new version shows once
                 self._upd_shown = self.upd_info["version"]
                 self.banner.show()

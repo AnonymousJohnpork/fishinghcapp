@@ -65,9 +65,16 @@ def load_modules():
     import route_memory as _route_memory
     learn, route_memory = _learn, _route_memory
 
-APP_VERSION = "vA1.6.18.1"
+APP_VERSION = "vA1.6.18.2"
 RELEASE_STAGE = "Alpha"          # shown next to the version; APP_VERSION itself stays plain for update checks
 APP_LABEL = f"{APP_VERSION} {RELEASE_STAGE}"
+
+
+def version_label(v):
+    """'vA1.6.18.2' -> 'vA1.6.18.2 (Patch Note #2)'; a normal version stays as it is."""
+    import re
+    m = re.match(r"^(vA\d+\.\d+\.\d{2})\.(\d+)$", v or "")
+    return f"{v} (Patch Note #{m.group(2)})" if m else (v or "")
 UPDATE_EVERY_S = 180             # check the website for a new version every 3 minutes (downloads.json is ~300 bytes)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -110,7 +117,8 @@ KEYBINDS = [("start", "Start / pause fishing", "F10", True),
             ("record", "Stop recording a boat path", "F8", True),
             ("inventory", "Game: open / close inventory", "G", False),
             ("drop", "Game: drop the selected item", "E", False),
-            ("interact", "Game: interact (View Inventory on a boat)", "F", False)]
+            ("interact", "Game: interact (View Inventory on a boat)", "F", False),
+            ("transfer", "Game: transfer the selected item (boat storage)", "T", False)]
 
 # phone notifications you can turn on/off in Settings: (key, label, event titles, on by default)
 NOTIFY_TYPES = [("caught", "Fish caught", ("Fish caught",), True),
@@ -1065,7 +1073,17 @@ class FishIO:
                     return out
                 time.sleep(0.3)
             seen, blocker = None, None
-            for nudge in ([], [["W"], 0.12], [["S"], 0.24], [["W"], 0.12], [["A"], 0.12], [["D"], 0.24], [["A"], 0.12]):
+            if boat.get("reach"):                          # in reach: give the prompt a moment before any stepping
+                t0 = time.time()
+                while time.time() - t0 < 1.5 and still_ok():
+                    lines = self._ocr_region((0.1, 0.3, 0.9, 0.95), 1.5)
+                    seen = boats.prompt_seen(lines)
+                    if seen:
+                        break
+                    time.sleep(0.25)
+            nudges = [] if seen else ([], [["W"], 0.12], [["S"], 0.24], [["W"], 0.12], [["A"], 0.12], [["D"], 0.24],
+                                      [["A"], 0.12])
+            for nudge in nudges:
                 if not still_ok():
                     out["note"] = "Stopped"
                     return out
@@ -1099,9 +1117,10 @@ class FishIO:
             static = self._ocr_region(self.STORE_AREA, 2.0)
             win = hud.window_bounds()
             rest = (st["split"] - 60, win[1] + win[3] * 0.80)                      # empty spot: mouse out of the way
+            # click the fish, then T (transfer) - what you do by hand; drag / click / double-click are fallbacks
             method = boat.get("move")
-            tries = [method] + [m for m in ("drag", "click", "double") if m != method] if method else \
-                ["drag", "click", "double"]
+            order = ("click_t", "drag", "click", "double")
+            tries = [method] + [m for m in order if m != method] if method in order else list(order)
             checked = []
             for _ in range(25):
                 if not still_ok():
@@ -1129,7 +1148,11 @@ class FishIO:
                     continue
                 moved, used = False, None
                 for how in tries:
-                    if how == "drag":
+                    if how == "click_t":
+                        mouse_click(hx, hy)                                        # select it ('1 selected')
+                        time.sleep(0.2)
+                        self._key(self.code("transfer"))                           # T = transfer to the boat
+                    elif how == "drag":
                         tx = st["split"] + (win[0] + win[2] * self.STORE_AREA[2] - st["split"]) * 0.45
                         mouse_drag(hx, hy, tx, hy + h * 6)                         # into the boat's side
                     elif how == "click":
@@ -1137,14 +1160,23 @@ class FishIO:
                     else:
                         mouse_click(hx, hy, double=True)
                     mouse_move(*rest)
-                    time.sleep(0.35)
-                    st = self._storage()
+                    for wait in ((0.35, 0.5, 0.6) if how == "click_t" else (0.35,)):   # the game takes a moment
+                        time.sleep(wait)
+                        st = self._storage()
+                        if not st["open"] or not any(
+                                fishing.weight_of(x) == w and abs(bb[0] - b[0]) < 10 and abs(bb[1] - b[1]) < 10
+                                for x, bb in st["your_fish"]):
+                            break
                     if not st["open"]:
                         break
                     if not any(fishing.weight_of(x) == w and abs(bb[0] - b[0]) < 10 and abs(bb[1] - b[1]) < 10
                                for x, bb in st["your_fish"]):
                         moved, used = True, how
                         break
+                    if how == "click_t" and st.get("your_sel"):
+                        mouse_click(hx, hy)                                        # un-select before the next way
+                        mouse_move(*rest)
+                        time.sleep(0.2)
                 self._inv_log(f"boat: {t_} {name!r} " + (f"moved ({used})" if moved else "did NOT move"))
                 if moved:
                     out["moved"].append(name or t_)
@@ -1177,13 +1209,18 @@ class FishIO:
             self._inv_log("boat: done", {k: v for k, v in out.items() if k != "kind"})
 
     def _close_storage(self):
-        """Close the boat storage window: its X (next to the search box), or the interact key."""
-        for attempt in range(2):
+        """Close the boat storage window with its X (right end of the Search bar); the interact key as a last try."""
+        import boats
+        import fishing
+        for attempt in range(3):
             lines = self._ocr_region(self.STORE_AREA, 2.0)
-            xs = [b for t, b in lines if (t or "").strip() in ("X", "x", "\u00d7", "\u2715")]
-            if xs:
-                xb = min(xs, key=lambda q: q[1])                               # the top one
-                mouse_click((xb[0] + xb[2]) / 2, (xb[1] + xb[3]) / 2)
+            st = boats.parse_storage(lines, fishing.find_fish_items)
+            if not st["open"]:
+                return True
+            spot = boats.close_spot(lines, st) if attempt < 2 else None
+            if spot:
+                mouse_click(*spot)
+                self._inv_log("boat: closing with the X at", [round(v) for v in spot])
             else:
                 self._key(self.code("interact"))
             time.sleep(0.35)
@@ -2788,7 +2825,7 @@ GUIDE = [
     ("i", ("Phone alerts", "Every catch sends a phone alert (a session starts by itself when you start fishing).")),
     ("i", ("Inventory", "After each catch it opens the inventory (G), reads 'units used', and closes it. Nearly full: phone alert. Full: it stops fishing and tells you.")),
     ("i", ("Dropping fish", "Fish not on your keep list are dropped: it finds the fish by its weight label (like 3.3lb) in the inventory AND the hotbar, points at it to read the name, clicks it and presses E, then checks it's gone. Every step is written to inventory.log in the app's folder (Learn > Show files).")),
-    ("i", ("Boat storage", "Boats page: add your boats and choose the one you fish from. Teach it where the storage is: press Record walk to storage, walk from your fishing spot to where 'View Inventory [F]' shows, press F8. After a keeper (or when your inventory is nearly full) it walks there, presses F, moves the fish from YOUR INVENTORY to the boat, reads how full both are, and walks back. Alerts when the boat storage is nearly full or full.")),
+    ("i", ("Boat storage", "Boats page: add your boats and choose the one you fish from. Teach it where the storage is: press Record walk to storage, walk from your fishing spot to where 'View Inventory [F]' shows, press F8 - or tick 'The storage is in reach from where I fish' if 'View Inventory [F]' shows without moving. After a keeper (or when your inventory is nearly full) it walks there (or stays put when in reach), presses F, clicks each fish to keep in YOUR INVENTORY and presses T to transfer it to the boat, reads how full both are, closes the window with its X and walks back. Alerts when the boat storage is nearly full or full.")),
     ("i", ("Looking out for", "The panel on the right of the Fishing page shows everything the app is watching: the fishing panel, the Caught Fish pop-up, inventory and boat space, fish to drop, rod uses and moderation messages.")),
     ("i", ("Settings", "Change any key (start, stop, hide, the game's inventory / drop / interact keys) and choose which phone notifications you get.")),
     ("i", ("Memory + database", "Everything learned is saved on this Mac and sent to the database every 5 minutes and when you quit. Learn page: Send to database now, Retrieve from database now (warns if this Mac has changes not sent yet), and Clear Mac memory files (the database copy stays).")),

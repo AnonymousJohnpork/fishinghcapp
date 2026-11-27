@@ -192,7 +192,8 @@ def parse_storage(lines, find_fish):
     right, each with 'NN units used / MM units'. From text recognition lines [(text, box)] returns
     {"open", "kind", "split", "yours": (used, total), "boat": (used, total), "your_fish", "boat_fish"}.
     """
-    out = {"open": False, "kind": None, "split": None, "yours": None, "boat": None, "your_fish": [], "boat_fish": []}
+    out = {"open": False, "kind": None, "split": None, "yours": None, "boat": None, "your_fish": [], "boat_fish": [],
+           "your_sel": None, "boat_sel": None}
     heads = [(m.group(1).strip(), b) for t, b in lines for m in [re.match(r"^\s*(.+?)\s+inventory\s*$", t or "", re.I)]
              if m]
     boat = [(k, b) for k, b in heads if not re.search(r"\byour\b", k, re.I)]
@@ -207,9 +208,37 @@ def parse_storage(lines, find_fish):
         near = [(abs(tb[0] - b[0]) + abs(tb[1] - b[3]), tn) for tb, tn in tots
                 if (tb[0] >= out["split"]) == (side == "boat")]
         out[side] = (n, min(near)[1] if near else None)
+    for t, b in lines:                                  # '1 selected' under each side: a click picked the fish
+        m = re.search(r"(\d+)\s*selected", t or "", re.I)
+        if m:
+            out["boat_sel" if b[0] >= out["split"] else "your_sel"] = int(m.group(1))
     for t, b in find_fish(lines):
         (out["boat_fish"] if b[0] >= out["split"] else out["your_fish"]).append((t, b))
     return out
+
+
+def close_spot(lines, st):
+    """
+    Where the storage window's X (close) button is: the right end of the 'Search' bar above the boat's side
+    (the X itself is often too small for text recognition). From the boat side's right edge (its 'N selected' /
+    'units' text is right-aligned there) and the Search bar's height. Returns (x, y) or None.
+    """
+    if not st or not st.get("open") or st.get("split") is None:
+        return None
+    sp = st["split"]
+    xs = [(b[1], b) for t, b in lines if (t or "").strip() in ("X", "x", "\u00d7", "\u2715") and b[0] >= sp]
+    search = [b for t, b in lines if re.match(r"^\s*search\b", t or "", re.I) and b[0] >= sp - 20]
+    if xs:
+        b = min(xs)[1]                                  # the top one
+        return ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)
+    if not search:
+        return None
+    s = min(search, key=lambda q: q[1])
+    right = [b[2] for t, b in lines if b[0] >= sp and re.search(r"selected|units|inventory", t or "", re.I)]
+    if not right:
+        return None
+    h = max(6, s[3] - s[1])
+    return (max(right) - h * 0.3, (s[1] + s[3]) / 2)
 
 
 def prompt_seen(lines):

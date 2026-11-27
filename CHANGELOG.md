@@ -4,7 +4,14 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
-### vA1.6.18.1 (2026-11-27): Patch Note 1
+### vA1.6.18.2 (2026-11-27): Patch Note #2: boat storage in reach
+- Boat storage in reach (no walking): waits for 'View Inventory [F]' without stepping, then presses F
+- Moves each kept fish by clicking it in YOUR INVENTORY and pressing T (transfer) - drag / double-click are only fallbacks; the way that works is remembered
+- Closes the storage window with its X (found at the right end of the Search bar even when too small to read)
+- New key in Settings > Keys: 'Game: transfer the selected item' (T)
+- Patch notes now show as 'Patch Note #N' next to the version in the app and update messages
+
+### vA1.6.18.1 (2026-11-27): Patch Note #1
 - Dock: the app keeps its Dock icon and white 'open' dot (it only steps out of the Dock while Roblox is full screen and in front)
 - Clicking the Dock icon (or opening the app again) brings back the window that's already open - un-minimised, un-hidden, same small panel - instead of a new or full window
 - On-screen statistics stay visible when you click into Roblox

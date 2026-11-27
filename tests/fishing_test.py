@@ -657,6 +657,13 @@ STORE = [("YOUR INVENTORY", (210, 165, 270, 173)), ("MOTORBOAT INVENTORY", (461,
          ("/ 100 units", (206, 441, 240, 449)), ("0 selected", (405, 437, 441, 445)),
          ("85 units used", (457, 430, 504, 439)), ("/ 250 units", (457, 441, 492, 449)), ("Search", (472, 148, 496, 156))]
 ps = boats.parse_storage(STORE, fishing.find_fish_items)
+FERRY = [("Search", (521, 165, 552, 173)), ("X", (763, 164, 771, 174)), ("YOUR INVENTORY", (232, 184, 300, 192)),
+         ("ROLL-ON FERRY INVENTORY", (512, 184, 618, 192)), ("366.5lb", (262, 205, 300, 214)),
+         ("4 units used", (229, 479, 275, 487)), ("/ 100 units", (229, 491, 268, 499)), ("0 selected", (451, 487, 490, 495)),
+         ("72 units used", (508, 479, 560, 487)), ("/ 1500 units", (508, 491, 550, 499)), ("0 selected", (730, 487, 769, 495))]
+_fer = boats.parse_storage(FERRY, fishing.find_fish_items)
+_fx = boats.close_spot(FERRY, _fer)
+_fx2 = boats.close_spot([q for q in FERRY if q[0] != "X"], _fer)
 path = [[["W"], 1.2], [["W", "A"], 0.4], [["Space"], 0.2]]
 
 
@@ -697,6 +704,12 @@ checks += [("boat storage window read (Motorboat, 9/100 and 85/250)", ps["open"]
            ("fish split between you and the boat", [t for t, _ in ps["your_fish"]] == ["366.5lb"]
             and sorted(t for t, _ in ps["boat_fish"]) == ["140.8lb", "4.51b"]),
            ("no boat window = not open", not boats.parse_storage(SCREEN, fishing.find_fish_items)["open"]),
+           ("in-reach ferry storage (2026-11-27 clip): Roll-On Ferry, 4/100 and 72/1500, nothing selected",
+            _fer["open"] and _fer["kind"] == "Roll-On Ferry" and _fer["yours"] == (4, 100) and _fer["boat"] == (72, 1500)
+            and _fer["your_sel"] == 0 and [t for t, _ in _fer["your_fish"]] == ["366.5lb"] and not _fer["boat_fish"]),
+           ("storage X found (read, or at the right end of the Search bar when too small to read)",
+            _fx and abs(_fx[0] - 767) < 4 and abs(_fx[1] - 169) < 4 and _fx2 and abs(_fx2[0] - 767) < 6
+            and abs(_fx2[1] - 169) < 4 and boats.close_spot(SCREEN, {"open": False}) is None),
            ("'View Inventory [F]' prompt seen", boats.prompt_seen([("View Inventory F", (190, 196, 236, 204))]) is not None),
            ("walk back = reversed steps, opposite directions", boats.reverse_path(path) ==
             [[["Space"], 0.2], [["S", "D"], 0.4], [["S"], 1.2]]),
@@ -1013,6 +1026,78 @@ if core is not None:                       # the boat storage trip with a script
                ("boat: turns back to face the sea after the walk back",
                 B.face_tap(B.reverse_path([[["W"], 1.0], [["A"], 0.3]])) == [[["W"], 0.06]])]
 
+    # in reach (ferry, 2026-11-27 clip): no walking; click the kept fish, press T; close with the X by the Search bar
+    fs = {"open": False, "sel": set(), "mine": {"366.5lb": (262, 205), "0.7lb": (330, 205)}, "boat": {}, "used": 72,
+          "moves": 0, "keys": [], "mouse": (0, 0)}
+
+    def ferry_ocr(self, frac, scale=2.0, fast=False):
+        if frac == self.STORE_AREA:
+            if not fs["open"]:
+                return []
+            L = [("Search", (521, 165, 552, 173)), ("YOUR INVENTORY", (232, 184, 300, 192)),
+                 ("ROLL-ON FERRY INVENTORY", (512, 184, 618, 192)), ("4 units used", (229, 479, 275, 487)),
+                 ("/ 100 units", (229, 491, 268, 499)), (f"{len(fs['sel'])} selected", (451, 487, 490, 495)),
+                 (f"{fs['used']} units used", (508, 479, 560, 487)), ("/ 1500 units", (508, 491, 550, 499)),
+                 ("0 selected", (730, 487, 769, 495))]                                 # the X is too small to read
+            L += [(k, (x, y, x + 38, y + 9)) for k, (x, y) in fs["mine"].items()]
+            L += [(k, (x, y, x + 38, y + 9)) for k, (x, y) in fs["boat"].items()]
+            return L
+        if frac == (0.1, 0.3, 0.9, 0.95):
+            return [("View Inventory F", (450, 380, 530, 392))]
+        mx, my = fs["mouse"]
+        for k, (x, y) in fs["mine"].items():
+            if abs(mx - (x + 19 - 9 * 0.6)) < 3 and abs(my - (y + 9 + 9 * 1.2)) < 3:
+                return [(NAMES[k], (240, 200, 330, 209))]
+        return []
+
+    class FK:
+        def set(self, code, down):
+            if not down:
+                return
+            fs["keys"].append(code)
+            if code == core.KEYCODES["F"]:
+                fs["open"] = True
+            elif code == core.KEYCODES["T"] and fs["open"]:
+                for k in list(fs["sel"]):
+                    fs["boat"][k] = (540, 205)
+                    del fs["mine"][k]
+                    fs["used"] += 10
+                fs["sel"] = set()
+
+    def f_click(x, y, double=False):
+        if abs(x - 767) < 6 and abs(y - 169) < 4:
+            fs["open"] = False                      # the X at the right end of the Search bar
+            return
+        for k, (tx, ty) in fs["mine"].items():
+            if abs(x - (tx + 19 - 9 * 0.6)) < 3:
+                fs["sel"] ^= {k}
+
+    def f_move(x, y):
+        fs["mouse"] = (x, y)
+
+    def f_drag(*a, **k):
+        fs["moves"] += 1                            # drag does nothing in this game
+    core.FishIO._ocr_region = ferry_ocr
+    core.mouse_move, core.mouse_drag, core.mouse_click = f_move, f_drag, f_click
+    fb = book.add("Roll-On Ferry")
+    book.update(fb["id"], reach=True)
+    book.choose(fb["id"]) if hasattr(book, "choose") else book.update(fb["id"])
+    bio2 = object.__new__(core.FishIO)
+    bio2.app, bio2.keys = A2(), FK()
+    bio2.reel = lambda h: None
+    _cur = book.current
+    book.current = lambda: book.get(fb["id"])
+    _wk = bs["walked"]
+    fr = bio2.store_on_boat(lambda n: bool(n and m3.keep(n, ["shark"], record=False)))
+    book.current = _cur
+    print("ferry trip:", fr, fs)
+    _moves = [c for c in fs["keys"] if c in (core.KEYCODES["W"], core.KEYCODES["A"], core.KEYCODES["S"], core.KEYCODES["D"])]
+    checks += [("in reach: no walking or stepping at all", not _moves and bs["walked"] == _wk),
+               ("in reach: shark clicked + T into the ferry, menhaden stays", fr["moved"] == ["Huge Rare White Shark"]
+                and "366.5lb" in fs["boat"] and "0.7lb" in fs["mine"] and fs["moves"] == 0),
+               ("in reach: storage closed with its X, 'click + T' remembered", not fs["open"] and fr["ok"]
+                and book.get(fb["id"])["move"] == "click_t" and fr["boat"] == (82, 1500) and fr["kind"] == "Roll-On Ferry")]
+
 # ---- chance of each fish
 import tempfile as _tf  # noqa: E402
 _cm = fish_memory.FishMemory(os.path.join(_tf.mkdtemp(), "m.json")) if hasattr(fish_memory, "FishMemory") else None
@@ -1241,6 +1326,9 @@ import updater as UPD  # noqa: E402
 _sl = UPD.SiteLink.__new__(UPD.SiteLink); _sl.base = "https://example.invalid/"
 _old_ok = _sl.live_put("a" * 64, "b" * 64, "hc1.x", slot="stats")
 checks.append(("live stats: not sent to a website that hasn't been updated", _old_ok[0] is False and "support" in _old_ok[1]))
+if core is not None:
+    checks.append(("versions: patch notes show as 'Patch Note #N'", core.version_label("vA1.6.18.2") == "vA1.6.18.2 (Patch Note #2)"
+                   and core.version_label("vA1.6.19") == "vA1.6.19"))
 checks.append(("versions: a patch note (vA1.6.18.1) is newer than vA1.6.18 and older than vA1.6.19",
                UPD.is_newer("vA1.6.18.1", "vA1.6.18") and UPD.is_newer("vA1.6.19", "vA1.6.18.1")
                and UPD.is_newer("vA1.6.18.2", "vA1.6.18.1") and not UPD.is_newer("vA1.6.18", "vA1.6.18.1")
