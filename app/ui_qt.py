@@ -906,9 +906,10 @@ class Window(QMainWindow):
             return
         # the small panel is a floating TOOL panel (a macOS panel that can sit over a full-screen game and be
         # clicked without switching you away from Roblox); the full window is a normal window again
-        flags = self.windowFlags() & ~(Qt.FramelessWindowHint | Qt.Tool)
+        # (Qt.Tool shares bits with Qt.Window, so the window TYPE is swapped as a whole)
+        flags = (self.windowFlags() & ~Qt.WindowType_Mask & ~Qt.FramelessWindowHint) | (Qt.Tool if on else Qt.Window)
         if on:
-            flags |= Qt.FramelessWindowHint | Qt.Tool | Qt.WindowStaysOnTopHint
+            flags |= Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
         elif not self.cfg.get("always_on_top", True):
             flags &= ~Qt.WindowStaysOnTopHint
         self.setAttribute(Qt.WA_MacAlwaysShowToolWindow, on)   # don't hide when Roblox is the active app
@@ -3774,10 +3775,10 @@ def main(core_module):
             win.set_mini_look("mini_pos", "Top right"); win.set_mini_look("mini_size", "Medium")
             win.mini_stop()
             assert win.compact, "Stop on the small panel keeps it small"
-            assert bool(win.windowFlags() & Qt.Tool) and bool(win.windowFlags() & Qt.WindowStaysOnTopHint), \
+            assert (win.windowFlags() & Qt.WindowType_Mask) == Qt.Tool and bool(win.windowFlags() & Qt.WindowStaysOnTopHint), \
                 "small panel is a floating tool panel"
             win.set_compact(False, manual=True); app.processEvents()
-            assert not (win.windowFlags() & Qt.Tool), "full window is a normal window again"
+            assert (win.windowFlags() & Qt.WindowType_Mask) == Qt.Window, "full window is a normal window again"
             win.set_compact(True); app.processEvents()
             # Dock click while the small panel is up: same small panel comes back, never the full window
             win.showMinimized(); app.processEvents()
