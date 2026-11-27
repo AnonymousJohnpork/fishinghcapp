@@ -1098,6 +1098,56 @@ if core is not None:                       # the boat storage trip with a script
                ("in reach: storage closed with its X, 'click + T' remembered", not fs["open"] and fr["ok"]
                 and book.get(fb["id"])["move"] == "click_t" and fr["boat"] == (82, 1500) and fr["kind"] == "Roll-On Ferry")]
 
+# ---- 'Moderation!' notification cards (2026-11-27 screenshots)
+import modcards as MC  # noqa: E402
+_ML = [("Player Left - X", (16, 734, 240, 754)), ("iiGalaxy19 has left the", (26, 768, 200, 788)), ("game!", (26, 792, 75, 810)),
+       ("Player Joined", (26, 935, 140, 955)), ("X", (225, 935, 238, 955)), ("iiGalaxy19 has joined the", (26, 969, 222, 989)),
+       ("game!", (26, 993, 75, 1010)), ("Moderation!", (26, 1035, 128, 1055)), ("-", (205, 1035, 212, 1055)),
+       ("X", (225, 1035, 238, 1055)), ("ReversedDuk has been", (26, 1069, 204, 1089)),
+       ("banned indefinitely for", (26, 1092, 200, 1112)), ('"Rule 4 (Exploitative Game', (26, 1115, 233, 1135)),
+       ('Actions)".', (26, 1138, 105, 1158)), ("Caught Fish", (26, 1181, 121, 1201)),
+       ("You landed a Large", (26, 1215, 175, 1235)), ("Uncommon Weakfish", (26, 1238, 180, 1258)), ("(4lb)!", (26, 1261, 68, 1281)),
+       ("Nov 27, 2026 10:49 PM UTC - real_Saqua23 (148908527)", (499, 110, 948, 130))]
+_ML2 = [("Player Left", (32, 676, 143, 698)), ("AlexRokossovsky has left", (32, 718, 236, 740)), ("the game!", (32, 746, 128, 768)),
+        ("Moderation!", (32, 800, 157, 822)), ("racksgdp has been banned", (32, 843, 291, 865)),
+        ("indefinitely for", (37, 871, 180, 893)), ('"Exploiting".', (32, 899, 152, 921)),
+        ("Player Died", (32, 953, 149, 975)), ("racksgdp has died!", (32, 995, 214, 1017))]
+_mc1, _mc2 = MC.moderation(_ML), MC.moderation(_ML2)
+checks += [("moderation card: who, banned, how long, why", len(_mc1) == 1 and _mc1[0]["who"] == "ReversedDuk"
+            and _mc1[0]["action"] == "banned" and _mc1[0]["length"] == "indefinitely"
+            and _mc1[0]["reason"] == "Rule 4 (Exploitative Game Actions)"),
+           ("moderation card: second layout ('Exploiting')", len(_mc2) == 1 and _mc2[0]["who"] == "racksgdp"
+            and _mc2[0]["reason"] == "Exploiting" and MC.describe(_mc2[0]) == 'racksgdp was banned indefinitely for "Exploiting"'),
+           ("other cards (joined / left / died / caught fish) are not moderation",
+            [c["title"] for c in MC.cards(_ML)] == ["Player Left", "Player Joined", "Moderation", "Caught Fish"]
+            and not MC.moderation([q for q in _ML if "Moderation" not in q[0]])),
+           ("your Roblox name read from the top bar", MC.own_name(_ML) == "real_Saqua23")]
+if core is not None:
+    class _MF:
+        running, why = True, None
+
+        def stop_fishing(self, why):
+            self.running, self.why = False, why
+
+    class _MS:
+        active, ev = True, []
+
+        def event(self, title, msg, **k):
+            self.ev.append((title, msg))
+
+    class _MA:
+        cfg = {"mod_pause": True}
+        fisher, driver, session = _MF(), None, _MS()
+    _sv_n, _sv_b = core.notify, core.beep
+    core.notify, core.beep = (lambda *a, **k: None), (lambda *a, **k: None)
+    _mw = core.ModWatch(_MA())
+    _mw.own = "real_Saqua23"
+    _mw.raise_card(_mc1[0])
+    core.notify, core.beep = _sv_n, _sv_b
+    checks.append(("moderation card: alerts (who/why) and pauses fishing", not _MA.fisher.running
+                   and _MA.session.ev and _MA.session.ev[0][0] == "Moderation!" and "ReversedDuk was banned" in _MA.session.ev[0][1]
+                   and "Rule 4" in _MA.session.ev[0][1]))
+
 # ---- chance of each fish
 import tempfile as _tf  # noqa: E402
 _cm = fish_memory.FishMemory(os.path.join(_tf.mkdtemp(), "m.json")) if hasattr(fish_memory, "FishMemory") else None

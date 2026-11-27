@@ -918,15 +918,31 @@ class Window(QMainWindow):
             self._manual_full = False           # next time Roblox comes to the front, shrink again
 
     def update_dock(self, front_name):
-        """In the Dock (with its 'open' dot) unless Roblox is full screen and in front - only then is the app taken
-        out of the Dock so the panel and statistics can show on top of the game's full-screen Space."""
+        """
+        In the Dock (with its 'open' dot) while you're anywhere else. While Roblox is in front and the small panel
+        or the on-screen statistics are showing, the app steps out of the Dock: only then does macOS let them stay
+        on top of the game (full screen or not) while you play. Then both are put back in front, and the small
+        panel is checked every 0.8 s so it can't get lost behind the game.
+        """
         if QGuiApplication.platformName() != "cocoa":
             return
-        hide = bool(self.cfg.get("over_fullscreen", True)) and "roblox" in front_name and core.roblox_fullscreen()
+        ov = getattr(self, "overlay", None)
+        floating = (self.compact and not getattr(self, "hidden_mode", False)) or bool(ov and ov.isVisible())
+        hide = bool(self.cfg.get("over_fullscreen", True)) and "roblox" in front_name and floating
         if hide != getattr(self, "_out_of_dock", False):
             self._out_of_dock = hide
             core.set_in_dock(not hide)
-            QTimer.singleShot(60, self.apply_fullscreen_overlay)
+            for ms in (60, 400):
+                QTimer.singleShot(ms, self.refloat)
+        elif hide and self.compact and not getattr(self, "hidden_mode", False):
+            core.keep_in_front(self.winId())
+
+    def refloat(self):
+        """Put the small panel and the on-screen statistics back on top (after macOS rebuilt or moved them)."""
+        self.apply_fullscreen_overlay()
+        ov = getattr(self, "overlay", None)
+        if ov is not None and ov.isVisible():
+            ov._mac_float()
 
     def set_compact(self, on, manual=False):
         if on == self.compact:
@@ -937,15 +953,19 @@ class Window(QMainWindow):
             self.full_root.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)   # don't hold the window big
             self.full_root.setMinimumSize(0, 0)
             self.views.setCurrentIndex(1)
+            if self.isMinimized():                   # minimised to the Dock: the small panel goes on screen
+                self.showNormal()
             self.set_frameless(True)                 # no title bar (close/minimise buttons) in the corner
             self.setMinimumSize(260, 150)
             self.place_mini()
+            QTimer.singleShot(80, self.refloat)      # on top of the game straight away
         else:
             self.compact = False
             self._manual_full = manual
             self.full_root.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
             self.views.setCurrentIndex(0)
             self.set_frameless(False)
+            QTimer.singleShot(80, self.apply_fullscreen_overlay)   # full window: back to a normal floating level
             if self._full_geo:
                 self.setGeometry(self._full_geo)
             else:
@@ -2871,7 +2891,8 @@ class Window(QMainWindow):
     def apply_fullscreen_overlay(self):
         if QGuiApplication.platformName() != "cocoa":       # only on a real Mac screen (not the build check)
             return
-        core.float_over_fullscreen(self.winId(), bool(self.cfg.get("over_fullscreen", True)))
+        core.float_over_fullscreen(self.winId(), bool(self.cfg.get("over_fullscreen", True)),
+                                   top=bool(self.compact and not getattr(self, "hidden_mode", False)))
 
     # ---------------------------------------------------------------- update announcement
     def announce_update(self, info):
@@ -3812,6 +3833,13 @@ def main(core_module):
             win.bring_back(); app.processEvents()
             assert win.compact and not win.isMinimized() and win.isVisible(), "Dock click restores the small panel"
             assert callable(core.set_in_dock) and callable(core.on_dock_click) and callable(core.roblox_fullscreen)
+            # full window minimised to the Dock, then Roblox comes in front: the small panel shows (not stuck in the Dock)
+            win.set_compact(False, manual=True); app.processEvents()
+            win.showMinimized(); app.processEvents()
+            win.set_compact(True); app.processEvents()
+            assert win.compact and not win.isMinimized() and win.isVisible(), "small panel comes out of the Dock"
+            win.refloat(); win.update_dock("roblox")
+            assert callable(core.keep_in_front)
             win.grab().save(f"{out}-mini.png")
             ld = Loading(os.path.join(core.HERE, "AppIcon.png"), core.APP_LABEL)
             ld.set(60, "Syncing your memory from the website…")

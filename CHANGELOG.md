@@ -4,6 +4,15 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.6.18.3 (2026-11-27): Patch Note #3: panel on top, Moderation! alerts
+- The small panel and the on-screen statistics stay on top of Roblox when you click into the game (windowed or full screen), also after dragging or resizing the panel
+- Minimising the full window, then going back to Roblox, shows the small panel instead of leaving it stuck in the Dock
+- The small panel is checked every 0.8 s while you play and put back in front if macOS hides it - without taking focus from Roblox
+- While Roblox is in front with the panel or stats showing, the app steps out of the Dock (macOS needs that to keep them on top); the Dock icon and its dot come back as soon as you switch to anything else
+- Watches the game's notification cards (bottom left) for 'Moderation!' - e.g. 'ReversedDuk has been banned indefinitely for "Rule 4 (Exploitative Game Actions)"' - and alerts your phone with who, what and why (staff are active in your server), beeps and pauses fishing; each card alerts once
+- If a Moderation! card names you (your Roblox name is read from the top bar) the alert says so
+- Player Joined / Left / Died and Caught Fish cards never trigger a moderation alert
+
 ### vA1.6.18.2 (2026-11-27): Patch Note #2: boat storage in reach
 - Boat storage in reach (no walking): waits for 'View Inventory [F]' without stepping, then presses F
 - Moves each kept fish by clicking it in YOUR INVENTORY and pressing T (transfer) - drag / double-click are only fallbacks; the way that works is remembered

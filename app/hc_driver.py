@@ -65,7 +65,7 @@ def load_modules():
     import route_memory as _route_memory
     learn, route_memory = _learn, _route_memory
 
-APP_VERSION = "vA1.6.18.2"
+APP_VERSION = "vA1.6.18.3"
 RELEASE_STAGE = "Alpha"          # shown next to the version; APP_VERSION itself stays plain for update checks
 APP_LABEL = f"{APP_VERSION} {RELEASE_STAGE}"
 
@@ -136,7 +136,7 @@ NOTIFY_TYPES = [("caught", "Fish caught", ("Fish caught",), True),
                 ("rod_low", "Rod wearing out", ("Rod wearing out",), True),
                 ("rod_broken", "Rod broken", ("Rod broken",), True),
                 ("reel_problem", "Reeling isn't working", ("Reeling isn't working",), True),
-                ("moderation", "Moderation messages / activity checks", ("Moderation check!",), True),
+                ("moderation", "Moderation messages / activity checks", ("Moderation check!", "Moderation!"), True),
                 ("overboard", "Fell in the water / back on the boat", ("Overboard!", "Back on the boat"), True),
                 ("player_near", "Player nearby", ("Player nearby",), True),
                 ("rod_hand", "Fishing rod unequipped / not in hand", ("Rod unequipped", "Equip your rod"), True),
@@ -360,21 +360,44 @@ def drag_camera(x, y, dx, steps=8):
     Quartz.CGWarpMouseCursorPosition(old)
 
 
-def float_over_fullscreen(win_id, on=True):
+def _nswindow(win_id):
+    import objc
+    return objc.objc_object(c_void_p=int(win_id)).window()
+
+
+def float_over_fullscreen(win_id, on=True, top=False):
     """
-    Let the app's window show on every Space, incl. on top of a full-screen Roblox. (Whether the app is in the Dock
-    is decided separately - see set_in_dock - so the Dock icon and its 'open' dot stay while you aren't in a
-    full-screen game.)
+    Let the app's window show on every Space, incl. on top of a full-screen Roblox, and never hide when you click
+    into Roblox. top=True (the small panel): status-window level, stays put across Spaces, brought to the front
+    without taking focus from the game. (Whether the app is in the Dock is decided separately - see set_in_dock.)
     """
     try:
-        import objc
-        view = objc.objc_object(c_void_p=int(win_id))
-        w = view.window()
+        w = _nswindow(win_id)
         if w is None:
             return False
-        # CanJoinAllSpaces (1) | FullScreenAuxiliary (256); level 3 = floating
-        w.setCollectionBehavior_((1 | 256) if on else 0)
-        w.setLevel_(3 if on else 0)
+        w.setHidesOnDeactivate_(False)
+        # CanJoinAllSpaces (1) | Stationary (16) | FullScreenAuxiliary (256)
+        w.setCollectionBehavior_(((1 | 16 | 256) if top else (1 | 256)) if on else 0)
+        w.setLevel_((25 if top else 3) if on else 0)
+        if on and top:
+            w.orderFrontRegardless()
+        return True
+    except Exception:
+        return False
+
+
+def keep_in_front(win_id):
+    """The small panel went missing behind / off the game's Space (macOS can do that when you click Roblox):
+    put it back in front without stealing focus. Returns True if it had to."""
+    try:
+        w = _nswindow(win_id)
+        if w is None:
+            return False
+        if w.isMiniaturized():
+            w.deminiaturize_(None)                     # minimised into the Dock: the panel belongs on screen
+        elif w.isVisible() and w.isOnActiveSpace() and int(w.level()) >= 25:
+            return False
+        float_over_fullscreen(win_id, True, top=True)
         return True
     except Exception:
         return False
@@ -1282,6 +1305,7 @@ class ModWatch(threading.Thread):
 
     def run(self):
         import re
+        import modcards
         with grabber() as sct:
             while True:
                 time.sleep(2.5)
@@ -1295,6 +1319,8 @@ class ModWatch(threading.Thread):
                     self._thumbs = thumbs
                     for frac in self.REGIONS:
                         img = hud.grab_pts(sct, hud.frame_region(win, frac), 1.0)
+                        if img is None:
+                            continue
                         # nothing new on screen here since the last read: skip the text recognition (a message
                         # popping up always changes the picture; a full read still happens every 20 s)
                         th = img[::6, ::6].mean(axis=2)
@@ -1303,7 +1329,18 @@ class ModWatch(threading.Thread):
                                 and time.time() - old[1] < 20:
                             continue
                         thumbs[frac] = (th, time.time())
-                        text = " ".join(t for t, _ in hud.ocr_lines(img, upscale=1, fast=True))
+                        lines = hud.ocr_lines(img, upscale=1, fast=True)
+                        self.own = modcards.own_name(lines) or getattr(self, "own", None)
+                        mods = modcards.moderation(lines) if frac == self.REGIONS[0] else []
+                        for card in mods:                      # a 'Moderation!' card in the notification stack
+                            key = ("card", (card["who"] or card["text"][:40]).lower(), card["action"])
+                            if time.time() - self.seen.get(key, 0) > 1800:     # the card stays up a while: once
+                                self.seen[key] = time.time()
+                                self.raise_card(card)
+                        boxes = [c["box"] for c in mods]
+                        text = " ".join(t for t, b in lines          # the rest, for the keyword watch
+                                        if not any(bx[0] - 4 <= b[0] and b[1] >= bx[1] - 4 and b[3] <= bx[3] + 4
+                                                   for bx in boxes))
                         low = text.lower()
                         hit = next((w for w in words if w in low), None)
                         if hit:
@@ -1314,6 +1351,36 @@ class ModWatch(threading.Thread):
                             break
                 except Exception:
                     pass
+
+    def raise_card(self, card):
+        """A 'Moderation!' notification card: staff are active in this server (e.g. someone was just banned)."""
+        import modcards
+        what = modcards.describe(card)
+        mine = bool(card.get("who") and getattr(self, "own", None) and card["who"].lower() == self.own.lower())
+        self.cards = (getattr(self, "cards", []) + [(time.time(), what)])[-20:]
+        self.alert = (time.time(), "Moderation! " + what)
+        cfg = self.app.cfg
+        if cfg.get("mod_pause", True):
+            why = "Paused: a Moderation! message showed up - staff are active in this server"
+            f, d = getattr(self.app, "fisher", None), getattr(self.app, "driver", None)
+            if f and f.running:
+                f.stop_fishing(why)
+            if d and d.running:
+                d.stop(why)
+        msg = (f"It's about YOU: {what}." if mine else
+               f"{what}. Staff are active in this server right now.") + \
+            (" Fishing is paused." if cfg.get("mod_pause", True) else "")
+        try:
+            if not self.app.session.active:
+                self.app.session.start()
+            self.app.session.event("Moderation!", msg, tags=["rotating_light"], priority=5,
+                                   push=notify_allowed(cfg, "Moderation!"))
+        except Exception:
+            pass
+        notify("CH Fishing: Moderation!", msg[:180])
+        for _ in range(3):
+            beep("Sosumi")
+            time.sleep(0.4)
 
     def raise_alert(self, word, text):
         snippet = text.strip()[:160]
@@ -2851,6 +2918,7 @@ GUIDE = [
     ("i", ("Dirt", "Prefers grey roads and slows down on brown dirt paths.")),
     ("h", "Safety and alerts"),
     ("i", ("Police check", "Every 5 s on straight road it glances back (right-mouse camera drag). If it sees red and blue lights twice, it pulls over to the right, stops, puts the hazards on and sends a phone alert. Use Test look-back in Tuning to set the drag distance.")),
+    ("i", ("Moderation! messages", "The game's notifications (bottom left) are read while you fish. A 'Moderation!' card - like 'ReversedDuk has been banned indefinitely for \"Rule 4 (Exploitative Game Actions)\"' - means staff are active in your server: your phone gets who, what and why, the Mac beeps, and fishing pauses (Settings > Moderation). Player Joined / Left / Died and Caught Fish cards are ignored. The app never answers anything for you.")),
     ("i", ("Phone dashboard", "The Session page shows your code (it stays the same until you press New code). Open the website on your phone with it for live fishing stats and alerts: catches, keepers, inventory space, moderation messages.")),
     ("i", ("Fuel", "Alerts when fuel is low and stops before it runs out.")),
     ("h", "Learning"),
