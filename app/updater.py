@@ -17,7 +17,6 @@ import json
 import os
 import re
 import time
-import shutil
 import stat
 import subprocess
 import tempfile
@@ -316,7 +315,9 @@ class SiteLink:
             a = {"text": a["text"][:280], "level": "warning" if a.get("level") == "warning" else "info"}
         else:
             a = None
-        return {"announcement": a, "maintenance": bool(st.get("maintenance"))}
+        feats = st.get("features") if isinstance(st, dict) and isinstance(st.get("features"), list) else []
+        self.live_stats = "live_stats" in feats       # this website can hold live statistics (sent after each catch)
+        return {"announcement": a, "maintenance": bool(st.get("maintenance")), "live_stats": self.live_stats}
 
     def claim_code(self, fp, owner, release=False):
         """
@@ -360,11 +361,19 @@ class SiteLink:
         except Exception:
             return False
 
-    def live_put(self, fp, owner, blob):
-        """Send the live session (encrypted) to the website for the dashboard. Returns (ok, reason)."""
+    live_stats = False                                # set by status(): only send statistics where the site supports it
+
+    def live_put(self, fp, owner, blob, slot="live"):
+        """Send the live session - or, with slot="stats", your statistics - (encrypted) to the website for the
+        dashboard. Returns (ok, reason)."""
         if not self.base:
             return False, "no website set"
-        body = json.dumps({"fp": fp, "owner": owner, "blob": blob}).encode()
+        if slot != "live" and not self.live_stats:
+            return False, "website doesn't support live statistics yet"
+        payload = {"fp": fp, "owner": owner, "blob": blob}
+        if slot != "live":
+            payload["slot"] = slot
+        body = json.dumps(payload).encode()
         req = urllib.request.Request(self.base + "api/live/put", data=body, method="POST",
                                      headers={"Content-Type": "application/json", "User-Agent": "hc-driver"})
         try:

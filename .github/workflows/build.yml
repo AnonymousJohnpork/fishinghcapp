@@ -101,7 +101,7 @@ jobs:
           bash macos/build_app.sh
           ls -la dist
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: CH-Fishing-${{ github.sha }}
           path: |
@@ -110,14 +110,14 @@ jobs:
             dist/CH_Fishing_Installer.pkg
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: ui-screenshots
           path: ${{ runner.temp }}/ui-preview-*.png
 
       - name: GitHub Release
         if: steps.rel.outputs.release == 'true'
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.rel.outputs.version }}
           name: CH Fishing ${{ steps.rel.outputs.version }}

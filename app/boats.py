@@ -30,7 +30,12 @@ class BoatBook:
                 self.data = json.load(f)
         except (OSError, ValueError):
             self.data = {}
-        self.data.setdefault("boats", [])
+        if not isinstance(self.data, dict):
+            self.data = {}
+        if not isinstance(self.data.get("boats"), list):
+            self.data["boats"] = []
+        # drop damaged boat entries (each needs a name)
+        self.data["boats"] = [b for b in self.data["boats"] if isinstance(b, dict) and isinstance(b.get("name"), str)]
         self.data.setdefault("current", None)
 
     def save(self):

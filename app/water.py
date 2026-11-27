@@ -49,7 +49,11 @@ def features(img):
     sea = seas[best]
     f, s = feet.astype(np.float32).mean(axis=0), sea.astype(np.float32).mean(axis=0)
     tint = lambda m: float((m[2] - m[0]) / (m.mean() + 10.0))        # how blue (sea) vs grey (deck)
+    H, W = z.shape[:2]
+    tp = z[int(H * 0.14):int(H * 0.32), int(W * 0.25):int(W * 0.75)].reshape(-1, 3).astype(np.float32).mean(axis=0)
     return {"sim": round(sim, 3), "tint_feet": round(tint(f), 3), "tint_sea": round(tint(s), 3),
+            # under the surface the whole view turns teal - even the top, where you'd see grey sky above water
+            "top_tint": round(tint(tp), 3), "top_teal": round(float((tp[1] - tp[0]) / (tp.mean() + 10.0)), 3),
             "texture": round(float(feet.astype(np.float32).std(axis=0).mean()), 1),
             "dark": bool(s.mean() < 20), "feet_lum": round(float(f.mean()), 1), "sea_lum": round(float(s.mean()), 1)}
 
@@ -84,8 +88,14 @@ class WaterWatch:
         if f["dark"]:
             # night: the sea is near-black and even; a deck is a little lighter and has edges / planks
             return f["feet_lum"] <= f["sea_lum"] + 3.0 and f["texture"] < 9.0
-        sea_blue = f["tint_feet"] > 0.12 and abs(f["tint_feet"] - f["tint_sea"]) < 0.08
-        return f["sim"] >= self.threshold() and (sea_blue or f["sim"] >= 0.8)
+        # Measured on real screens (2026-11-22 / 11-27): swimming = the patches beside your legs are clearly blue
+        # (0.40+) and smooth; any boat deck is 0.20 or less and has edges; an open inventory panel is smooth but
+        # only 0.14. Under the surface the top of the view is teal (0.27 vs at most 0.12 above water).
+        surface = f["tint_feet"] >= 0.30 and f["texture"] < 12 and f["tint_sea"] >= 0.15
+        under = f.get("top_teal", 0) >= 0.20 and f.get("top_tint", 0) >= 0.35
+        sea_blue = f["tint_feet"] >= 0.25 and abs(f["tint_feet"] - f["tint_sea"]) < 0.10 and f["texture"] < 12
+        learned = f["sim"] >= self.threshold() and sea_blue
+        return surface or under or learned
 
     def update(self, f, need=3):
         """One reading (about once a second). Returns 'fell_in', 'back_on_boat' or None."""

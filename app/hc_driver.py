@@ -65,7 +65,7 @@ def load_modules():
     import route_memory as _route_memory
     learn, route_memory = _learn, _route_memory
 
-APP_VERSION = "vA1.6.17"
+APP_VERSION = "vA1.6.18"
 RELEASE_STAGE = "Alpha"          # shown next to the version; APP_VERSION itself stays plain for update checks
 APP_LABEL = f"{APP_VERSION} {RELEASE_STAGE}"
 UPDATE_EVERY_S = 180             # check the website for a new version every 3 minutes (downloads.json is ~300 bytes)
@@ -131,6 +131,7 @@ NOTIFY_TYPES = [("caught", "Fish caught", ("Fish caught",), True),
                 ("moderation", "Moderation messages / activity checks", ("Moderation check!",), True),
                 ("overboard", "Fell in the water / back on the boat", ("Overboard!", "Back on the boat"), True),
                 ("player_near", "Player nearby", ("Player nearby",), True),
+                ("rod_hand", "Fishing rod unequipped / not in hand", ("Rod unequipped", "Equip your rod"), True),
                 ("update", "New app version", ("Update available",), True)]
 
 
@@ -212,8 +213,15 @@ DEFAULT_CONFIG = {
     "player_pause": False,            # and pause fishing while they're around
     "player_ignore": [],              # friends: never alert about these names
     "player_cooldown_min": 5,         # don't alert about the same player again for this many minutes
+    "overlay_on": True,               # statistics on top of the game while fishing
+    "overlay_pos": "Left",            # Left / Right / Top
+    "overlay_size": "Medium",         # Small / Medium / Large
+    "overlay_backdrop": False,        # a faint dark backdrop behind the text (off = clear)
+    "rod_wait": True,                 # don't cast until the fishing rod is in your hands; alert if it's unequipped
+    "keep_one_items": True,           # keep ONE of each item below, drop extra copies
+    "keep_one_list": ["Box of Batteries", "PVC Pipe", "Tape", "Fertilizer"],
     "notify": {},                     # phone notifications on/off (Settings > Notifications)
-    "boat_store": "After each keeper",  # Off / After each keeper / When inventory is nearly full
+    "boat_store": "Smart (fewer trips)",  # Off / Smart (fewer trips) / After each keeper / When inventory is nearly full
     "boat_store_what": "Keepers only",  # Keepers only / All fish
     "boat_warn_pct": 85,              # phone alert when the boat storage is this full
     "limit_mode": "Read signs",       # Read signs (remembered until the next sign) / Manual / Off (top speed)
@@ -275,27 +283,47 @@ for _n, _p in DEFAULT_ROUTES.items():
 
 
 # ---------------------------------------------------------------- persistence
+def grabber():
+    """Screen capture. mss renamed mss.mss() to mss.MSS() (the old name will be removed): use whichever exists."""
+    return mss.MSS() if hasattr(mss, "MSS") else mss.mss()
+
+
 def load_json(path, default):
+    """Read a settings file. A damaged one (or one holding the wrong kind of data) is kept as <name>.bad and the
+    defaults are used, instead of crashing the app."""
     try:
         with open(path) as f:
             data = json.load(f)
         if isinstance(default, dict):
+            if not isinstance(data, dict):
+                raise ValueError("not an object")
             merged = dict(default)
             merged.update(data)
             return merged
         return data
-    except (OSError, ValueError):
+    except OSError:
+        return json.loads(json.dumps(default))
+    except ValueError:
+        try:
+            os.replace(path, path + ".bad")
+        except OSError:
+            pass
         return json.loads(json.dumps(default))
 
 
 def save_json(path, data):
-    with open(path, "w") as f:
+    """Write all-or-nothing: a crash or sleep mid-write can't leave a half-written settings file."""
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
         json.dump(data, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
     if os.path.basename(path) == "config.json":
         try:
-            os.chmod(path, 0o600)            # holds your Telegram bot token: readable only by you
+            os.chmod(tmp, 0o600)             # holds your Telegram bot token: readable only by you
         except OSError:
             pass
+    os.replace(tmp, path)
 
 
 # ---------------------------------------------------------------- input / OS
@@ -412,7 +440,7 @@ class FishIO:
 
     def _sct(self):
         if self.sct is None:
-            self.sct = mss.mss()
+            self.sct = grabber()
         return self.sct
 
     def grab_panel(self):
@@ -485,19 +513,68 @@ class FishIO:
         except Exception:  # noqa: BLE001 - a log line must never stop fishing
             pass
 
-    def read_rod_state(self):
-        """(rod name, uses left, max uses) from the hotbar: the label above it and '80/100' in the rod's slot."""
+    HOTBAR_ROD = (0.30, 0.85, 0.70, 0.99)
+
+    def hotbar_look(self):
+        """(text lines, picture) of the hotbar strip - one capture for the rod's name, uses left and whether it's
+        in your hands."""
         if not hud.HAVE_OCR or not hud.roblox_found():
+            return None, None
+        win = hud.window_bounds()
+        img = hud.grab_pts(self._sct(), hud.frame_region(win, self.HOTBAR_ROD), 2.0)
+        lines = hud.ocr_lines(img, upscale=1)
+        reg = hud.frame_region(win, self.HOTBAR_ROD)                 # boxes -> screen points
+        sx, sy = reg[2] / max(1, img.shape[1]), reg[3] / max(1, img.shape[0])
+        lines = [(t, (reg[0] + b[0] * sx, reg[1] + b[1] * sy, reg[0] + b[2] * sx, reg[1] + b[3] * sy)) for t, b in lines]
+        self._last_hotbar = (lines, img, reg)
+        return lines, img
+
+    def read_rod_state(self):
+        """(rod name, uses left, max uses) from the hotbar: the rod's name and the '80/100' in its slot."""
+        import fishing
+        lines, _img = self.hotbar_look()
+        if lines is None:
             return None
-        import re
-        lines = self._ocr_region((0.30, 0.85, 0.70, 0.99), 2.0)
-        name = next((t.strip()[:40] for t, _ in lines if "rod" in t.lower()), None)
-        nums = [(b[0], int(m.group(1)), int(m.group(2))) for t, b in lines
-                for m in [re.search(r"(\d{1,4})\s*/\s*(\d{1,4})", t)] if m and 0 < int(m.group(2)) <= 5000]
-        if not nums:
+        name, cur, mx, _b = fishing.parse_uses(lines, getattr(self, "_rod_max", None))
+        if cur is None:
             return (name, None, None) if name else None
-        x, cur, mx = min(nums)                      # slot 1 (leftmost) holds the rod
-        return name, min(cur, mx), mx
+        if name:
+            self._rod_max = mx                           # the label was there: this is the rod's own maximum
+        elif getattr(self, "_rod_max", None) and mx != self._rod_max:
+            return None                                  # only another item's '20/20' was readable
+        return name, cur, mx
+
+    def rod_in_hand(self, learn=None, reuse=False):
+        """
+        Is the fishing rod in your hands? 'yes' / 'no' / 'none' (no rod in the hotbar) / None (can't tell).
+        learn=True/False: remember this look as 'in hand' / 'not in hand'. reuse: use the hotbar picture just taken.
+        """
+        import fishing
+        mem = getattr(self.app, "fish_mem", None)
+        last = getattr(self, "_last_hotbar", None)
+        if reuse and last:
+            lines, img, reg = last
+        else:
+            lines, img = self.hotbar_look()
+            if lines is None:
+                return None
+            reg = self._last_hotbar[2]
+        by_text = fishing.rod_in_hand_text(lines, getattr(self, "_rod_max", None))
+        if learn is None and by_text in ("yes", "no", "none"):
+            return by_text                                 # the name above the slot says it (most reliable)
+        rod = next((b for t, b in lines if "rod" in (t or "").lower()), None)
+        if rod is None:
+            return by_text if by_text else ("none" if len(lines) >= 2 else None)
+        sx, sy = img.shape[1] / max(1, reg[2]), img.shape[0] / max(1, reg[3])
+        box = ((rod[0] - reg[0]) * sx, (rod[1] - reg[1]) * sy, (rod[2] - reg[0]) * sx, (rod[3] - reg[1]) * sy)
+        vec = fishing.rod_look_vec(img, box)
+        if mem is None or vec is None:
+            return None
+        if learn is not None:
+            mem.add_rod_look(bool(learn), vec)
+            return "yes" if learn else "no"
+        eq, ne = mem.rod_looks()
+        return fishing.rod_in_hand_from(vec, eq, ne)
 
     def read_rod(self):
         """Name of the tool in hand, from the label above the hotbar (e.g. 'Old Fishing Rod')."""
@@ -608,7 +685,7 @@ class FishIO:
     INV_AREA = (0.15, 0.12, 0.95, 0.86)
     HOTBAR_AREA = (0.18, 0.82, 0.82, 1.0)
 
-    def _read_tip(self, hx, hy, static, mem):
+    def _read_tip(self, hx, hy, static, mem, weight=None):
         """Name from the pop-up at the mouse. Reads only the small spot where the name showed last time (learned),
         and the bigger area around the mouse if it isn't there."""
         import fishing
@@ -626,6 +703,9 @@ class FishIO:
             for attempt in range(2):
                 tip = self._ocr_region(reg, 2.0)
                 name, box = fishing.pick_tip_name(tip, static, (hx, hy), with_box=True)
+                if name and weight and not fishing.tip_matches_weight(tip, static, name, box, weight):
+                    name = None                              # a pop-up from another fish (still fading): read again
+                    time.sleep(0.12)
                 if name:
                     if mem:
                         with mem.lock:                               # where the name shows, next to the mouse
@@ -639,7 +719,7 @@ class FishIO:
             mem.learn_timing("tip", wait, ok=False)
         return None
 
-    def manage_inventory(self, decide=None, weight=None, name=None):
+    def manage_inventory(self, decide=None, weight=None, name=None, keep_one=None):
         """
         Open the inventory (G) and:
           - read 'NN units used / MM units'
@@ -648,18 +728,22 @@ class FishIO:
             'You landed ...' notification) are judged at once; only unknown ones are pointed at to read the name.
             Fish decide(name) says to drop: click + E, then check it's really gone.
             Unreadable names are always kept.
+          - if `keep_one` (a list like ['Box of Batteries', 'PVC Pipe', 'Tape', 'Fertilizer']) is given: keep ONE of each
+            and drop the extra copies (one at a time, checking after each drop that one is still there).
         Then close it (G). Every step goes to inventory.log.
-        Returns {"units", "dropped": [names], "kept": [names], "failed": [names], "note": text or None}.
+        Returns {"units", "dropped": [names], "kept": [names], "failed": [names], "note": text or None,
+                 "items": {item: count}, "items_dropped": [names], "items_note": text or None}.
         """
         import re
         import fishing
-        out = {"units": None, "dropped": [], "kept": [], "failed": [], "note": None}
+        out = {"units": None, "dropped": [], "kept": [], "failed": [], "note": None, "items": {}, "items_dropped": [],
+               "items_note": None}
         if not hud.HAVE_OCR:
             out["note"] = "Text recognition isn't available on this Mac"
             return out
         mem = getattr(self.app, "fish_mem", None)
         if mem and weight and name:
-            mem.set_inv_name(fishing.weight_of(weight), name)               # the fish just caught
+            mem.set_inv_name(fishing.weight_of(weight), name, source="catch")   # the fish just caught
         t_start = time.time()
         self._key(self.code("inventory"))                                   # G = open inventory
         t0 = time.time()
@@ -682,7 +766,7 @@ class FishIO:
                 totals = [(abs(b[0] - ub[0]) + abs(b[1] - ub[3]), int(m.group(1))) for t, b in lines
                           for m in [re.search(r"/\s*(\d+)\s*units?", t, re.I)] if m]
                 out["units"] = (n, min(totals)[1]) if totals else None
-            if decide is None:
+            if decide is None and not keep_one:
                 return out
             if not used:
                 out["note"] = "The inventory didn't open (no 'units used' seen) - nothing dropped"
@@ -690,6 +774,12 @@ class FishIO:
                 return out
             lines = lines + self._ocr_region(self.HOTBAR_AREA, 2.0)
             static = list(lines)                                            # labels before any hovering
+            if keep_one:
+                self._keep_one_each(keep_one, lines, out)
+                lines = self._inv_scan()
+                static = list(lines)
+            if decide is None:
+                return out
 
             def judge(nm, first):
                 try:
@@ -709,15 +799,23 @@ class FishIO:
                     self._inv_log("drop pass:", len(items), "fish:", [t for t, _ in items])
                 t_, b = items[0]
                 w = fishing.weight_of(t_)
-                nm = mem.inv_name(w) if mem else None
                 h = max(6, b[3] - b[1])
                 hx, hy = (b[0] + b[2]) / 2 - h * 0.6, b[3] + h * 1.2               # into the item's picture
+                # A name remembered by weight label is enough to KEEP a fish. To DROP one, the name must be certain:
+                # read fresh from its pop-up - or straight from the catch notification (last 2 min) when no other fish
+                # in the inventory has the same weight label. Two fish can share a label like '0.7lb'.
+                same_w = sum(1 for x, _ in fishing.find_fish_items(lines) if fishing.weight_of(x) == w)
+                nm, age, src = mem.inv_entry(w) if mem else (None, None, None)
+                if nm and same_w > 1:
+                    nm = None                                              # ambiguous: read this one's own name
                 first = nm is None
-                if first:                                                   # never seen: point at it, read the name
+                if nm and judge(nm, False) is False and not (src == "catch" and age is not None and age < 120):
+                    first = True                                           # about to drop on an old memory: check it
+                if first:                                                   # point at it, read the name
                     mouse_move(hx, hy)
                     hovered += 1
-                    nm = self._read_tip(hx, hy, static, mem)
-                    if nm and mem:
+                    nm = self._read_tip(hx, hy, static, mem, weight=w)
+                    if nm and mem and same_w == 1:
                         mem.set_inv_name(w, nm)
                 verdict = judge(nm, first) if nm else None
                 self._inv_log(f"item {t_}: {nm!r} ({'read' if first else 'known'}) keep={verdict}")
@@ -776,6 +874,92 @@ class FishIO:
         finally:
             time.sleep(0.05)
             self._key(self.code("inventory"))                              # G = close inventory
+
+    def _keep_one_each(self, names, lines, out):
+        """
+        Keep ONE of each item on the list (Box of Batteries, PVC Pipe, Tape, Fertilizer...) and drop extra copies.
+        Items show only a picture (no name), so: find the tiles of the inventory GRID (the hotbar shows the same
+        items, it isn't counted), group tiles with the same picture, learn each picture's name once by pointing at
+        it (remembered after that), and for listed items drop the extra copies one at a time - checking after each
+        drop that one copy is still there. A picture whose name can't be read is never touched.
+        """
+        import re
+        import fishing
+        mem = getattr(self.app, "fish_mem", None)
+        win = hud.window_bounds()
+        reg = hud.frame_region(win, self.INV_AREA)
+        hot_names = {fishing._nm(n): n for n in names}
+        static = list(lines)
+        last_n = {}
+        for _round in range(10):
+            hdr = next((b for t, b in lines if (t or "").strip().upper().startswith("INVENTORY")), None)
+            units = next((b for t, b in lines if re.search(r"units?\s*used", t or "", re.I)), None)
+            if not hdr:
+                self._inv_log("items: no INVENTORY header seen")
+                return
+            img = hud.grab_pts(self._sct(), reg, 1.0)
+            sx, sy = img.shape[1] / max(1, reg[2]), img.shape[0] / max(1, reg[3])
+            px = lambda b: ((b[0] - reg[0]) * sx, (b[1] - reg[1]) * sy, (b[2] - reg[0]) * sx, (b[3] - reg[1]) * sy)
+            bar = fishing.inv_header_bar(img, px(hdr))
+            if not bar:
+                self._inv_log("items: header bar not found")
+                return
+            tiles = fishing.inventory_tiles(img, bar, bottom=px(units)[1] if units else None)
+            fish = [px(b) for _t, b in fishing.find_fish_items(lines)]
+            tiles = [(b, v) for b, v in tiles if not any(b[0] <= (f[0] + f[2]) / 2 <= b[2] and b[1] <= (f[1] + f[3]) / 2 <= b[3]
+                                                         for f in fish)]                  # fish tiles: not items
+            groups = []
+            for b, v in tiles:
+                g = next((g for g in groups if fishing.same_icon(g["v"], v)), None)
+                if g:
+                    g["tiles"].append(b)
+                else:
+                    groups.append({"v": v, "tiles": [b]})
+            to_screen = lambda b: (reg[0] + (b[0] + b[2]) / 2 / sx, reg[1] + (b[1] + b[3]) / 2 / sy)
+            target = None
+            out["items"] = {}
+            for g in groups:
+                nm = mem.item_name(g["v"]) if mem else None
+                if nm is None and (len(g["tiles"]) > 1 or _round == 0):
+                    cx, cy = to_screen(g["tiles"][0])
+                    mouse_move(cx, cy)
+                    nm = self._read_tip(cx, cy, static, mem)
+                    if nm and mem:
+                        mem.set_item_name(g["v"], nm)
+                g["name"] = nm
+                hit = fishing.find_named_items([(nm or "", (0, 0, 1, 1))], names) if nm else {}
+                g["item"] = next(iter(hit), None)
+                if g["item"]:
+                    out["items"][g["item"]] = out["items"].get(g["item"], 0) + len(g["tiles"])
+                if g["item"] and len(g["tiles"]) > 1 and target is None:
+                    target = g
+            if target is None:
+                break
+            item = target["item"]
+            if last_n.get(item) is not None and len(target["tiles"]) >= last_n[item]:
+                if out["items_dropped"] and out["items_dropped"][-1] == item:
+                    out["items_dropped"].pop()                              # it didn't actually go
+                self._inv_log(f"items: dropping an extra {item} didn't work - stopped")
+                break
+            last_n[item] = len(target["tiles"])
+            # keep the BEST copy (most uses / biggest amount shown on the tile: 20/20 over 8/20), drop the worst
+            vals = [fishing.tile_value(lines, (reg[0] + b[0] / sx, reg[1] + b[1] / sy, reg[0] + b[2] / sx,
+                                                reg[1] + b[3] / sy)) for b in target["tiles"]]
+            worst = min(range(len(vals)), key=lambda k: (vals[k] if vals[k] is not None else 1e9, -k))
+            cx, cy = to_screen(target["tiles"][worst])
+            mouse_move(cx, cy)
+            time.sleep(0.03)
+            mouse_button(True, cx, cy)
+            time.sleep(0.04)
+            mouse_button(False, cx, cy)
+            time.sleep(0.08)
+            self._key(self.code("drop"))
+            time.sleep(0.3)
+            out["items_dropped"].append(item)
+            self._inv_log(f"items: dropped an extra {item} ({len(target['tiles']) - 1} left)")
+            mouse_move(reg[0] + reg[2] * 0.02, reg[1] + reg[3] * 0.98)    # move away so no pop-up covers the grid
+            lines = self._inv_scan()
+        self._inv_log("items:", out["items"], "dropped:", out["items_dropped"])
 
     # ---------------------------------------------------------------- boat storage
     STORE_AREA = (0.08, 0.08, 0.96, 0.92)
@@ -877,11 +1061,12 @@ class FishIO:
                 h = max(6, b[3] - b[1])
                 hx, hy = (b[0] + b[2]) / 2 - h * 0.6, b[3] + h * 1.2
                 w = fishing.weight_of(t_)
-                name = mem.inv_name(w) if mem else None                    # known by its weight: no pointing
+                same_w = sum(1 for x, _ in st["your_fish"] if fishing.weight_of(x) == w)
+                name = mem.inv_name(w) if mem and same_w == 1 else None    # known by its (unique) weight: no pointing
                 if not name:
                     mouse_move(hx, hy)
-                    name = self._read_tip(hx, hy, static, mem)
-                    if name and mem:
+                    name = self._read_tip(hx, hy, static, mem, weight=w)
+                    if name and mem and same_w == 1:
                         mem.set_inv_name(w, name)
                 if not decide(name):
                     checked.append(b)
@@ -1005,7 +1190,7 @@ class ModWatch(threading.Thread):
 
     def run(self):
         import re
-        with mss.mss() as sct:
+        with grabber() as sct:
             while True:
                 time.sleep(2.5)
                 cfg = self.app.cfg
@@ -1014,8 +1199,18 @@ class ModWatch(threading.Thread):
                 try:
                     win = hud.window_bounds()
                     words = [w.lower() for w in cfg.get("mod_keywords", []) if w.strip()]
+                    thumbs = getattr(self, "_thumbs", {})
+                    self._thumbs = thumbs
                     for frac in self.REGIONS:
                         img = hud.grab_pts(sct, hud.frame_region(win, frac), 1.0)
+                        # nothing new on screen here since the last read: skip the text recognition (a message
+                        # popping up always changes the picture; a full read still happens every 20 s)
+                        th = img[::6, ::6].mean(axis=2)
+                        old = thumbs.get(frac)
+                        if old is not None and old[0].shape == th.shape and float(np.abs(th - old[0]).mean()) < 1.5 \
+                                and time.time() - old[1] < 20:
+                            continue
+                        thumbs[frac] = (th, time.time())
                         text = " ".join(t for t, _ in hud.ocr_lines(img, upscale=1, fast=True))
                         low = text.lower()
                         hit = next((w for w in words if w in low), None)
@@ -1075,7 +1270,7 @@ class PlayerWatch(threading.Thread):
 
     def run(self):
         P = self.P
-        with mss.mss() as sct:
+        with grabber() as sct:
             while True:
                 time.sleep(3.0)
                 cfg = self.app.cfg
@@ -1092,14 +1287,32 @@ class PlayerWatch(threading.Thread):
                         img = hud.grab_pts(sct, hud.frame_region(win, P.PLAYER_LIST), 1.0)
                         self.roster = P.roster_from_lines(hud.ocr_lines(img, upscale=2, fast=True), self.me)
                         self.roster_t = time.time()
-                    lines = []
-                    for frac in P.WORLD:
-                        img = hud.grab_pts(sct, hud.frame_region(win, frac), 1.0)
-                        lines += hud.ocr_lines(img, upscale=2, fast=True)
-                    ignore = {n.lower() for n in cfg.get("player_ignore", []) if n.strip()}
-                    names = {n for n in P.names_from_lines(lines, self.roster, self.me) if n.lower() not in ignore}
+                    shots = [hud.grab_pts(sct, hud.frame_region(win, frac), 1.0) for frac in P.WORLD]
+                    # cheap check first: if the picture hasn't changed (camera still, nobody moving), reuse the
+                    # last reading instead of running text recognition again (big CPU saver while fishing)
+                    thumb = np.concatenate([a[::8, ::8].mean(axis=2).ravel() for a in shots])
+                    prev = getattr(self, "_thumb", None)
+                    changed = prev is None or prev.shape != thumb.shape or float(np.abs(thumb - prev).mean()) > 2.5
+                    if not changed and time.time() - getattr(self, "_ocr_t", 0) < 15:
+                        sights = getattr(self, "_sights", [])
+                    else:
+                        self._thumb, self._ocr_t = thumb, time.time()
+                        lines = []
+                        for a, frac in zip(shots, P.WORLD):
+                            ox, oy = int(frac[0] * 10000), int(frac[1] * 10000)   # keep the areas apart
+                            lines += [(t, (b[0] + ox, b[1] + oy, b[2] + ox, b[3] + oy), P.tag_colour(a, b) >= 0.22)
+                                      for t, b in hud.ocr_lines(a, upscale=2, fast=True)]
+                        ignore = [n for n in cfg.get("player_ignore", []) if n.strip()]
+                        book = getattr(self.app, "boats", None)
+                        if book:
+                            ignore += [b.get("name", "") for b in book.boats()]
+                        ign = {n.lower() for n in ignore}
+                        sights = [x for x in P.sightings_from_lines(lines, self.roster, self.me, ignore)
+                                  if x[0].lower() not in ign]
+                        self._sights = sights
                     self.near.cooldown = max(0, float(cfg.get("player_cooldown_min", 5))) * 60
-                    arrived, left = self.near.update(names)
+                    arrived, left = self.near.update(sights)
+                    self.win_h = win[3]
                     if arrived:
                         self.raise_alert(arrived)
                     if left or (self.paused_for and not self.near.present):
@@ -1110,7 +1323,7 @@ class PlayerWatch(threading.Thread):
     def raise_alert(self, names):
         cfg = self.app.cfg
         self.last = (time.time(), names)
-        who = ", ".join(names)
+        who = ", ".join(f"{n} ({self.near.closeness(n, getattr(self, 'win_h', 0))})" for n in names)
         f = getattr(self.app, "fisher", None)
         paused = False
         if cfg.get("player_pause", False) and f and f.running:
@@ -1420,7 +1633,7 @@ class Sensors(threading.Thread):
         self._gear_t = self._text_t = 0
 
     def run(self):
-        with mss.mss() as sct:
+        with grabber() as sct:
             while True:
                 t0 = time.time()
                 try:
@@ -1733,7 +1946,7 @@ class Driver(threading.Thread):
 
     # -- main loop
     def run(self):
-        with mss.mss() as sct:
+        with grabber() as sct:
             while True:
                 t0 = time.time()
                 try:
@@ -2507,6 +2720,11 @@ GUIDE = [
     ("i", ("Overboard watch", "While fishing it checks about once a second whether you're still on a boat - any boat: it compares the area around your character with the sea, and learns what standing on your boat looks like while you reel. Fell in: it stops fishing (and any walk to the boat storage), alerts your phone and saves debug-water.png in the app's folder. Back on a boat: it tells you, and can start fishing again by itself (Settings > Overboard watch).")),
     ("i", ("Nearby players", "While fishing (auto or manual) it reads the name tags floating above other players every few seconds - only in the 3D part of the screen, not the chat or player list - and checks them against the player list. A player has to be seen twice in a row before you're alerted (phone + Mac), and the same player won't alert you again for 5 minutes. Your own name and any friends you list are ignored. You can also have it pause fishing while someone is around (Settings > Nearby players).")),
     ("i", ("Telegram alerts", "Free phone alerts with no daily limit, through your own Telegram bot. In Telegram open @BotFather, send /newbot, copy the token into Settings > Phone notifications and press Connect; then open your bot, press Start and press Connect again. You can send alerts to Telegram, ntfy or both. The token stays on this Mac (config.json, readable only by you) and alerts go straight to Telegram, not through your website.")),
+    ("i", ("On-screen statistics", "While fishing, your stats float on top of the game: catches, per hour, a tension bar in the game's colours, kept / dropped / got away, when the next keeper and the next shark are likely, rod uses and inventory space - and a red line when a player is nearby. Clear background with outlined text so it reads on any scenery; clicks go straight through to the game. Only shown while Roblox is in front. Settings > On-screen statistics: where, text size, an optional faint backdrop.")),
+    ("i", ("Fishing rod in hand", "The app won't cast until your fishing rod is in your hands, and alerts you (phone + Mac) if it gets unequipped while fishing - then waits and carries on once it's back. It learns what 'in hand' looks like from your hotbar every time you catch a fish; Settings > Fishing rod has buttons to teach it straight away. Rod durability is read from the rod's own slot, a number that doesn't make sense is re-read before it counts (no false 'Rod broken'), and uses per catch is worked out over the whole stretch since the last repair.")),
+    ("i", ("Items: keep one of each", "When it sorts the inventory it also keeps ONE Box of Batteries, PVC Pipe, Tape and Fertilizer (change the list in Settings) and drops extra copies. Items only show a picture, so it groups tiles with the same picture, learns each picture's name once by pointing at it, and drops extras one at a time - checking one copy is always left. The hotbar shows the same items as the inventory, so it isn't counted twice.")),
+    ("i", ("Smarter dropping and storage", "A fish on your keep list is never dropped by a guess: a remembered name can keep a fish, but to drop one the app reads that fish's own name (or uses the catch notification when no other fish has the same weight label), and checks the name pop-up belongs to that fish. Keep-list words also match rarity words like 'Rare' or 'Legendary'. Boat storage 'Smart' mode learns how much space a catch takes and goes when you're about 2 catches from full, past your warning level, or with several keepers waiting - never a walk with nothing to store.")),
+    ("i", ("Memory check", "Every time the app starts it checks its learned memory: bad values are fixed, a damaged record is kept aside and the last good backup (taken every 30 minutes) is used, and a damaged database file is moved aside instead of crashing the app. You see a short note when it fixed something. Memory downloaded from your website is checked the same way.")),
     ("i", ("Manual mode", "Press 'Manual mode' (or 'Manual' in the corner window): a session runs - your code, the phone dashboard, alerts, stats - but YOU do everything; the app presses nothing. It watches how you cast (how long you hold, where you aim, how fast you get a bite) and how you reel (where you ease off, let go and press again), and learns from it: your catches move the reeling towards your style, your escapes make it more careful. Press it again to stop.")),
     ("i", ("Big fish", "Sharks, orcas and other big fish pull much harder: the tension shoots up faster. The app notices this from the first clicks and fights them more carefully - quicker, shorter clicks, easing off and letting go earlier, looking further ahead. It also predicts the tension from its own clicks, because the screen always shows it a split second late. Big-fish escapes make it extra careful with big fish next time.")),
     ("i", ("Learning", "Every fight teaches it, per rod: hitting or nearing the red line makes it let go earlier and look further ahead; a slack line makes it reel again sooner; clean catches make it a little bolder; close calls a little safer. When you fish by hand with the app open, it records your fight and moves towards how you fish when you land it. fights.log in the app's folder lists every fight and what it learned.")),
@@ -2723,7 +2941,7 @@ class App:
             return
 
         def work():
-            with mss.mss() as sct:
+            with grabber() as sct:
                 ok = self.driver.locate_minimap(sct, "manual")
             self.driver.status = "Minimap found" if ok else "Couldn't find the minimap: is Roblox visible on this screen?"
         threading.Thread(target=work, daemon=True).start()
@@ -2849,7 +3067,7 @@ class App:
 
     def test_look_back(self):
         def work():
-            with mss.mss() as sct:
+            with grabber() as sct:
                 d = self.driver
                 d.look_t = 0
                 d.maybe_look_back(sct, 0.0, time.time())

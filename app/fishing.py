@@ -34,7 +34,57 @@ def _runs(mask):
     return list(zip(np.nonzero(d == 1)[0], np.nonzero(d == -1)[0]))
 
 
+def _hue(rgb):
+    """Hue in degrees (0-360) of an RGB colour."""
+    r, g, b = (float(c) for c in rgb[:3])
+    mx, mn = max(r, g, b), min(r, g, b)
+    if mx - mn < 1e-6:
+        return 0.0
+    if mx == r:
+        h = ((g - b) / (mx - mn)) % 6
+    elif mx == g:
+        h = (b - r) / (mx - mn) + 2
+    else:
+        h = (r - g) / (mx - mn) + 4
+    return h * 60.0
+
+
 def read_panel(img, cache=None):
+    """
+    Reads the fishing panel (tension, progress, colour mood).
+    Fast path: once the panel has been found, only a small window around the bars is read (the panel doesn't move),
+    with the full picture as the fallback. A dim picture (dark lighting, display dimmed) is first brought up to
+    normal brightness, so the bars and colours read the same as in daylight.
+    """
+    cache = cache if cache is not None else {}
+    if img is None or img.size == 0:
+        return _read_panel(img, cache)
+    H, W = img.shape[:2]
+    roi = cache.get("roi")
+    if roi and roi[4] == (H, W):
+        x0, y0, x1, y1 = roi[:4]
+        sub = cache.setdefault("roi_cache", {})
+        out = _read_panel(_bright(img[y0:y1, x0:x1]), sub, ref=(H, W))
+        if out["visible"] and out["tension"] > 0 or out.get("merged"):
+            return out
+        cache.pop("roi", None)                       # moved / closed: look at the whole picture again
+    out = _read_panel(_bright(img), cache)
+    m, st = cache.get("marker"), cache.get("start")
+    if out["visible"] and m and st is not None and m[3] == (H, W):
+        mx, ty, mh = m[:3]
+        cache["roi"] = (max(0, st - mh), max(0, ty - int(3.5 * mh)), min(W, mx + mh), min(H, ty + mh), (H, W))
+        cache["roi_cache"] = {}
+    return out
+
+
+def _bright(img):
+    top = float(img[::3, ::3].max())
+    if 60 < top < 205:                               # dim but not black: stretch to normal levels
+        return np.clip(img.astype(np.float32) * (235.0 / top), 0, 255).astype(np.uint8)
+    return img
+
+
+def _read_panel(img, cache=None, ref=None):
     """
     img = the PANEL_FRAME part of the window, any resolution.
     Returns {"visible", "tension", "progress", "mood"} (tension/progress 0..1+).
@@ -46,13 +96,14 @@ def read_panel(img, cache=None):
     z = img.astype(np.int16)
     r, g, b = z[..., 0], z[..., 1], z[..., 2]
     H, W = r.shape
+    RH, RW = ref or (H, W)                           # size of the whole picture (for size-relative limits)
     # 1. the red line: a thin, tall, vivid red vertical mark
     # deep red (day), salmon red (night lighting), dark red (panel dimmed while the fish runs)
     red = (r > 70) & (r - g > 45) & (r * 10 > g * 18) & (r * 10 > b * 14)
     cols = red.sum(axis=0)
     best = None
-    for x0, x1 in _runs(cols >= max(4, H * 0.035)):
-        if x1 - x0 <= max(4, W * 0.012):
+    for x0, x1 in _runs(cols >= max(4, RH * 0.035)):
+        if x1 - x0 <= max(4, RW * 0.012):
             ys = np.nonzero(red[:, x0:x1].any(axis=1))[0]
             if ys.size and (best is None or ys.size > best[2]):
                 best = (int((x0 + x1) / 2), int(ys.mean()), int(ys.size))
@@ -99,7 +150,7 @@ def read_panel(img, cache=None):
         return out
     # progress bar: the longest blue run a little above the tension row; it starts where both bars start
     best_blue = None
-    for py in range(max(0, ty - int(mh * 3.2)), max(1, ty - int(mh * 1.2))):
+    for py in range(max(0, ty - int(mh * 3.2)), max(1, ty - int(mh * 1.2)), max(1, mh // 12)):
         rr = z[py, max(0, mx - int(mh * 15)):mx + int(mh * 0.8)]
         blue = (rr[:, 2] > 170) & (rr[:, 0] < 130) & (rr[:, 1] > 100) & (rr[:, 2] - rr[:, 0] > 70)
         runs = _runs(blue)
@@ -134,7 +185,7 @@ def read_panel(img, cache=None):
             lit[start:mx] = False
     if start is None:
         start = cache.get("start")
-    elif cache.get("start") is not None and abs(start - cache["start"]) <= max(3, W * 0.01):
+    elif cache.get("start") is not None and abs(start - cache["start"]) <= max(3, RW * 0.01):
         start = min(start, cache["start"])
     if start is None or mx - start < mh * 4:
         out["visible"] = True                       # panel is there, bars empty
@@ -159,29 +210,49 @@ def read_panel(img, cache=None):
         out["hue"] = None
     if best_blue:
         out["progress"] = max(0.0, min(1.05, (best_blue[1] - start) / track))
-    # mood from the colours of the tension fill. The game shifts the whole gradient warmer as the fish gets
-    # ready to run: calm = green -> yellow (~40% of the fill orange/red), "It's about to run. Get ready!" =
-    # olive -> orange (~62-67%), "Ease off, it's running!" = dark brown -> red (~80%+). Measured on the screens
-    # of 2026-11-22: the orange warning can come at only ~40% tension - it's the fish, not just the tension.
-    px = z[ty, min(start + 3, mx - 2)]
-    pr, pg, pb = int(px[0]), int(px[1]), int(px[2])
+    # mood from the colours of the tension fill. The game re-colours the WHOLE gradient as the fish gets ready to
+    # run, so the left end of the fill tells the mood whatever the tension is:
+    #   calm   : starts green (hue ~113), as bright as the right end
+    #   warn   : starts olive (hue ~89), ~75% as bright as the right end  ("It's about to run. Get ready!")
+    #   run    : starts dark brown (hue ~37), ~50% as bright              ("Ease off, it's running!")
+    # Comparing the left end with the right end of the same bar keeps it right in day and night lighting.
+    # (Measured on the screens of 2026-11-22; "warmth" - the share of orange/red in the fill - is kept as a backup.)
     warm = None
     if fill_end - start >= 12:
         row = z[max(0, ty - 1):ty + 2, start + 2:fill_end - 2].mean(axis=0)
         R, G = row[:, 0], row[:, 1]
         warm = float(((R > 140) & (G < R * 0.78)).mean())
     out["warmth"] = warm
-    out["orange"] = 0.0 if warm is None else float(max(0.0, min(1.0, (warm - 0.45) / 0.17)))
-    if fill_end - start < 4:
-        out["mood"] = "reel"
-    elif max(pr, pg, pb) < 130 or (warm is not None and warm >= 0.78):   # "Ease off, it's running!"
-        out["mood"] = "run"
-    elif warm is not None and warm >= 0.52:        # orange: "It's about to run. Get ready!"
-        out["mood"] = "warn"
-    elif warm is None and pg < 185 and pg > 115 and pg >= pr + 20:   # (short fill: by the start colour)
-        out["mood"] = "warn"
+    heat = None
+    n = fill_end - start
+    if n >= 4:
+        a0, a1 = start + 1, start + max(2, int(n * 0.12))          # left end of the fill
+        b0, b1 = fill_end - max(2, int(n * 0.25)), fill_end - 1    # right end
+        L = z[max(0, ty - 1):ty + 2, a0:a1].reshape(-1, 3).astype(float).mean(axis=0)
+        Rr = z[max(0, ty - 1):ty + 2, b0:b1].reshape(-1, 3).astype(float).mean(axis=0) if b1 > b0 else L
+        hue = _hue(L)
+        hue_s = 0.0 if hue >= 108 else (108 - hue) / 38 if hue >= 89 else 0.5 + (89 - hue) / 88
+        ratio = float(L.max() / max(1.0, Rr.max())) if n >= 12 else 1.0
+        ratio_s = (0.97 - ratio) / 0.47 if n >= 12 else hue_s
+        heat = float(max(0.0, min(1.0, (min(1.0, hue_s) + max(0.0, min(1.0, ratio_s))) / 2)))
+        if warm is not None and warm >= 0.80:                       # backup: almost all red/orange = running
+            heat = max(heat, 0.8)
+    out["heat"] = heat
+    # thresholds with a little hysteresis (from the last reading): danger shows at once, calming down needs a
+    # clear signal - so one odd frame can't flip it
+    prev = cache.get("mood")
+    if heat is None or n < 4:
+        mood = "reel"
     else:
-        out["mood"] = "reel"
+        up_warn, up_run = 0.28, 0.72
+        if prev == "run":
+            up_run = 0.64
+        if prev in ("warn", "run"):
+            up_warn = 0.22
+        mood = "run" if heat >= up_run else "warn" if heat >= up_warn else "reel"
+    out["mood"] = mood
+    cache["mood"] = mood
+    out["orange"] = 0.0 if heat is None else float(max(0.0, min(1.0, (heat - 0.18) / 0.22)))
     out["visible"] = True
     return out
 
@@ -487,6 +558,293 @@ def pick_tip_name(tip_lines, static_lines, cursor, with_box=False):
     return (top[0], top[1]) if with_box else top[0]
 
 
+ITEM_LIST = ["Box of Batteries", "PVC Pipe", "Tape", "Fertilizer"]
+# The inventory grid, measured on the game's inventory window (2026-11-27), as fractions of the width of the blue
+# 'INVENTORY' header bar: left inset, tile size, tile spacing, top of the first row below the bar, columns.
+INV_GRID = (0.029, 0.224, 0.2348, 0.1418, 4)
+
+
+def inv_header_bar(img, text_box):
+    """The blue 'INVENTORY' header bar (x0, y0, x1, y1) around its title text (image pixels), or None."""
+    H, W = img.shape[:2]
+    x0, y0, x1, y1 = (int(round(v)) for v in text_box)
+    yc, xr = max(0, min(H - 1, (y0 + y1) // 2)), max(0, x0 - 3)
+    ref = img[yc, xr].astype(int)
+    if not (ref[2] - ref[0] > 20):                       # the bar is blue
+        return None
+
+    def near(p):
+        return int(np.abs(p.astype(int) - ref).max()) < 20
+    L = xr
+    while L > 0 and near(img[yc, L - 1]):
+        L -= 1
+    R = min(W - 1, x1 + 3)
+    while R < W - 1 and (near(img[yc, R + 1]) or near(img[yc, min(W - 1, R + 3)])):
+        R += 1
+    T = yc
+    while T > 0 and near(img[T - 1, xr]):
+        T -= 1
+    B = yc
+    while B < H - 1 and near(img[B + 1, xr]):
+        B += 1
+    if R - L < (x1 - x0) * 3 or B - T < 4:
+        return None
+    return L, T, R, B
+
+
+def tile_icon(img, box):
+    """
+    Fingerprint of the item in an inventory tile, or None for an empty spot:
+    {"h": colour histogram of the icon's pixels, "a": icon area, "e": how elongated, "l": how long}. The number
+    corner (top right: '3.5', '20/20') is left out, so copies with different amounts/uses still match, and the
+    tiles are see-through (scenery shows behind them), so only the icon's own bright/colourful pixels are used.
+    """
+    x0, y0, x1, y1 = (int(round(v)) for v in box)
+    s = x1 - x0
+    cell = img[max(0, y0):y1, max(0, x0):x1, :3].astype(np.int16)
+    if cell.shape[0] < 12 or cell.shape[1] < 12:
+        return None
+    m = np.ones(cell.shape[:2], bool)
+    m[:int(s * 0.42), int(s * 0.38):] = False                   # number corner
+    e = max(1, int(s * 0.06))
+    m[:e, :] = m[-e:, :] = False
+    m[:, :e] = m[:, -e:] = False
+    mx, mn = cell.max(axis=2), cell.min(axis=2)
+    icon = ((mx > 110) | ((mx - mn) > 60)) & m
+    area = float(icon.mean())
+    if area < 0.03:                                              # nothing drawn here: empty spot
+        return None
+    px = cell[icon]
+    q = np.clip(px, 0, 255) // 64
+    h = np.bincount(q[:, 0] * 16 + q[:, 1] * 4 + q[:, 2], minlength=64).astype(np.float64)
+    h /= max(1.0, h.sum())
+    ys, xs = np.nonzero(icon)
+    ev = np.sort(np.linalg.eigvalsh(np.cov(np.vstack([xs, ys])))) if len(xs) > 3 else np.array([1.0, 1.0])
+    return {"h": [round(float(v), 3) for v in h], "a": round(area, 4),
+            "e": round(float((ev[1] / max(ev[0], 1e-6)) ** 0.5), 3), "l": round(float(np.sqrt(max(ev[1], 0)) / s), 4)}
+
+
+def same_icon(a, b):
+    """
+    Same item? Measured on real inventory screens (2026-11-27): copies match in colour mix (0.94+) and shape;
+    different items differ in colour (fuel can / pipe / box / batteries / fertilizer: 0.11 or less) or, for two
+    grey items, in shape (a square sheet vs a long strip: elongation 1.1-1.4 vs 2.2, area 0.15 vs 0.21).
+    """
+    if not isinstance(a, dict) or not isinstance(b, dict):
+        return False
+    try:
+        hist = float(np.minimum(np.asarray(a["h"]), np.asarray(b["h"])).sum())
+        if hist < 0.85:
+            return False
+        if abs(a["a"] - b["a"]) > 0.035 or abs(a["l"] - b["l"]) > 0.03:
+            return False
+        return max(a["e"], b["e"]) / max(0.5, min(a["e"], b["e"])) < 1.35
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def tile_value(lines, box):
+    """The number shown on a tile ('20/20' -> 1.0, '8/20' -> 0.4, '3.5' -> 3.5), or None. Higher = better copy."""
+    for t, b in lines:
+        cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+        if not (box[0] <= cx <= box[2] and box[1] <= cy <= box[3]):
+            continue
+        m = re.search(r"(\d+)\s*/\s*(\d+)", t or "")
+        if m and int(m.group(2)):
+            return int(m.group(1)) / int(m.group(2))
+        m = re.search(r"\d+(?:[.,]\d+)?", t or "")
+        if m:
+            return float(m.group(0).replace(",", "."))
+    return None
+
+
+def inventory_tiles(img, bar, bottom=None, rows=8):
+    """[(box, icon)] for every occupied tile in the inventory grid (image pixels), top-left first."""
+    L, T, R, B = bar
+    bw = R - L
+    inset, size, pitch, top, cols = INV_GRID
+    out = []
+    for r in range(rows):
+        y0 = T + top * bw + r * pitch * bw
+        if (bottom is not None and y0 + size * bw > bottom) or y0 + size * bw > img.shape[0]:
+            break
+        for c in range(cols):
+            x0 = L + inset * bw + c * pitch * bw
+            box = (x0, y0, x0 + size * bw, y0 + size * bw)
+            if box[2] > img.shape[1]:
+                continue
+            v = tile_icon(img, box)
+            if v is not None:
+                out.append((box, v))
+    return out
+_DIGITS = str.maketrans({"O": "0", "o": "0", "D": "0", "Q": "0", "l": "1", "I": "1", "|": "1", "i": "1", "!": "1",
+                         "S": "5", "s": "5", "B": "8", "Z": "2", "z": "2", "G": "6", "g": "9"})
+
+
+def rod_look_vec(img, box):
+    """A small picture (12x12, colour) of the rod's hotbar slot around its name label `box` (image pixels) - what
+    'equipped' looks like is learned from these. None if the box is off the picture."""
+    from PIL import Image as _I
+    x0, y0, x1, y1 = (int(v) for v in box)
+    w, h = max(1, x1 - x0), max(1, y1 - y0)
+    X0, X1 = max(0, x0 - w // 4), min(img.shape[1], x1 + w // 4)
+    Y0, Y1 = max(0, y0 - 3 * h), min(img.shape[0], y1 + h)
+    if X1 - X0 < 6 or Y1 - Y0 < 6:
+        return None
+    crop = _I.fromarray(np.ascontiguousarray(img[Y0:Y1, X0:X1, :3])).resize((12, 12), _I.BILINEAR)
+    return np.asarray(crop, dtype=np.uint8).reshape(-1).tolist()
+
+
+def rod_in_hand_from(vec, eq, ne):
+    """
+    'yes' / 'no' / None (can't tell yet) by comparing the rod slot's look with looks learned while it was in hand
+    (eq) and - if you taught it - while it wasn't (ne). Without 'not in hand' examples it only says 'no' when the
+    slot looks clearly different from every 'in hand' look (and only after 5 of those were learned).
+    """
+    if vec is None or not eq:
+        return None
+    v = np.asarray(vec, dtype=np.float32)
+
+    def dist(samples):
+        return min(float(np.abs(v - np.asarray(x, dtype=np.float32)).mean()) / 255 for x in samples)
+    d_eq = dist(eq)
+    if ne:
+        d_ne = dist(ne)
+        if abs(d_eq - d_ne) < 0.01:
+            return None
+        return "yes" if d_eq < d_ne else "no"
+    if len(eq) < 5:
+        return None
+    E = [np.asarray(x, dtype=np.float32) for x in eq[-12:]]
+    spread = sorted(float(np.abs(a - b).mean()) / 255 for i, a in enumerate(E) for b in E[i + 1:])
+    typical = spread[len(spread) // 2] if spread else 0.02
+    return "yes" if d_eq <= max(0.06, typical * 3) else "no"
+
+
+def rod_in_hand_text(lines, prefer_max=None):
+    """
+    From the hotbar text: when the rod is in your hand the game shows its name ('Master Fishing Rod') ABOVE its
+    slot (and makes the slot bigger); not in hand, the slot just shows '1  942/1000'. Returns 'yes' / 'no' /
+    'none' (no rod in the hotbar - other items are) / None (nothing readable). Measured on 2026-11-27 screens.
+    """
+    _n, cur, _mx, dbox = parse_uses(lines, prefer_max)
+    if prefer_max and _mx is not None and _mx != prefer_max and not any("rod" in (t or "").lower() for t, _ in lines):
+        dbox = None                                      # only other items' uses on the hotbar: the rod isn't there
+    label = next((b for t, b in lines if "rod" in (t or "").lower() and not re.search(r"\d+\s*/\s*\d+", t)), None)
+    if label is not None and (dbox is None or label[3] <= dbox[1] + 2):
+        return "yes"
+    if dbox is not None:
+        return "no"
+    return "none" if len(lines) >= 2 else None
+
+
+def parse_uses(lines, prefer_max=None):
+    """
+    The fishing rod's uses left from the hotbar text, e.g. '80/100' -> (80, 100, box).
+    Letters the text recognition puts in place of digits are fixed ('8O/1OO' -> 80/100). When several 'a/b'
+    numbers are on the hotbar, the one closest to the rod's name wins (the rod's own slot), else the leftmost.
+    Returns (name, uses, max, box) - name/uses may be None.
+    """
+    name, nbox = None, None
+    for t, b in lines:
+        if "rod" in (t or "").lower():
+            name, nbox = t.strip()[:40], b
+            break
+    cands = []
+    for t, b in lines:
+        raw = (t or "").strip()
+        m = re.search(r"([0-9OoDQlIi|!SsBZzGg]{1,4})\s*[/\\]\s*([0-9OoDQlIi|!SsBZzGg]{1,4})", raw)
+        if not m:
+            continue
+        a, c = m.group(1).translate(_DIGITS), m.group(2).translate(_DIGITS)
+        if not (a.isdigit() and c.isdigit()):
+            continue
+        cur, mx = int(a), int(c)
+        if cur > mx and len(a) > 1 and int(a[1:]) <= mx:
+            cur = int(a[1:])                            # the slot number got glued on: '1942/1000' = 942/1000
+        if not 0 < mx <= 5000 or cur > mx * 1.02 + 1:
+            continue
+        if re.search(r"units?", raw, re.I):
+            continue                                    # inventory space, not the rod
+        d = abs((b[0] + b[2]) / 2 - (nbox[0] + nbox[2]) / 2) + abs(b[1] - nbox[1]) * 0.5 if nbox else b[0]
+        cands.append((d, cur, mx, b))
+    if not cands:
+        return name, None, None, None
+    if nbox is None:
+        # no name label (the rod isn't in hand): other items in the hotbar show uses too ('20/20', '2/30') - take
+        # the one with the rod's own maximum (remembered when the label was seen), else the biggest maximum
+        same = [c for c in cands if prefer_max and c[2] == prefer_max]
+        _d, cur, mx, b = same[0] if same else max(cands, key=lambda q: (q[2], -q[0]))
+        return name, min(cur, mx), mx, b
+    _d, cur, mx, b = min(cands, key=lambda q: q[0])
+    return name, min(cur, mx), mx, b
+
+
+
+def _nm(t):
+    return re.sub(r"[^a-z]", "", (t or "").lower())
+
+
+def find_named_items(lines, names):
+    """
+    Items like 'Box of Batteries', 'PVC Pipe', 'Tape', 'Fertilizer' in the inventory / hotbar text, from their labels.
+    Returns {item: [(box, stack)]} - stack = the count shown on the tile ('x3', '3x'), 1 if none.
+    Reads misread letters too ('B0x of Naiis'), but a label has to match the WHOLE item name (so 'Tape' isn't found
+    inside 'Duct Tape Roll' ... unless that's what you put on the list).
+    """
+    import difflib
+    out = {}
+    targets = [(n, _nm(n)) for n in names if _nm(n)]
+    for t, b in lines:
+        raw = (t or "").strip()
+        stack, keep = 1, []
+        for tok in raw.split():                     # a count is its own word: 'x3', '3x', '×3' or '3'
+            m = re.fullmatch(r"[xX×](\d{1,3})|(\d{1,3})[xX×]|(\d{1,3})", tok)
+            if m:
+                stack = max(stack, int(next(g for g in m.groups() if g)))
+            else:
+                keep.append(tok)
+        txt = _nm(" ".join(keep))
+        if len(txt) < 3:
+            continue
+        best, score = None, 0.0
+        for name, n in targets:
+            r = difflib.SequenceMatcher(None, n, txt).ratio()
+            if r > score:
+                best, score = name, r
+        need = 0.86 if len(_nm(best or "")) <= 5 else 0.8           # short names must match closely
+        if best and score >= need:
+            if not any(abs(b[0] - c[0]) < 8 and abs(b[1] - c[1]) < 8 for c, _ in out.get(best, [])):
+                out.setdefault(best, []).append((b, max(1, stack)))
+    return out
+
+
+def tip_matches_weight(tip_lines, static_lines, name, box, weight):
+    """
+    Does the pop-up belong to the fish with this weight? Looks for a weight near the name (in the name itself like
+    '... (0.7lb)' or on a line just below it). No weight shown = can't tell = fine; a DIFFERENT weight = it's the
+    pop-up of another fish (still on screen from the last one) - don't trust it.
+    """
+    try:
+        want = float(weight)
+    except (TypeError, ValueError):
+        return True
+    h = max(8, box[3] - box[1])
+    seen = []
+    for t, b in tip_lines:
+        if any(t.strip() == s.strip() and abs(b[1] - sb[1]) < 15 for s, sb in static_lines):
+            continue                                    # (labels that were on screen before hovering)
+        near = t == name or (abs(b[1] - box[1]) < h * 4 and abs(b[0] - box[0]) < h * 12)
+        if not near:
+            continue
+        for m in re.finditer(r"(\d+(?:[.,]\d+)?)\s*[lI1|]\s*[bB8]", t):
+            try:
+                seen.append(float(m.group(1).replace(",", ".")))
+            except ValueError:
+                pass
+    return not seen or any(abs(v - want) < 0.051 for v in seen)
+
+
 class Fisher(threading.Thread):
     """
     The fishing loop. States: IDLE -> CASTING -> WAITING (line out) -> REELING (panel up) -> CAUGHT -> CASTING ...
@@ -613,6 +971,9 @@ class Fisher(threading.Thread):
         if self.memory:
             try:
                 self.memory.add_result(landed)
+                if getattr(self, "_run_t", None):          # fishing time up to this catch (accurate gaps)
+                    self.memory.add_time(now - self._run_t)
+                    self._run_t = now
                 lesson = self.memory.learn_manual_fight(self.rod, f["pts"], landed)
                 if landed and name:
                     self.memory.caught(name)
@@ -651,6 +1012,7 @@ class Fisher(threading.Thread):
             self.stop_manual("Switched to automatic fishing")
         self.running, self.state, self.started = True, "CASTING", self.started or time.time()
         self._boat_full = False                     # check the boat again (you may have emptied it)
+        self._rod_no, self._rod_chk_t = 0, 0         # check the rod is in hand before the first cast
         self._run_t = time.time()
         self.status = "Fishing"
         self.io.ensure_session()                    # phone alerts need a session: start one if needed
@@ -659,8 +1021,9 @@ class Fisher(threading.Thread):
             if st:
                 self.rod = st[0] or self.rod
                 if self.memory and st[1] is not None:
-                    c, m, per, left = self.memory.rod_uses(self.rod, st[1], st[2])
-                    self.rod_state = (self.rod, c, m, left)
+                    c, m, per, left, ok = self.memory.rod_uses(self.rod, st[1], st[2])
+                    if ok:
+                        self.rod_state = (self.rod, c, m, left)
             else:
                 self.rod = self.io.read_rod() or self.rod
         except Exception:
@@ -889,9 +1252,45 @@ class Fisher(threading.Thread):
                 self.check_rod(cfg)
                 if not self.running:
                     return
+                if self.last_fish and hasattr(self.io, "rod_in_hand"):
+                    try:                                 # it just caught a fish: the rod IS in hand - learn that look
+                        self.io.rod_in_hand(learn=True, reuse=True)
+                        self._rod_seen = True
+                    except Exception:  # noqa: BLE001
+                        pass
             if now - self._after_t > cfg.get("fish_pause", 2.0):
                 self.state = "CASTING"
             return
+        if self.state == "WAIT_ROD":
+            if now - getattr(self, "_rod_chk_t", 0) >= 3:
+                self._rod_chk_t = now
+                st = self.io.rod_in_hand() if hasattr(self.io, "rod_in_hand") else None
+                if st != "no" and st != "none":
+                    self.io.event("Rod back in hand", "Your fishing rod is equipped again - fishing.", quiet=True)
+                    self.state, self._rod_no = "CASTING", 0
+            return
+        if self.state == "CASTING" and cfg.get("rod_wait", True) and hasattr(self.io, "rod_in_hand") and \
+                now - getattr(self, "_rod_chk_t", 0) >= 15:
+            # don't cast without the rod in your hands (checked every 15 s, and twice before deciding)
+            self._rod_chk_t = now
+            st = self.io.rod_in_hand()
+            self._rod_no = getattr(self, "_rod_no", 0) + 1 if st in ("no", "none") else 0
+            if st == "yes":
+                self._rod_seen = True
+            if self._rod_no == 1:
+                self._rod_chk_t = now - 14                 # look again in a second
+                return
+            if self._rod_no >= 2:
+                what = "isn't in your hotbar" if st == "none" else "isn't in your hands"
+                if getattr(self, "_rod_seen", False):
+                    self.io.event("Rod unequipped", f"Your fishing rod was unequipped - it {what}. Fishing paused "
+                                  "until you equip it.", priority=4)
+                else:
+                    self.io.event("Equip your rod", f"Your fishing rod {what}. Fishing starts once it's equipped.",
+                                  priority=3)
+                self._rod_seen = False
+                self.state, self.status = "WAIT_ROD", f"Waiting - the fishing rod {what} (equip it)"
+                return
         if self.state == "CASTING":
             hold, aim = (self.memory.choose_cast(cfg.get("cast_hold", 0.6), cfg.get("learn_cast", True)) if self.memory
                          else (cfg.get("cast_hold", 0.6), "middle"))
@@ -912,7 +1311,8 @@ class Fisher(threading.Thread):
                 self.state = "CASTING"
 
     def check_rod(self, cfg):
-        """Read the rod's uses left from the hotbar (e.g. '80/100'), learn uses per catch, warn when it's low."""
+        """Read the rod's uses left from the hotbar (e.g. '80/100'), learn uses per catch, warn when it's low.
+        A surprising number is read again straight away before it's believed."""
         if not self.memory or not hasattr(self.io, "read_rod_state"):
             return
         st = self.io.read_rod_state()
@@ -920,7 +1320,14 @@ class Fisher(threading.Thread):
             return
         name, cur, mx = st
         self.rod = name or self.rod
-        cur, mx, per, left = self.memory.rod_uses(self.rod, cur, mx)
+        res = self.memory.rod_uses(self.rod, cur, mx)
+        if not res[4]:                                  # didn't make sense: look again
+            st2 = self.io.read_rod_state()
+            if st2 and st2[1] == cur and st2[2] == mx:
+                res = self.memory.rod_uses(self.rod, cur, mx, confirm=True)
+            if not res[4]:
+                return                                  # misread: keep the last good reading
+        cur, mx, per, left, _ok = res
         self.rod_state = (self.rod, cur, mx, left)
         pct = cur / max(1, mx) * 100
         if cur <= 0:
@@ -998,14 +1405,26 @@ class Fisher(threading.Thread):
             weight = m.group(1).replace(",", ".") if m else None
             # every fish is checked each time; ones it already knows (the new one: from the catch notification)
             # are judged at once without pointing at them
-            res = self.io.manage_inventory(
-                (lambda n, record=True: self.memory.keep(n, keep_words, record=record)) if drop else None,
-                weight=weight, name=self.last_fish)
+            items = cfg.get("keep_one_list", ITEM_LIST) if cfg.get("keep_one_items", True) else None
+            try:
+                res = self.io.manage_inventory(
+                    (lambda n, record=True: self.memory.keep(n, keep_words, record=record)) if drop else None,
+                    weight=weight, name=self.last_fish, keep_one=items)
+            except TypeError:                                   # (test stand-ins without the item reader)
+                res = self.io.manage_inventory(
+                    (lambda n, record=True: self.memory.keep(n, keep_words, record=record)) if drop else None,
+                    weight=weight, name=self.last_fish)
             got = res.get("units")
             for n in res.get("dropped", []):
                 self.dropped = getattr(self, "dropped", 0) + 1
                 self.io.event("Dropped", f"Dropped {self.memory.species_of(n) or n} (not on your keep list).",
                               quiet=True)
+            for n in res.get("items_dropped", []):
+                self.io.event("Dropped a duplicate", f"Dropped an extra {n} (keeping one).", quiet=True)
+            if res.get("items_note") and getattr(self, "_items_noted", None) != res["items_note"]:
+                self._items_noted = res["items_note"]
+                self.io.event("Duplicate items", res["items_note"], priority=3)
+            self.items = res.get("items") or getattr(self, "items", {})
             for n in res.get("failed", []):
                 self.io.event("Couldn't drop", f"Tried to drop {self.memory.species_of(n) or n} but it's still "
                               "there. Details: inventory.log in the app's folder.", priority=3)
@@ -1021,9 +1440,8 @@ class Fisher(threading.Thread):
         pct = used / max(1, total) * 100
         warn = cfg.get("inv_warn_pct", 85)
         mode = cfg.get("boat_store", "Off")
-        if hasattr(self.io, "store_on_boat") and mode != "Off" and not getattr(self, "_boat_full", False) and (
-                (mode == "After each keeper" and kept_new) or used >= total or
-                (mode.startswith("When inventory") and pct >= warn)):
+        if hasattr(self.io, "store_on_boat") and mode != "Off" and not getattr(self, "_boat_full", False) and \
+                self.boat_trip_due(cfg, mode, used, total, kept_new, res if hasattr(self.io, "manage_inventory") else {}):
             res = self.store_on_boat(cfg)
             if res and res.get("yours") and res["yours"][1]:
                 used, total = res["yours"]
@@ -1039,6 +1457,43 @@ class Fisher(threading.Thread):
             self._inv_warned = used
             self.io.event("Inventory nearly full", f"Inventory {used}/{total} units ({pct:.0f}%). Make room soon.",
                           priority=4)
+
+    def boat_trip_due(self, cfg, mode, used, total, kept_new, res):
+        """
+        Should it walk to the boat storage now? Never with nothing to store. 'Smart' plans the trips: it learns how
+        much space a catch takes and goes when the inventory would be full within about 2 more catches, when it's
+        past your warning level, or when several keepers are waiting - so fewer walks, and never a full inventory.
+        """
+        everything = cfg.get("boat_store_what", "Keepers only") == "All fish"
+        kept = res.get("kept") or []
+        if everything:
+            waiting = len(kept)
+        else:
+            kw = cfg.get("keep_fish", [])
+            waiting = sum(1 for n in kept if self.memory and n and n != "?" and self.memory.keep(n, kw, record=False))
+        waiting = max(waiting, 1 if kept_new else 0)
+        # space per catch, learned from the inventory readings
+        prev = getattr(self, "_inv_prev", None)
+        if prev and used > prev[0] and self.caught > prev[1]:
+            per = (used - prev[0]) / (self.caught - prev[1])
+            old = getattr(self, "units_per_catch", None)
+            self.units_per_catch = per if old is None else old * 0.7 + per * 0.3
+        self._inv_prev = (used, self.caught)
+        self.keepers_waiting = waiting
+        if waiting == 0:
+            return False                                 # nothing to take there: don't walk
+        pct = used / max(1, total) * 100
+        if used >= total:
+            return True
+        if mode == "After each keeper":
+            return kept_new
+        if mode.startswith("When inventory"):
+            return pct >= cfg.get("inv_warn_pct", 85)
+        per = max(0.5, getattr(self, "units_per_catch", None) or 2.0)
+        catches_left = (total - used) / per
+        self.trip_reason = ("almost full" if catches_left <= 2.2 else "past your warning level"
+                            if pct >= cfg.get("inv_warn_pct", 85) else f"{waiting} keepers waiting")
+        return catches_left <= 2.2 or pct >= cfg.get("inv_warn_pct", 85) or (waiting >= 6 and pct >= 40)
 
     def store_on_boat(self, cfg, still_ok=None):
         """Walk to the chosen boat's storage and move the fish there (keepers only, or all fish)."""

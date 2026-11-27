@@ -7,7 +7,8 @@
  * Serves the static site from the repo root (whitelisted files only) and adds:
  *   GET  /api/status                 public: announcement + maintenance flag (website and app read this)
  *   POST /api/ping                   public: anonymous app ping {v: version, s: random session id}; counts only
- *   POST /api/live/put, GET /api/live/get   the app's live session (encrypted with the session code; memory only)
+ *   POST /api/live/put, GET /api/live/get   the app's live session and, with slot=stats, its statistics
+ *                                           (encrypted with the session code; memory only)
  *   /admin                           admin page (login: password + 2-step code)
  *   /api/admin/...                   admin API (cookie session + CSRF header + same-origin check)
  *
@@ -250,8 +251,11 @@ const store = (() => {
 })();
 let sessionCodes = readJSON(F.sessionCodes, {}) || {};
 const liveStore = new Map();                       // fp -> {blob, t}: latest encrypted live snapshot (memory only)
+const liveStats = new Map();                       // fp -> {blob, t}: latest encrypted statistics (memory only)
 const LIVE_TTL = 12 * 3600 * 1000;
-setInterval(() => { for (const [k, v] of liveStore) if (now() - v.t > LIVE_TTL) liveStore.delete(k); }, 600000).unref();
+setInterval(() => {
+  for (const m of [liveStore, liveStats]) for (const [k, v] of m) if (now() - v.t > LIVE_TTL) m.delete(k);
+}, 600000).unref();
 let sessionCodesDirty = false;
 const claimHits = new Map();                                 // in memory only, cleared every few minutes
 function claimThrottled(ip) {
@@ -373,7 +377,7 @@ function sameOrigin(req) {                                   // CSRF: custom hea
 const PUBLIC = new Map(Object.entries({
   "/": "index.html", "/index.html": "index.html", "/download.html": "download.html", "/admin": "admin.html",
   "/app.js": "app.js", "/download.js": "download.js", "/admin.js": "admin.js", "/style.css": "style.css",
-  "/config.js": "config.js", "/manifest.webmanifest": "manifest.webmanifest", "/icon.svg": "icon.svg",
+  "/dash.css": "dash.css", "/config.js": "config.js", "/manifest.webmanifest": "manifest.webmanifest", "/icon.svg": "icon.svg",
 }));
 const TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
                ".json": "application/json; charset=utf-8", ".svg": "image/svg+xml", ".webmanifest": "application/manifest+json",
@@ -382,12 +386,12 @@ const MAINT_PAGES = new Set(["/", "/index.html", "/download.html"]);
 
 function maintenancePage() {
   const msg = str(site.maintenance.message, 300).replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
-  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><link rel="stylesheet" href="style.css"><title>CH Fishing: maintenance</title></head><body><div class="wrap"><section class="maint panel"><img src="icon.svg" alt="" width="84" height="84"><h1>Under maintenance</h1><p class="dim">${msg}</p></section></div></body></html>`;
+  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><link rel="stylesheet" href="style.css"><title>CH Stats: maintenance</title></head><body><div class="wrap"><section class="maint panel"><img src="icon.svg" alt="" width="84" height="84"><h1>Under maintenance</h1><p class="dim">${msg}</p></section></div></body></html>`;
 }
 
 // Pages get "?v=<fingerprint>" added to their CSS/JS links, so every browser (and Cloudflare) always loads
 // the files that match the page. Fixes desktop browsers holding on to an old app.js / style.css.
-const ASSET_RE = /\b(href|src)="(style\.css|app\.js|download\.js|admin\.js|config\.js|icon\.svg|manifest\.webmanifest)"/g;
+const ASSET_RE = /\b(href|src)="(style\.css|dash\.css|app\.js|download\.js|admin\.js|config\.js|icon\.svg|manifest\.webmanifest)"/g;
 const assetTags = new Map();
 async function assetTag(name) {
   const st = await fsp.stat(path.join(SITE, name));
@@ -718,7 +722,8 @@ const server = http.createServer(async (req, res) => {
     if (route === "/api/status" && req.method === "GET") {
       const a = site.announcement;
       return send(res, 200, {announcement: a.on ? {text: a.text, level: a.level, updated: a.updated} : null,
-                             maintenance: site.maintenance.on ? {message: site.maintenance.message} : null});
+                             maintenance: site.maintenance.on ? {message: site.maintenance.message} : null,
+                             features: ["live_stats"]});     // the app sends live statistics only to sites that say so
     }
     if (route === "/api/download/unlock" && req.method === "POST") {
       const ip = clientIp(req);
@@ -793,15 +798,18 @@ const server = http.createServer(async (req, res) => {
     if (route === "/api/live/put" && req.method === "POST") {
       const b = await readJsonBody(req).catch(() => ({}));
       const fp = String(b.fp || ""), owner = String(b.owner || ""), blob = String(b.blob || "");
+      const slot = b.slot === "stats" ? "stats" : "live";        // stats: your all-time statistics, sent after each catch
       if (!/^[a-f0-9]{64}$/.test(fp) || !/^[a-f0-9]{64}$/.test(owner)) return sendErr(res, 400, "bad request");
-      if (blob.length > 24000 || !/^hc1\.[A-Za-z0-9+/=]{20,}$/.test(blob)) return sendErr(res, 400, "bad data");
+      const max = slot === "stats" ? 120000 : 24000;
+      if (blob.length > max || !/^hc1\.[A-Za-z0-9+/=]{20,}$/.test(blob)) return sendErr(res, 400, "bad data");
       const o = sha256("owner|" + owner);
       const e = sessionCodes[fp];
       if (e && e.owner !== o && now() - e.seen < SESSION_CODE_TTL) { claimFailed(clientIp(req)); return sendErr(res, 403, "not your code"); }
-      const prev = liveStore.get(fp);
-      if (prev && now() - prev.t < 900) return sendErr(res, 429, "too fast");
-      if (!prev && liveStore.size >= 5000) return sendErr(res, 503, "busy");
-      liveStore.set(fp, {blob, t: now()});
+      const store_ = slot === "stats" ? liveStats : liveStore;
+      const prev = store_.get(fp);
+      if (prev && now() - prev.t < (slot === "stats" ? 2500 : 900)) return sendErr(res, 429, "too fast");
+      if (!prev && store_.size >= 5000) return sendErr(res, 503, "busy");
+      store_.set(fp, {blob, t: now()});
       if (!e) { sessionCodes[fp] = {owner: o, seen: now()}; sessionCodesDirty = true; }
       return send(res, 200, {ok: true, t: now()});
     }
@@ -809,7 +817,7 @@ const server = http.createServer(async (req, res) => {
       const fp = String(url.searchParams.get("fp") || "");
       if (!/^[a-f0-9]{64}$/.test(fp)) return sendErr(res, 400, "bad request");
       const since = Number(url.searchParams.get("since") || 0);
-      const e = liveStore.get(fp);
+      const e = (url.searchParams.get("slot") === "stats" ? liveStats : liveStore).get(fp);
       if (!e || now() - e.t > LIVE_TTL) return send(res, 200, {t: 0});
       if (since && e.t <= since) return send(res, 200, {t: e.t, same: true});
       return send(res, 200, {t: e.t, blob: e.blob, age: now() - e.t});

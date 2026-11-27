@@ -1,11 +1,11 @@
 {
-  "name": "CH Fishing",
-  "short_name": "CH Fishing",
-  "description": "Live fishing stats and alerts for your Harrison County fishing session.",
+  "name": "CH Stats",
+  "short_name": "CH Stats",
+  "description": "Live session statistics and alerts.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#16181c",
-  "theme_color": "#16181c",
+  "background_color": "#0b0d10",
+  "theme_color": "#0b0d10",
   "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
 }

@@ -1,8 +1,7 @@
-/* CH Trucking dashboard — a trucker's dash at night.
-   Asphalt #16181c, GPS orange #f7b763, trailer blue #67a0f9.
+/* CH Stats: download + admin pages (the dashboard uses dash.css). Same dark palette as the dashboard.
    System fonts only (no third-party font requests = no IP leaks). */
-:root{--bg:#16181c;--panel:#20232a;--well:#121418;--line:#2e323a;--ink:#eef0f3;--dim:#9aa1ad;--gps:#f7b763;--load:#67a0f9;--ok:#5fd39a;--bad:#ff7a6b;
-  --cond:"Avenir Next Condensed","Roboto Condensed","Arial Narrow",system-ui,sans-serif}
+:root{--bg:#0b0d10;--panel:#15181d;--well:#0f1215;--line:#242a33;--ink:#e9ecf1;--dim:#8a93a2;--gps:#3ecf8e;--load:#4ea1ff;--ok:#3ecf8e;--bad:#ff5c5c;
+  --cond:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,system-ui,sans-serif}
 *{box-sizing:border-box;min-width:0}
 html,body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
 body{padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);overflow-x:clip}
@@ -11,14 +10,14 @@ h1,h2,.big,.num,.state,.code{font-family:var(--cond);font-weight:700}
 h1{font-size:34px;line-height:1.05;margin:8px 0 4px}
 h2{font-size:22px;margin:0 0 10px}
 .dim{color:var(--dim)}.small{font-size:14px}.right{text-align:right}
-.panel{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px;margin-top:14px}
-.road{height:6px;border-radius:3px;margin:14px 0 4px;background:repeating-linear-gradient(90deg,var(--gps) 0 28px,transparent 28px 44px);opacity:.85}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:16px;margin-top:14px}
+.road{display:none}
 .join-panel{padding:22px}
 input[type=text],#codeIn{width:100%;font:700 28px var(--cond);letter-spacing:.12em;text-transform:uppercase;text-align:center;padding:14px;border-radius:12px;border:1px solid var(--line);background:var(--well);color:var(--ink)}
 .check{display:flex;align-items:center;gap:8px;margin-top:12px;font-size:15px;color:var(--dim);min-height:44px}
 .check input{width:20px;height:20px;accent-color:var(--gps)}
 input:focus-visible,button:focus-visible,a:focus-visible{outline:3px solid var(--gps);outline-offset:2px}
-button,.btn{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:0 18px;border-radius:12px;border:0;font:600 16px system-ui,sans-serif;background:var(--gps);color:#1b1408;text-decoration:none;cursor:pointer}
+button,.btn{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:0 18px;border-radius:12px;border:0;font:600 16px system-ui,sans-serif;background:var(--gps);color:#06140d;text-decoration:none;cursor:pointer}
 button.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
 .row{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}.row>*{flex:1 1 140px}
 .err{color:var(--bad);min-height:1.5em;margin-top:8px}
@@ -52,7 +51,7 @@ td.r,th.r{text-align:right;font-variant-numeric:tabular-nums}
 .foot{margin:16px 0 24px}
 .hide{display:none!important}
 /* release stage badge */
-.stage{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:999px;font:700 11px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#1b1408;background:var(--gps);vertical-align:middle}
+.stage{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:999px;font:700 11px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#06140d;background:var(--gps);vertical-align:middle}
 .release summary .stage{margin-left:0}
 /* download gate + admin link */
 .unlock{max-width:520px;margin:6vh auto 0;text-align:center;padding:28px}
@@ -121,7 +120,7 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .cl-head{display:flex;justify-content:space-between;align-items:center;gap:10px}
 .cl-head h2{margin:0}
 .tag{font:700 14px var(--cond);letter-spacing:.04em;padding:3px 9px;border-radius:999px;background:var(--well);border:1px solid var(--line);color:var(--gps);white-space:nowrap}
-.tag.warn{color:#1b1408;background:var(--gps);border-color:var(--gps)}
+.tag.warn{color:#06140d;background:var(--gps);border-color:var(--gps)}
 .changelog{margin-top:8px}
 .release{border-top:1px solid var(--line);padding:12px 0 4px}
 .release:first-child{border-top:0}

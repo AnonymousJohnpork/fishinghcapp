@@ -567,12 +567,18 @@ _ww = _wt.WaterWatch()
 _boats = {n: np.array(Image.open(os.path.join(FIX, n + ".png")).convert("RGB"))
           for n in ("water_day_boat_a", "water_day_boat_b", "water_night_boat")}
 _on = {n: _ww.looks_like_water(_wt.features(z)) for n, z in _boats.items()}
-_in = {n: _ww.looks_like_water(_wt.features(_fake_in_water(z))) for n, z in _boats.items()}
+_wet_imgs = {n: np.array(Image.open(os.path.join(FIX, n + ".png")).convert("RGB"))
+             for n in ("water_in_swim_boat", "water_in_swim_open", "water_in_underwater")}
+_more_boats = {n: np.array(Image.open(os.path.join(FIX, n + ".png")).convert("RGB"))
+               for n in ("water_boat_players_a", "water_boat_players_b", "water_boat_players_c", "water_boat_inventory",
+                         "water_boat_fishing")}
+_on.update({n: _ww.looks_like_water(_wt.features(z)) for n, z in _more_boats.items()})
+_in = {n: _ww.looks_like_water(_wt.features(z)) for n, z in _wet_imgs.items()}
 print("overboard watch: on boat ->", _on, "| in water ->", _in)
-checks += [("overboard: standing on a boat is NOT water (day x2, night)", not any(_on.values())),
-           ("overboard: area around you looking like the sea IS water (day x2, night)", all(_in.values()))]
+checks += [("overboard: on a boat is NOT water (8 real screens: day, night, players, inventory open)", not any(_on.values())),
+           ("overboard: in the water IS water (real screens: swimming by a boat, open sea, underwater)", all(_in.values()))]
 _w2 = _wt.WaterWatch()
-_dry, _wet = _wt.features(_boats["water_day_boat_a"]), _wt.features(_fake_in_water(_boats["water_day_boat_a"]))
+_dry, _wet = _wt.features(_boats["water_day_boat_a"]), _wt.features(_wet_imgs["water_in_swim_boat"])
 _seq = [_w2.update(x) for x in (_dry, _wet, _dry, _wet, _wet, _wet, _wet, _dry, _dry, _dry)]
 checks.append(("overboard: needs 3 readings in a row (one odd frame doesn't count); back on the boat too",
                _seq.count("fell_in") == 1 and _seq.index("fell_in") == 5 and _seq[-1] == "back_on_boat"))
@@ -589,7 +595,7 @@ class WaterIO(IO2):                                   # fishing, then you fall i
         self.events.append(title)
 
     def water_reading(self, save_debug=False):
-        return _wt.features(_fake_in_water(_boats["water_day_boat_a"]) if self.wet else _boats["water_day_boat_a"])
+        return _wt.features(_wet_imgs["water_in_swim_open"] if self.wet else _boats["water_day_boat_a"])
 
 
 _wio = WaterIO()
@@ -768,6 +774,153 @@ if core is not None:
                ("inventory pass: shark kept", any("Shark" in k for k in res["kept"])),
                ("inventory pass: known fish not pointed at (new catch known from the notification)",
                 m2.inv_name("0.7") is None and state["hovers"] <= 2 + 3)]
+
+if core is not None:                       # two fish share the label '0.7lb': a keeper must never be dropped by
+    ITEMS.clear()                          # the name remembered for the OTHER one
+    ITEMS.update({"0.7lb": [(600, 220), "Small Common Moon Jellyfish"], "0.71b": [(660, 220), "Medium Common Atlantic Menhaden"],
+                  "2.2lb": [(720, 220), "Small Common Bluegill"]})
+    state.update({"mouse": (0, 0), "sel": None, "hovers": 0})
+    m3 = fm.FishMemory(os.path.join(tempfile.mkdtemp(), "fish_memory.json"))
+    m3.set_inv_name("0.7", "Medium Common Atlantic Menhaden")        # learned in an earlier pass
+    m3.set_inv_name("2.2", "Small Common Bluegill")
+    m3.data["inv_names"]["2.2"]["t"] -= 3600                         # an hour old
+    A.fish_mem = m3
+    res3 = fio.manage_inventory(lambda n, record=True: m3.keep(n, ["jellyfish"], record=record))
+    print("same-weight pass:", res3, "hovers:", state["hovers"])
+    checks += [("inventory: keeper sharing a weight label with a dropped fish is KEPT", "0.7lb" in ITEMS
+                and "Small Common Moon Jellyfish" in res3["kept"] and "Small Common Moon Jellyfish" not in res3["dropped"]),
+               ("inventory: the other fish with that label is still dropped (its own name read)",
+                "Medium Common Atlantic Menhaden" in res3["dropped"]),
+               ("inventory: an old remembered name is re-checked before dropping",
+                "Small Common Bluegill" in res3["dropped"] and state["hovers"] >= 3)]
+
+if core is not None:                       # keep one of each item, on the REAL inventory picture (2026-11-27)
+    _inv = np.array(Image.open(os.path.join(FIX, "inventory_items.png")).convert("RGB"))
+    _bar = fishing.inv_header_bar(_inv, (26, 17, 76, 25))
+    _orig = fishing.inventory_tiles(_inv, _bar, bottom=388)
+    _names = ["Box of Batteries", "PVC Pipe", "Fertilizer"]            # what the game shows when pointing at them
+    _L, _T, _R, _B = _bar
+    _bw = _R - _L
+
+    def _cell(r, c):
+        return (int(round(_L + 0.029 * _bw + c * 0.2348 * _bw)), int(round(_T + 0.1418 * _bw + r * 0.2348 * _bw)))
+    _b0 = tuple(int(round(v)) for v in _orig[0][0])
+    _tile = _inv[_b0[1]:_b0[3], _b0[0]:_b0[2]].copy()
+    _empty = _inv[_cell(1, 2)[1]:_cell(1, 2)[1] + _tile.shape[0], _cell(1, 2)[0]:_cell(1, 2)[0] + _tile.shape[1]].copy()
+    for _rc in ((0, 3), (1, 0)):                                      # two extra Box of Batteries
+        _x, _y = _cell(*_rc)
+        _inv[_y:_y + _tile.shape[0], _x:_x + _tile.shape[1]] = _tile
+    _canvas = np.full((518, 800, 3), 60, np.uint8)
+    _canvas[40:40 + _inv.shape[0], 300:300 + _inv.shape[1]] = _inv
+    _reg = (150, 84, 800, 518)                                        # INV_AREA of a (0, 0, 1000, 700) window
+    _hdr = ("INVENTORY", (_reg[0] + 300 + 26, _reg[1] + 40 + 17, _reg[0] + 300 + 76, _reg[1] + 40 + 25))
+    _units = ("14 units used", (_reg[0] + 300 + 20, _reg[1] + 40 + 388, _reg[0] + 300 + 70, _reg[1] + 40 + 396))
+    ist = {"sel": None, "mouse": (0, 0), "tips": 0}
+
+    def _tile_at(sx, sy):
+        x, y = sx - _reg[0] - 300, sy - _reg[1] - 40
+        for b, v in fishing.inventory_tiles(_canvas[40:40 + _inv.shape[0], 300:300 + _inv.shape[1]], _bar, bottom=388):
+            if b[0] <= x <= b[2] and b[1] <= y <= b[3]:
+                return b, v
+        return None, None
+
+    class IK:
+        def set(self, code, down):
+            if down and code == core.KEYCODES["E"] and ist["sel"]:
+                b, _v = _tile_at(*ist["sel"])
+                if b:
+                    x0, y0 = int(round(b[0])) + 300, int(round(b[1])) + 40
+                    _canvas[y0:y0 + _empty.shape[0], x0:x0 + _empty.shape[1]] = _empty
+    iio = object.__new__(core.FishIO)
+    iio.app, iio.keys = A(), IK()
+    A.fish_mem = fm.FishMemory(os.path.join(tempfile.mkdtemp(), "fish_memory.json"))
+    iio._sct = lambda: None
+    iio._inv_scan = lambda: [_hdr, _units]
+    iio._inv_log = lambda *a: None
+
+    def _tip(self, hx, hy, static, mem, weight=None):
+        ist["tips"] += 1
+        _b, v = _tile_at(hx, hy)
+        return next((n for (bb, vv), n in zip(_orig, _names) if fishing.same_icon(v, vv)), None)
+    _old_tip, _old_mm, _old_mb = core.FishIO._read_tip, core.mouse_move, core.mouse_button
+    core.FishIO._read_tip = _tip
+    _old_grab, _old_bounds = core.hud.grab_pts, core.hud.window_bounds
+    core.hud.grab_pts = lambda sct, region, px=1.0: _canvas.copy()
+    core.hud.window_bounds = lambda: (0, 0, 1000, 700)
+    core.mouse_move = lambda x, y: ist.update(mouse=(x, y))
+    core.mouse_button = lambda down, x=None, y=None: ist.update(sel=(x, y)) if not down else None
+    iout = {"items": {}, "items_dropped": [], "items_note": None}
+    iio._keep_one_each(fishing.ITEM_LIST, [_hdr, _units], iout)
+    _left = fishing.inventory_tiles(_canvas[40:40 + _inv.shape[0], 300:300 + _inv.shape[1]], _bar, bottom=388)
+    _tips1 = ist["tips"]
+    iout2 = {"items": {}, "items_dropped": [], "items_note": None}
+    iio._keep_one_each(fishing.ITEM_LIST, [_hdr, _units], iout2)       # second pass: names remembered
+    core.hud.grab_pts, core.hud.window_bounds = _old_grab, _old_bounds
+    core.FishIO._read_tip, core.mouse_move, core.mouse_button = _old_tip, _old_mm, _old_mb
+    print("keep one each (real picture):", iout, "tiles left", len(_left), "pointed", _tips1, "then", ist["tips"] - _tips1)
+    checks += [("items: real inventory picture - 3 items found by their pictures (no names on the tiles)", len(_orig) == 3),
+               ("items: the 2 extra Box of Batteries dropped, one of each kept",
+                iout["items_dropped"] == ["Box of Batteries", "Box of Batteries"] and len(_left) == 3
+                and iout["items"] == {"Box of Batteries": 1, "PVC Pipe": 1, "Fertilizer": 1}),
+               ("items: names learned once from the pop-up, then remembered (no pointing next time)",
+                _tips1 == 3 and ist["tips"] - _tips1 == 0 and iout2["items_dropped"] == [])]
+
+if core is not None:                       # many items (real picture): keep the BEST copy, drop the worst first
+    _mz = np.array(Image.open(os.path.join(FIX, "inventory_many.png")).convert("RGB"))
+    _mbar = (17, 15, 337, 33)
+    _mt = fishing.inventory_tiles(_mz, _mbar, bottom=290)
+    _mnames = ["Gas Can", "Gas Can", "Gas Can", "PVC Pipe", "Box of Batteries", "Gas Can", "Sheet", "Sheet", "Sheet",
+               "Sheet", "Strip", "Sheet"]
+    _mlabels = ["3.5", "3.5", "3.5", None, None, "2.8", "20/20", "8/20", "20/20", "20/20", "2/30", "20/20"]
+    _flat = _mz[300:300 + 72, 26:26 + 72].copy()
+    _mc = np.full((518, 800, 3), 60, np.uint8)
+    _mc[40:40 + _mz.shape[0], 300:300 + _mz.shape[1]] = _mz
+    _gone = set()
+    _reg = (150, 84, 800, 518)
+    _sc = lambda b: (_reg[0] + 300 + b[0], _reg[1] + 40 + b[1], _reg[0] + 300 + b[2], _reg[1] + 40 + b[3])
+
+    def _mlines():
+        L = [("INVENTORY", _sc((26, 21, 76, 29))), ("80 units used", _sc((20, 300, 70, 308)))]
+        for k, (b, _v) in enumerate(_mt):
+            if k not in _gone and _mlabels[k]:
+                L.append((_mlabels[k], _sc((b[0] + 40, b[1] + 4, b[2] - 4, b[1] + 16))))
+        return L
+
+    def _mtile(sx, sy):
+        x, y = sx - _reg[0] - 300, sy - _reg[1] - 40
+        return next((k for k, (b, _v) in enumerate(_mt) if b[0] <= x <= b[2] and b[1] <= y <= b[3] and k not in _gone), None)
+    mst = {"sel": None}
+
+    class MK:
+        def set(self, code, down):
+            if down and code == core.KEYCODES["E"] and mst["sel"]:
+                k = _mtile(*mst["sel"])
+                if k is not None:
+                    _gone.add(k)
+                    x0, y0 = int(round(_mt[k][0][0])) + 300, int(round(_mt[k][0][1])) + 40
+                    _mc[y0:y0 + 72, x0:x0 + 72] = _flat
+    mio = object.__new__(core.FishIO)
+    mio.app, mio.keys = A(), MK()
+    A.fish_mem = fm.FishMemory(os.path.join(tempfile.mkdtemp(), "fish_memory.json"))
+    mio._sct = lambda: None
+    mio._inv_scan = _mlines
+    mio._inv_log = lambda *a: None
+    _sv = (core.FishIO._read_tip, core.mouse_move, core.mouse_button, core.hud.grab_pts, core.hud.window_bounds)
+    core.FishIO._read_tip = lambda self, hx, hy, static, mem, weight=None: (lambda k: _mnames[k] if k is not None else None)(_mtile(hx, hy))
+    core.mouse_move = lambda x, y: None
+    core.mouse_button = lambda down, x=None, y=None: mst.update(sel=(x, y)) if not down else None
+    core.hud.grab_pts = lambda sct, region, px=1.0: _mc.copy()
+    core.hud.window_bounds = lambda: (0, 0, 1000, 700)
+    _order = []
+    _orig_add = _gone.add
+    mout = {"items": {}, "items_dropped": [], "items_note": None}
+    mio._keep_one_each(["Gas Can", "Box of Batteries", "PVC Pipe"], _mlines(), mout)
+    core.FishIO._read_tip, core.mouse_move, core.mouse_button, core.hud.grab_pts, core.hud.window_bounds = _sv
+    print("many items:", mout, "dropped tiles", sorted(_gone))
+    checks += [("items: 12 real tiles grouped (4 fuel cans, 5 grey sheets, pipe, box, strip) and only listed items touched",
+                mout["items"].get("Gas Can") == 1 and mout["items"].get("PVC Pipe") == 1 and len(mout["items_dropped"]) == 3
+                and not (_gone & {6, 7, 8, 9, 10, 11})),
+               ("items: the worst copy goes first (the 2.8 can), the best are kept", 5 in _gone and len(_gone & {0, 1, 2}) == 2)]
 
 if core is not None:                       # the boat storage trip with a scripted screen
     import boats as B  # noqa: E402
@@ -1051,6 +1204,215 @@ checks += [("telegram: a webhook that blocks reading messages is removed", _fixe
             and _nonce_hit == ("888", "Saqua")),
            ("telegram: group messages are not mistaken for you", _grp == (None, None) and "none from a private chat" in _ft.find_note)]
 
+# ---- keep-list words that repeat a built-in group don't make duplicate rare-fish cards
+_grp_names = [g for g, _ in fish_memory.FishMemory.stat_groups(_cm, ["jelly", "angler", "Barracuda", "shark"])] if _cm else []
+checks.append(("stats: no duplicate groups for keep words like 'jelly' / 'angler'",
+               _grp_names == ["Rare or better", "Shark", "Orca", "Anglerfish", "Jellyfish", "Barracuda"]))
+
+# ---- live statistics: analytics, session totals, stats sent on each catch
+if _cm:
+    _an = _cm.analytics()
+    print("analytics:", _an["land"], _an["rarity"], _an["per_hour"], sum(h[0] for h in _an["hours"]), len(_an["days"]),
+          list(_an["weights"].items())[:1])
+    _ch2 = {f["species"]: f for f in _cm.fish_chances()["fish"]}
+    checks += [("stats: 95% range around each fish's share (shark 5 of 100 -> about 2-11%)",
+                0.015 < _ch2["White Shark"]["lo"] < 0.03 and 0.10 < _ch2["White Shark"]["hi"] < 0.12),
+               ("stats: catches by rarity and per species weights", _an["rarity"].get("Rare") == 5
+                and _an["weights"]["White Shark"]["max"] == 366.5),
+               ("stats: hour-of-day counts cover every logged catch", sum(h[0] for h in _an["hours"]) == 100
+                and len(_an["days"]) == 14)]
+_r, _lb, _sp = SS.parse_fish("Medium Common Atlantic Menhaden (0.7lb)")
+_puts = []
+_ls = SS.Session.__new__(SS.Session)
+_ls.lock = __import__("threading").Lock()
+_ls.code, _ls.key, _ls.started = None, None, time.time() - 700
+_ls.catches, _ls.agg = [], SS.new_agg()
+_ls.snapshot = lambda *a, **k: None
+_ls.add_catch("Huge Rare White Shark (366.5lb)", True)
+_ls.add_catch("Medium Common Atlantic Menhaden (0.7lb)", False)
+_ag = _ls.agg
+print("session agg:", _ag)
+checks += [("session stats: reads rarity, weight and species from the catch name", (_r, _lb, _sp) == ("Common", 0.7, "Atlantic Menhaden")),
+           ("session stats: rarity / species / kept / best fish / 5-minute timeline", _ag["n"] == 2 and _ag["rar"] == {"Rare": 1, "Common": 1}
+            and _ag["kept"] == 1 and _ag["dropped"] == 1 and _ag["best"]["lb"] == 366.5 and _ag["tl"][2] == 2)]
+
+# ---- statistics only go to a website that supports them (old site: no garbage on the dashboard)
+import updater as UPD  # noqa: E402
+_sl = UPD.SiteLink.__new__(UPD.SiteLink); _sl.base = "https://example.invalid/"
+_old_ok = _sl.live_put("a" * 64, "b" * 64, "hc1.x", slot="stats")
+checks.append(("live stats: not sent to a website that hasn't been updated", _old_ok[0] is False and "support" in _old_ok[1]))
+
+# ---- memory health: damaged record, damaged database file, impossible values
+import sqlite3 as _sq  # noqa: E402
+_hd = _tf.mkdtemp()
+_m1 = fish_memory.FishMemory(os.path.join(_hd, "m.json"))
+_m1.caught("Medium Common Atlantic Menhaden (0.7lb)")
+_m1._last_backup = 0
+_m1.save(); _m1.flush()                                   # writes memory + backup
+_db = _sq.connect(os.path.join(_hd, "memory.db"))
+_db.execute("UPDATE memory SET data='{broken json' WHERE name='fishing'"); _db.commit(); _db.close()
+_m2 = fish_memory.FishMemory(os.path.join(_hd, "m.json"))
+_restored = _m2.data["fish"].get("Atlantic Menhaden", {}).get("n") == 1 and any("backup" in h for h in _m2.health)
+_kept_aside = any(r[0].startswith("fishing.damaged") for r in _sq.connect(os.path.join(_hd, "memory.db")).execute("SELECT name FROM memory"))
+_hd2 = _tf.mkdtemp()
+with open(os.path.join(_hd2, "memory.db"), "wb") as _fh:
+    _fh.write(b"this is not a database" * 100)
+_m3 = fish_memory.FishMemory(os.path.join(_hd2, "m.json"))
+_moved = any(n.startswith("memory.db.damaged") for n in os.listdir(_hd2)) and isinstance(_m3.data.get("fish"), dict)
+_bad = {"rods": {"Old Rod": {"ease": 9, "release": "x", "resume": -4, "floor": 0.2, "catches": -3}, "junk": 5},
+        "fish": {"Bluefish": {"n": "7", "best": -2}, "": {"n": 1}}, "catch_log": [{"t": 5, "sp": "A"}, "junk", {"t": 1, "sp": "B"}],
+        "life": {"seconds": -10, "caught": "abc"}, "timing": {"tip": 99}, "cast": [], "manual": None}
+_fx = _m3.repair(_bad)
+_r = _bad["rods"]["Old Rod"]
+print("memory health:", _restored, _kept_aside, _moved, _fx, _r, _bad["fish"], _bad["catch_log"], _bad["life"])
+checks += [("memory: damaged record -> kept aside and the backup restored", _restored and _kept_aside),
+           ("memory: damaged database file -> moved aside, app starts (no crash)", _moved),
+           ("memory: impossible values are fixed (zones in range and in order, counts, log, life)",
+            _fx >= 10 and 0.50 <= _r["release"] <= 0.74 and _r["floor"] < _r["resume"] < _r["ease"] < _r["release"]
+            and _bad["fish"] == {"Bluefish": {"n": 7, "best": None}} and [e["sp"] for e in _bad["catch_log"]] == ["B", "A"]
+            and _bad["life"]["seconds"] == 0 and isinstance(_bad["cast"], dict))]
+
+# ---- tension colour by the left end of the bar (works in dim light), fast window after the first reading
+def _dim(name, k):
+    return (np.array(Image.open(os.path.join(FIX, name)).convert("RGB")).astype(np.float32) * k).astype(np.uint8)
+_cases = [("panel_clip_calm_57.png", "reel"), ("panel_orange_warn_43.png", "warn"), ("panel_clip_warn_82.png", "warn"),
+          ("panel_red_running_26.png", "run"), ("panel_day_running.png", "run"), ("panel_normal_day_73.png", "reel")]
+_dim_ok = all(real_read(_dim(n, k), {})["mood"] == m for n, m in _cases for k in (1.0, 0.65, 0.5))
+_c = {}
+_full = real_read(_dim("panel_normal_day_73.png", 1.0), _c)
+_fast = real_read(_dim("panel_normal_day_73.png", 1.0), _c)
+_heats = {n: real_read(_dim(n, 1.0), {}).get("heat") for n, _m in _cases}
+print("tension colour:", {k[:22]: round(v, 2) for k, v in _heats.items()}, "fast window", "roi" in _c, round(float(_fast["tension"]), 3))
+checks += [("tension colour: calm / orange / red right in normal AND dim light (65%, 50%)", _dim_ok),
+           ("tension colour: clear gap between calm (<0.1), orange (0.4-0.6) and red (>0.9)",
+            _heats["panel_clip_calm_57.png"] < 0.1 and 0.4 < _heats["panel_orange_warn_43.png"] < 0.6 and _heats["panel_red_running_26.png"] > 0.9),
+           ("tension: fast window reads the same as the full picture", "roi" in _c and abs(float(_fast["tension"]) - float(_full["tension"])) < 0.01
+            and _fast["mood"] == _full["mood"])]
+
+# ---- item reader: keep one of each item
+_il = [("Box of Batteries", (10, 10, 60, 20)), ("B0x of Batterles", (110, 10, 160, 20)), ("Tape x3", (310, 10, 350, 20)),
+       ("Duct Tape Roll", (410, 10, 470, 20)), ("Fertilizer", (510, 10, 560, 20)), ("Master Fishing Rod", (10, 600, 90, 610)), ("3.3lb", (810, 10, 830, 20))]
+_fi = fishing.find_named_items(_il, fishing.ITEM_LIST)
+checks += [("items: labels read (misread letters ok, stack 'x3', 'Duct Tape Roll' isn't 'Tape')",
+            len(_fi.get("Box of Batteries", [])) == 2 and _fi["Tape"][0][1] == 3 and len(_fi["Tape"]) == 1
+            and len(_fi.get("Fertilizer", [])) == 1 and "PVC Pipe" not in _fi)]
+
+# ---- rod durability: the rod's own number, misread digits fixed, nonsense readings ignored
+_pu = fishing.parse_uses([("41/100 units", (100, 10, 160, 20)), ("Master Fishing Rod", (300, 40, 380, 50)),
+                          ("8O/1OO", (310, 60, 340, 70)), ("12/20", (100, 60, 130, 70))])
+_rm = fish_memory.FishMemory(os.path.join(_tf.mkdtemp(), "m.json"))
+_rd = "Master Fishing Rod"
+_seq = []
+def _uses(c, n_catches, **k):
+    _rm.rod(_rd)["catches"] = n_catches
+    _seq.append(_rm.rod_uses(_rd, c, 100, **k))
+    return _seq[-1]
+_uses(80, 0); _uses(79, 2); _uses(78, 4)
+_mis0 = _uses(0, 5)                                   # misread '0/100': not believed
+_mis8 = _uses(18, 5)                                  # misread '18' for '78': not believed
+_ok77 = _uses(77, 6)
+_rep1 = _uses(100, 7); _rep2 = _uses(100, 7)          # repaired: believed on the 2nd reading
+print("rod durability:", _pu, [(x[0], x[2], x[4]) for x in _seq])
+checks += [("rod: reads its own slot's number, letters fixed ('8O/1OO' = 80/100), not inventory space", _pu[1:3] == (80, 100)),
+           ("rod: a misread 0 or a big unexplained drop is ignored (no false 'Rod broken')",
+            not _mis0[4] and _mis0[0] == 78 and not _mis8[4] and _ok77[4] and _ok77[0] == 77),
+           ("rod: uses per catch from the whole stretch (3 uses over 6 catches = 0.5)", abs(_ok77[2] - 0.5) < 0.01),
+           ("rod: a repair (jump up) is believed once it's seen twice", not _rep1[4] and _rep2[4] and _rep2[0] == 100)]
+
+# ---- rod in hand: learned looks, never blocks before it has learned enough
+_rng = np.random.default_rng(3)
+_eqv = [list(np.clip(120 + _rng.normal(0, 4, 432), 0, 255).astype(int)) for _ in range(6)]   # in-hand looks
+_offv = list(np.clip(60 + _rng.normal(0, 4, 432), 0, 255).astype(int))                      # slot not highlighted
+_onv = list(np.clip(121 + _rng.normal(0, 4, 432), 0, 255).astype(int))
+checks += [("rod in hand: can't tell before 5 in-hand looks (never blocks fishing early)",
+            fishing.rod_in_hand_from(_offv, _eqv[:3], []) is None),
+           ("rod in hand: same look = in hand, clearly different = not in hand",
+            fishing.rod_in_hand_from(_onv, _eqv, []) == "yes" and fishing.rod_in_hand_from(_offv, _eqv, []) == "no"),
+           ("rod in hand: taught 'not in hand' looks are used", fishing.rod_in_hand_from(_offv, _eqv[:2], [_offv]) == "no"
+            and fishing.rod_in_hand_from(_onv, _eqv[:2], [_offv]) == "yes")]
+
+
+class _RodIO(IO):
+    def __init__(self, seq):
+        super().__init__()
+        self.seq, self.evs, self.casts = list(seq), [], 0
+        self.i = 10 ** 6                               # no fishing panel on screen
+
+    def rod_in_hand(self, learn=None, reuse=False):
+        return self.seq.pop(0) if self.seq else "yes"
+
+    def event(self, title, message, **k):
+        self.evs.append(title)
+
+    def cast(self, *a):
+        self.casts += 1
+
+
+_rio = _RodIO(["yes", "no", "no", "no", "yes"])
+_rf = fishing.Fisher(App(), _rio, None)
+_rf.start_fishing()
+_rt, _states = 0.0, []
+for _k in range(400):
+    _rt += 0.5
+    _rf.tick(_rt)
+    if _rf.state == "WAITING":                       # pretend nothing bites: back to casting soon
+        _rf.cast_t = -1e9
+    _states.append(_rf.state)
+print("rod in hand loop:", _rio.evs, "casts", _rio.casts, "waited", "WAIT_ROD" in _states)
+checks += [("rod in hand: unequipped -> stops casting, alerts 'Rod unequipped', resumes when back in hand",
+            "WAIT_ROD" in _states and "Rod unequipped" in _rio.evs and "Rod back in hand" in _rio.evs
+            and _rf.state != "WAIT_ROD" and _rio.casts >= 2)]
+
+# ---- boat storage: smart trips, never a walk with nothing to store
+_bf = fishing.Fisher(App(), IO(), mem)
+_bf.caught = 10
+_cfgb = {"keep_fish": ["shark"], "boat_store_what": "Keepers only", "inv_warn_pct": 85}
+_no_keepers = _bf.boat_trip_due(_cfgb, "When inventory is nearly full", 90, 100, False, {"kept": ["Medium Common Atlantic Menhaden"]})
+_bf._inv_prev = (60, 8); _bf.caught = 10                              # +4 units in 2 catches = 2 units per catch
+_early = _bf.boat_trip_due(_cfgb, "Smart (fewer trips)", 64, 100, True, {"kept": ["Huge Rare White Shark"]})
+_bf._inv_prev = (64, 10); _bf.caught = 12
+_nearly = _bf.boat_trip_due(_cfgb, "Smart (fewer trips)", 96, 100, False, {"kept": ["Huge Rare White Shark"]})
+_many = _bf.boat_trip_due(_cfgb, "Smart (fewer trips)", 50, 100, False, {"kept": ["Huge Rare White Shark"] * 6})
+print("boat trips:", _no_keepers, _early, _nearly, _many, round(_bf.units_per_catch, 2), getattr(_bf, "trip_reason", ""))
+checks += [("boat: no walk when there's nothing to store", _no_keepers is False),
+           ("boat: smart waits while there's room (1 keeper, 64% full)", _early is False),
+           ("boat: smart goes when only ~2 catches of room are left / 6 keepers are waiting", _nearly is True and _many is True)]
+
+# ---- next fish estimate agrees with its chance (50% within n50 catches)
+import math as _math  # noqa: E402
+if _cm:
+    _ck = _cm.fish_chances()["fish"]
+    _cons = all(f.get("n50") == max(1, _math.ceil(_math.log(0.5) / _math.log(1 - f["now"]))) for f in _ck if 0 < f["now"] < 1)
+    _nk = _cm.next_keeper(["shark"])
+    checks += [("next fish: each fish's 'next likely' agrees with its chance per catch", _cons),
+               ("next fish: next keeper (any keep-list fish) estimated", _nk is not None and _nk.get("p") and _nk.get("n50"))]
+
+# ---- rod in hand from the hotbar text (real layout 2026-11-27): name above the slot = in hand
+_in_hand = [("Master Fishing Rod", (560, 640, 680, 652)), ("1", (575, 668, 580, 678)), ("942/1000", (600, 668, 660, 678))]
+_not = [("1 942/1000", (585, 668, 650, 678))]
+_items_only = [("1", (500, 660, 505, 670)), ("2", (560, 660, 565, 670))]
+checks += [("rod in hand: name above the slot = in hand; slot without it = not; durability read 942/1000",
+            fishing.rod_in_hand_text(_in_hand) == "yes" and fishing.rod_in_hand_text(_not) == "no"
+            and fishing.parse_uses(_in_hand)[1:3] == (942, 1000) and fishing.parse_uses(_not)[1:3] == (942, 1000)
+            and fishing.parse_uses([("1942/1000", (585, 668, 650, 678))])[1:3] == (942, 1000)),
+           ("rod in hand: hotbar with only other items = no rod in the hotbar", fishing.rod_in_hand_text(_items_only) == "none")]
+
+# ---- rod durability with other items in the hotbar (real layout 2026-11-27: '20/20', '2/30' items, '3.5' cans)
+_hb_label = [("Master Fishing Rod", (560, 640, 680, 652)), ("942/1000", (600, 668, 660, 678)), ("20/20", (700, 668, 740, 678)), ("3.5", (450, 668, 470, 678))]
+_hb_nolabel = [("20/20", (450, 668, 490, 678)), ("1 942/1000", (585, 668, 650, 678)), ("2/30", (700, 668, 740, 678))]
+_hb_norod = [("3.5", (450, 668, 470, 678)), ("20/20", (520, 668, 560, 678)), ("2/30", (700, 668, 740, 678))]
+checks += [("rod: durability is the rod's even with items showing '20/20' / '2/30' / '3.5' in the hotbar",
+            fishing.parse_uses(_hb_label)[1:3] == (942, 1000) and fishing.parse_uses(_hb_nolabel)[1:3] == (942, 1000)
+            and fishing.parse_uses(_hb_nolabel, 1000)[1:3] == (942, 1000)),
+           ("rod: rod not in the hotbar isn't mistaken for an item's '20/20'",
+            fishing.rod_in_hand_text(_hb_norod, 1000) == "none" and fishing.rod_in_hand_text(_hb_nolabel, 1000) == "no"
+            and fishing.rod_in_hand_text(_hb_label, 1000) == "yes")]
+
+_cans = [("3.5", (10, 10, 30, 20)), ("2.8", (60, 10, 80, 20)), ("20/20", (110, 10, 150, 20)), ("8/20", (160, 10, 190, 20)),
+         ("2/30", (210, 10, 240, 20)), ("3.3lb", (260, 10, 290, 20))]
+checks.append(("items: fuel cans' '3.5' / '2.8' and '20/20' uses are not fish (only '3.3lb' is)",
+               [t for t, _ in fishing.find_fish_items(_cans)] == ["3.3lb"]))
+
 # ---- nearby players (text as read from the real screenshots)
 import players as PL  # noqa: E402
 _me = PL.own_name("Nov 22, 2026 4:16 PM UTC - real_Saqua23 (148908527)")
@@ -1078,6 +1440,50 @@ checks += [("players: reads your own name from the top line and leaves it out", 
            ("players: marked gone after a while unseen", _gone == ["Kejserjam"]),
            ("players: plain short words are not names", not PL.looks_like_name("each") and not PL.looks_like_name("dang")
             and PL.looks_like_name("Xdub98") and PL.looks_like_name("rehani_1"))]
+
+# ---- players: team-coloured name tags (real screen 2026-11-27) - nothing depends on avatars
+_pz = np.array(Image.open(os.path.join(FIX, "players_boat.png")).convert("RGB"))
+_S = 2940 / 2380
+def _fb(b):
+    return (b[0] * _S / 2, (b[1] * _S - 53) / 2, b[2] * _S / 2, (b[3] * _S - 53) / 2)
+_tags = {n: PL.tag_colour(_pz, _fb(b)) for n, b in (("Seki2875", (1408, 845, 1530, 878)), ("razedelysium", (375, 548, 510, 572)),
+                                                     ("profanate", (2190, 637, 2290, 662)))}
+_ui = {n: PL.tag_colour(_pz, _fb(b)) for n, b in (("Send Location", (2140, 1168, 2312, 1198)), ("g_looper (list)", (2085, 138, 2150, 155)),
+                                                   ("MRN 1", (80, 270, 135, 290)), ("Income", (25, 1182, 90, 1200)))}
+_cn = PL.Nearby()
+_c = [_cn.update(PL.sightings_from_lines([("Seki2875", (500, 400, 560, 412), True)], [], "real_Saqua23"), now=i)[0] for i in range(2)]
+_in_world = all(any(f[0] <= x <= f[2] and f[1] <= y <= f[3] for f in PL.WORLD)
+                for x, y in ((0.605, 0.405), (0.61, 0.555), (0.185, 0.36), (0.94, 0.42), (0.575, 0.57)))
+print("name tags:", {k: round(v, 2) for k, v in _tags.items()}, "ui:", {k: round(v, 2) for k, v in _ui.items()}, _c)
+_rl = PL.roster_from_lines([("TOURIST FerapontVarfolomey", (0, 0, 1, 1)), ("g_looper", (0, 0, 1, 1)),
+                            ("RESIDENT antematik", (0, 0, 1, 1)), ("Cray0n_Eater2", (0, 0, 1, 1))], "real_Saqua23")
+checks += [("players: player list read past the TOURIST / RESIDENT badges", _rl == ["FerapontVarfolomey", "g_looper", "antematik", "Cray0n_Eater2"]),
+           ("players: team-coloured name tags (blue/pink) told apart from white/grey UI text",
+            min(_tags.values()) >= 0.22 > max(_ui.values())),
+           ("players: a coloured name tag alerts after 2 looks even when not in the visible list and standing still",
+            _c == [[], ["Seki2875"]]),
+           ("players: every name tag position on the real screens is inside the areas that are read", _in_world)]
+
+# ---- players: scenery that never moves is ignored, unlisted names need an extra sighting, closeness
+_np2 = PL.Nearby(cooldown=300)
+_sign = ("Bait_Shop42", (500, 300, 560, 312), False)
+_got = []
+for _k in range(12):
+    _walker = ("Xdub98", (300 + _k * 9, 280, 350 + _k * 9, 296), True)
+    _got.append(_np2.update([_sign, _walker], now=_k * 3)[0])
+_stranger = PL.Nearby()
+_a = [_stranger.update([("Chicken_wings1213", (100 + i * 5, 200, 180 + i * 5, 212), False)], now=i)[0] for i in range(3)]
+_listed = PL.Nearby()
+_b = [_listed.update([("Xdub98", (100 + i * 5, 200, 150 + i * 5, 216), True)], now=i)[0] for i in range(2)]
+_boat = PL.sightings_from_lines([("Motorboat 558", (10, 10, 90, 20)), ("My Boat Nora", (10, 30, 90, 40))], [], "", ["My Boat Nora"])
+print("players smarter:", sorted(_np2.scenery), [g for g in _got if g], _a, _b, _boat, _np2.closeness("Xdub98", 800))
+checks += [("players: a label that never moves (a sign) is scenery, never an alert", "Bait_Shop42" in _np2.scenery
+            and all("Bait_Shop42" not in g for g in _got) and any("Xdub98" in g for g in _got)),
+           ("players: a name not on the player list needs one more sighting; a listed one alerts after 2",
+            _a == [[], [], ["Chicken_wings1213"]] and _b == [[], ["Xdub98"]]),
+           ("players: boat names (yours and generic) aren't players", _boat == []),
+           ("players: closeness from the name tag size", _np2.closeness("Xdub98", 800) in ("close", "nearby", "further away"))]
+
 
 try:                                       # real text recognition on the screenshot (only on a Mac)
     sys.path.insert(0, os.path.join(os.path.dirname(FIX), "..", "app"))

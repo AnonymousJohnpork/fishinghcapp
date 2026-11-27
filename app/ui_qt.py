@@ -15,12 +15,12 @@ import threading
 import time
 
 from PySide6.QtCore import Qt, QTimer, QSize, QRectF, QElapsedTimer
-from PySide6.QtGui import (QIcon, QImage, QPixmap, QGuiApplication, QFont, QAction, QColor, QPainter,
+from PySide6.QtGui import (QIcon, QImage, QPixmap, QGuiApplication, QAction, QColor, QPainter,
                            QLinearGradient, QBrush, QPen)
 from PySide6.QtWidgets import (
     QApplication, QWidget, QMainWindow, QLabel, QPushButton, QVBoxLayout, QHBoxLayout, QGridLayout, QFrame,
     QListWidget, QListWidgetItem, QStackedWidget, QComboBox, QCheckBox, QSlider, QProgressBar, QScrollArea,
-    QMessageBox, QInputDialog, QFileDialog, QSizePolicy, QTextBrowser, QSplashScreen, QSystemTrayIcon, QMenu,
+    QMessageBox, QInputDialog, QFileDialog, QSizePolicy, QTextBrowser, QSystemTrayIcon, QMenu,
     QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView, QLineEdit,
 )
 
@@ -255,6 +255,104 @@ class SmoothBar(QWidget):
         p.end()
 
 
+class StatsOverlay(QWidget):
+    """
+    Statistics on top of the game while fishing: clear background, white text with a dark outline so it reads on
+    any scenery, a small tension bar in the game's colours. Click-through (never gets in the way of the game) and
+    only shown while Roblox (or this app) is in front.
+    """
+    SIZES = {"Small": 12, "Medium": 14, "Large": 17}
+
+    def __init__(self):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool |
+                         Qt.WindowTransparentForInput | Qt.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.lines, self.tension, self.mood, self.backdrop, self.px = [], None, None, False, 14
+        self._mac_done = False
+
+    def _mac_float(self):
+        """Keep it above a full-screen Roblox, on every Space, without stealing focus (macOS)."""
+        if self._mac_done:
+            return
+        self._mac_done = True
+        try:
+            import objc
+            from AppKit import (NSWindowCollectionBehaviorCanJoinAllSpaces, NSWindowCollectionBehaviorFullScreenAuxiliary,
+                                NSWindowCollectionBehaviorStationary, NSStatusWindowLevel)
+            view = objc.objc_object(c_void_p=int(self.winId()))
+            w = view.window()
+            w.setLevel_(NSStatusWindowLevel)
+            w.setCollectionBehavior_(NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary
+                                     | NSWindowCollectionBehaviorStationary)
+            w.setIgnoresMouseEvents_(True)
+            w.setHasShadow_(False)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def set_content(self, lines, tension, mood, size, backdrop):
+        px = self.SIZES.get(size, 14)
+        changed = (lines, tension, mood, px, backdrop) != (self.lines, self.tension, self.mood, self.px, self.backdrop)
+        self.lines, self.tension, self.mood, self.px, self.backdrop = lines, tension, mood, px, backdrop
+        if changed:
+            self.update()
+
+    def place(self, win, where):
+        """Put it on the game window: left (below the chat), right (below the player list) or top."""
+        x, y, w, h = win
+        ww = max(220, int(self.px * 21))
+        hh = int(self.px * 1.55 * (len(self.lines) + 1.6)) + 16
+        if where == "Right":
+            gx, gy = x + w - ww - int(w * 0.015), y + int(h * 0.38)
+        elif where == "Top":
+            gx, gy = x + int(w * 0.5 - ww / 2), y + int(h * 0.11)
+        else:
+            gx, gy = x + int(w * 0.012), y + int(h * 0.36)
+        if self.geometry().getRect() != (gx, gy, ww, hh):
+            self.setGeometry(gx, gy, ww, hh)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._mac_float()
+
+    def paintEvent(self, _e):
+        from PySide6.QtGui import QPainterPath, QFont as _QF
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        if self.backdrop:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(0, 0, 0, 90))
+            p.drawRoundedRect(self.rect(), 12, 12)
+        f = _QF()
+        f.setPixelSize(self.px)
+        f.setBold(True)
+        line_h = int(self.px * 1.55)
+        y = 8 + self.px
+        outline = QPen(QColor(0, 0, 0, 230), max(2.0, self.px / 4.5))
+        outline.setJoinStyle(Qt.RoundJoin)
+        for i, (text, color) in enumerate(self.lines):
+            path = QPainterPath()
+            path.addText(10, y, f, text)
+            p.strokePath(path, outline)
+            p.fillPath(path, QColor(color))
+            y += line_h
+            if i == 0 and self.tension is not None:             # tension bar under the first line
+                bw, bh = self.width() - 20, max(6, self.px // 2)
+                r = QRectF(10, y - self.px * 0.7, bw, bh)
+                p.setPen(QPen(QColor(0, 0, 0, 200), 2))
+                p.setBrush(QColor(20, 22, 26, 160))
+                p.drawRoundedRect(r, bh / 2, bh / 2)
+                col = {"warn": "#f0913a", "run": "#e5534b"}.get(self.mood, "#4cc38a")
+                fw = max(0.0, min(1.0, self.tension)) * bw
+                if fw > 1:
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(QColor(col))
+                    p.drawRoundedRect(QRectF(10, r.top(), fw, bh), bh / 2, bh / 2)
+                y += bh + 2
+        p.end()
+
+
 class Combo(QComboBox):
     def wheelEvent(self, e):
         e.ignore()
@@ -393,6 +491,8 @@ class Window(QMainWindow):
         QTimer.singleShot(2500, self.site_loop)
         if self.cfg["check_updates"]:
             QTimer.singleShot(4000, self.check_updates)
+        if self.fish_mem.health:                       # the memory check on start found and fixed something
+            QTimer.singleShot(2500, lambda: self.show_toast("Memory checked", "; ".join(self.fish_mem.health)[:220]))
 
     def update_failed_notice(self):
         """The last update didn't install: say why (end of update.log) and offer the website download."""
@@ -764,7 +864,8 @@ class Window(QMainWindow):
             f = self.fisher
             names = {"IDLE": "Fishing (stopped)", "CASTING": "Casting", "WAITING": "Waiting for a bite",
                      "REELING": "Reeling in", "CAUGHT": "Caught!",
-                     "MANUAL": "Manual mode (you play)", "MANUAL_REEL": "Manual: you're reeling"}
+                     "MANUAL": "Manual mode (you play)", "MANUAL_REEL": "Manual: you're reeling",
+                     "WAIT_ROD": "Waiting for your rod"}
             self.mini_title.setText(names.get(f.state, f.state))
             self.mini_code.setText(self.code_text())
             self.mini_big.setText(f"{f.caught} caught")
@@ -1079,12 +1180,15 @@ class Window(QMainWindow):
                 f"{boat['name']}: " + (f"{used}/{cap} units ({pct:.0f}%)" if used is not None and cap else "not read yet")
                 + ("" if ready else " - record the walk to its storage") + f" · {mode.lower()}")
         rod = sm.get("rod")
+        hand = " · not in hand - equip it" if f.state == "WAIT_ROD" else ""
         if rod and rod[1] is not None:
-            left = rod[2] - rod[1] if rod[2] else None
-            low = left is not None and left / max(1, rod[2]) * 100 <= cfg.get("rod_warn_pct", 15)
-            row("rod", "warn" if low else "on", f"{rod[0]}: {rod[1]}/{rod[2]} uses")
+            # rod = (name, uses LEFT, max uses, catches left)
+            low = bool(rod[2]) and rod[1] / max(1, rod[2]) * 100 <= cfg.get("rod_warn_pct", 15)
+            more = f" (~{rod[3]} catches)" if len(rod) > 3 and rod[3] is not None else ""
+            row("rod", "warn" if low or hand else "on", f"{rod[0]}: {rod[1]}/{rod[2]} uses left{more}{hand}")
         else:
-            row("rod", "on" if f.running else "idle", "Read from the hotbar when fishing starts")
+            row("rod", "warn" if hand else "on" if f.running else "idle",
+                ("Read from the hotbar when fishing starts" + hand) if not hand else "Not in your hands - equip it")
         if cfg.get("mod_watch", True):
             al = self.modwatch.alert
             row("mod", "bad" if al and time.time() - al[0] < 120 else "on",
@@ -1132,6 +1236,47 @@ class Window(QMainWindow):
         self.watch_keep.setText(", ".join(words) if words else "Nothing - every fish is dropped")
         self.watch_drop.setText("Every other fish" + ("" if cfg.get("drop_enabled", True) else
                                                      " (dropping is off, so they're kept too)"))
+
+    def teach_rod(self, in_hand):
+        """Teach (or check) whether the fishing rod is in hand, from the hotbar right now."""
+        io = getattr(self.fisher, "io", None)
+        if io is None or not hasattr(io, "rod_in_hand"):
+            self.rod_msg.setText("Not available.")
+            return
+        self.rod_msg.setText("Looking at the hotbar...")
+        res = {}
+
+        def work():
+            try:
+                res["st"] = io.rod_in_hand(learn=in_hand)
+            except Exception as e:  # noqa: BLE001
+                res["err"] = str(e)[:80]
+        threading.Thread(target=work, daemon=True).start()
+
+        def done():
+            if not res:
+                QTimer.singleShot(200, done)
+                return
+            st = res.get("st")
+            eq, ne = self.fish_mem.rod_looks()
+            if "err" in res:
+                self.rod_msg.setText("Couldn't read the hotbar: " + res["err"])
+            elif st == "none":
+                self.rod_msg.setText("No fishing rod found in the hotbar.")
+            elif st is None:
+                self.rod_msg.setText("Couldn't tell yet (is Roblox showing the hotbar?)" if in_hand is None else
+                                     "Couldn't see the rod in the hotbar - is Roblox in front?")
+            elif in_hand is None:
+                self.rod_msg.setText(f"Right now: {'in your hand' if st == 'yes' else 'NOT in your hand'} "
+                                     f"(learned {len(eq)} in-hand and {len(ne)} not-in-hand looks).")
+            else:
+                self.rod_msg.setText(f"Learned. ({len(eq)} in-hand and {len(ne)} not-in-hand looks so far.)")
+        QTimer.singleShot(200, done)
+
+    def save_keep_one(self):
+        items = [n.strip()[:40] for n in self.keep_one_in.text().split(",") if n.strip()][:20]
+        self.cfg["keep_one_list"] = items or list(core.DEFAULT_CONFIG["keep_one_list"])
+        self.save_config()
 
     def save_player_ignore(self):
         self.cfg["player_ignore"] = [n.strip() for n in self.player_ignore.text().split(",") if n.strip()]
@@ -1212,8 +1357,8 @@ class Window(QMainWindow):
         o, ol = card("When to use the boat storage")
         gg = QGridLayout()
         gg.addWidget(label("Take fish to the boat"), 0, 0)
-        gg.addWidget(self.combo(["Off", "After each keeper", "When inventory is nearly full"],
-                                self.cfg.get("boat_store", "After each keeper"),
+        gg.addWidget(self.combo(["Off", "Smart (fewer trips)", "After each keeper", "When inventory is nearly full"],
+                                self.cfg.get("boat_store", "Smart (fewer trips)"),
                                 lambda v: self.set_cfg("boat_store", v)), 0, 1)
         gg.addWidget(label("Which fish"), 1, 0)
         gg.addWidget(self.combo(["Keepers only", "All fish"], self.cfg.get("boat_store_what", "Keepers only"),
@@ -1393,7 +1538,7 @@ class Window(QMainWindow):
         chl.addWidget(label("How likely each fish is: the chance your next catch is that fish (recent catches count "
                             "most), and its share of everything you've ever caught.", "dim", wrap=True))
         self.chance_table = self.stat_table(["Fish", "Caught", "Chance next catch", "About 1 in", "All-time share",
-                                             "Biggest"])
+                                             "Next likely", "Biggest"])
         chl.addWidget(self.chance_table)
         self.chance_note = label("", "dim", wrap=True)
         chl.addWidget(self.chance_note)
@@ -1428,8 +1573,11 @@ class Window(QMainWindow):
         tb.setRowCount(len(rows))
         for r, f in enumerate(rows):
             kept = bool(self.fish_mem.keep(f["species"], keep, record=False))
+            m50, n50 = f.get("min50"), f.get("n50")
+            nxt = (f"~{m50:.0f} min" if m50 < 90 else f"~{m50 / 60:.1f} h") if m50 is not None else \
+                (f"~{n50} catches" if n50 else "-")
             vals = (f["species"], str(f["count"]), f"{f['now'] * 100:.1f}%",
-                    f"{f['one_in']:,}" if f["one_in"] else "-", f"{f['all_time'] * 100:.1f}%",
+                    f"{f['one_in']:,}" if f["one_in"] else "-", f"{f['all_time'] * 100:.1f}%", nxt,
                     f"{f['best']:g} lb" if f.get("best") else "-")
             for c, v in enumerate(vals):
                 it = QTableWidgetItem(v)
@@ -1438,7 +1586,7 @@ class Window(QMainWindow):
                     fn.setBold(True)
                     it.setFont(fn)
                     it.setForeground(QColor(C["green"]))
-                if c in (1, 2, 3, 4, 5):
+                if c in (1, 2, 3, 4, 5, 6):
                     it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 tb.setItem(r, c, it)
         tb.resizeRowsToContents()
@@ -1447,7 +1595,8 @@ class Window(QMainWindow):
             "No catches yet." if not rows else
             f"From {ch['total']} catches" + {"low": " - still rough, it sharpens as you fish more", "medium": "",
                                               "high": ""}.get(ch["confidence"], "")
-            + ". Green = on your keep list. 'Chance next catch' adds up to 100% across all fish.")
+            + ". Green = on your keep list. 'Chance next catch' adds up to 100% across all fish; 'Next likely' = 50% "
+            "chance within that much fishing time at your recent pace.")
         relayout(tb)
 
     def refresh_stats_page(self, now):
@@ -1547,6 +1696,54 @@ class Window(QMainWindow):
         self.player_ignore.editingFinished.connect(self.save_player_ignore)
         pl.addWidget(self.player_ignore)
         lay.addWidget(pt)
+
+        oc, ol2 = card("On-screen statistics")
+        ol2.addWidget(label("While fishing, your stats show on top of the game: catches, per hour, tension, kept / dropped, "
+                            "when the next keeper and shark are likely, rod and inventory. Clear background, readable "
+                            "text; clicks go straight through to the game.", "dim", wrap=True))
+        ol2.addWidget(self.flag("Show statistics on screen while fishing", "overlay_on"))
+        ol2.addWidget(self.flag("Faint dark backdrop behind the text", "overlay_backdrop"))
+        og = QGridLayout()
+        og.addWidget(label("Where"), 0, 0)
+        og.addWidget(self.combo(["Left", "Right", "Top"], self.cfg.get("overlay_pos", "Left"),
+                                lambda v: self.set_cfg("overlay_pos", v)), 0, 1)
+        og.addWidget(label("Text size"), 1, 0)
+        og.addWidget(self.combo(["Small", "Medium", "Large"], self.cfg.get("overlay_size", "Medium"),
+                                lambda v: self.set_cfg("overlay_size", v)), 1, 1)
+        og.setColumnStretch(1, 1)
+        ol2.addLayout(og)
+        lay.addWidget(oc)
+
+        rc, rl = card("Fishing rod")
+        rl.addWidget(label("The app won't cast until your fishing rod is in your hands, and alerts you if it gets "
+                           "unequipped while fishing. It learns what 'in hand' looks like every time you catch a fish; "
+                           "the buttons below teach it faster (have Roblox showing your hotbar).", "dim", wrap=True))
+        rl.addWidget(self.flag("Wait for the rod to be equipped, alert if it's unequipped", "rod_wait"))
+        rrow = QHBoxLayout()
+        b_in = QPushButton("It's in my hand")
+        b_in.clicked.connect(lambda: self.teach_rod(True))
+        b_out = QPushButton("It's NOT in my hand")
+        b_out.clicked.connect(lambda: self.teach_rod(False))
+        b_chk = QPushButton("Check now")
+        b_chk.clicked.connect(lambda: self.teach_rod(None))
+        for b in (b_in, b_out, b_chk):
+            rrow.addWidget(b)
+        rl.addLayout(rrow)
+        self.rod_msg = label("", "dim", wrap=True)
+        rl.addWidget(self.rod_msg)
+        lay.addWidget(rc)
+
+        it, il = card("Items: keep one of each")
+        il.addWidget(label("When the app sorts the inventory it also keeps ONE of each item below and drops the extra "
+                           "copies, one at a time, always keeping one. Items only show a picture, so it groups tiles "
+                           "with the same picture and learns each picture's name once by pointing at it.", "dim",
+                           wrap=True))
+        il.addWidget(self.flag("Keep one of each, drop duplicates", "keep_one_items"))
+        il.addWidget(label("Items (comma separated):", "dim"))
+        self.keep_one_in = QLineEdit(", ".join(self.cfg.get("keep_one_list", core.DEFAULT_CONFIG["keep_one_list"])))
+        self.keep_one_in.editingFinished.connect(self.save_keep_one)
+        il.addWidget(self.keep_one_in)
+        lay.addWidget(it)
 
         n, nl = card("Phone notifications")
         nl.addWidget(label("Choose which alerts go to your phone (ntfy app / website). Everything still shows on the "
@@ -1860,11 +2057,79 @@ class Window(QMainWindow):
         self.fisher.status = "Starting in 3 s - click into Roblox now"
         QTimer.singleShot(3000, self.fisher.start_fishing)
 
+    def update_overlay(self, now):
+        """Statistics on top of the game while fishing (Settings > On-screen statistics)."""
+        cfg, f = self.cfg, self.fisher
+        want = cfg.get("overlay_on", True) and cfg.get("mode") == "Fishing" and (f.running or getattr(f, "manual", False))
+        if want and now - getattr(self, "_front_t", 0) > 1.0:          # only while the game (or this app) is in front
+            self._front_t = now
+            try:
+                from AppKit import NSWorkspace
+                app = NSWorkspace.sharedWorkspace().frontmostApplication()
+                name = str(app.localizedName() or "") if app else ""
+                self._front_ok = "roblox" in name.lower() or app.processIdentifier() == os.getpid()
+            except Exception:  # noqa: BLE001
+                self._front_ok = True
+        want = want and getattr(self, "_front_ok", True) and core.hud.roblox_found()
+        ov = getattr(self, "overlay", None)
+        if not want:
+            if ov and ov.isVisible():
+                ov.hide()
+            return
+        if ov is None:
+            ov = self.overlay = StatsOverlay()
+        sm = f.summary()
+        pn = f.panel if f.state in ("REELING", "MANUAL_REEL") else {}
+        mins = (now - f.started) / 60 if f.started else 0
+        dur = f"{int(mins // 60)}h {int(mins % 60):02d}m" if mins >= 60 else f"{int(mins)}m"
+        white, dim, green, orange, red = "#ffffff", "#d7dbe2", "#7be3ad", "#ffc073", "#ff8a8a"
+        lines = [(f"{sm['caught']} fish · {sm['per_hour']:.0f}/h · {dur}", white)]
+        kept = (getattr(self.session, "agg", None) or {}).get("kept", 0)
+        lines.append((f"Kept {kept} · Dropped {sm.get('dropped', 0)} · Away {sm['escaped']}", dim))
+        # next fish (refreshed after each catch)
+        if getattr(self, "_eta_n", None) != sm["caught"] or now - getattr(self, "_eta_t", 0) > 60:
+            self._eta_n, self._eta_t = sm["caught"], now
+            kw = cfg.get("keep_fish", [])
+            nk = self.fish_mem.next_keeper(kw) if kw else None
+            shark = next((g for g in self.fish_mem.rare_stats(kw)["groups"] if g["group"] == "Shark"), None)
+            self._eta_lines = []
+
+            def eta(pr):
+                if not pr or pr.get("p") is None or pr.get("n50") is None:
+                    return None
+                m = pr.get("min50")
+                return f"~{m:.0f} min" if m is not None else f"~{pr['n50']} catches"
+            if eta(nk):
+                self._eta_lines.append((f"Next keeper {eta(nk)} ({nk['p'] * 100:.0f}% a catch)", green))
+            if shark and eta(shark):
+                self._eta_lines.append((f"Next shark {eta(shark)} ({shark['p'] * 100:.1f}% a catch)", green))
+        lines += self._eta_lines
+        rod, inv = sm.get("rod"), sm.get("inventory")
+        bits = []
+        if rod and rod[1] is not None:
+            bits.append(f"Rod {rod[1]}/{rod[2]}")
+        if inv:
+            bits.append(f"Inventory {inv[0]}/{inv[1]}")
+        if bits:
+            lines.append((" · ".join(bits), dim))
+        if f.state == "WAIT_ROD":
+            lines.append(("Equip your fishing rod", orange))
+        pw = getattr(self, "playerwatch", None)
+        if pw and pw.near.present:
+            lines.append(("Nearby: " + ", ".join(pw.near.names())[:40], red))
+        t = pn.get("tension") if pn else None
+        ov.set_content(lines, t, pn.get("mood") if pn else None, cfg.get("overlay_size", "Medium"),
+                       cfg.get("overlay_backdrop", False))
+        ov.place(core.hud.window_bounds(), cfg.get("overlay_pos", "Left"))
+        if not ov.isVisible():
+            ov.show()
+
     def refresh_fishing(self, now):
         f = self.fisher
         names = {"IDLE": "Fishing (stopped)", "CASTING": "Casting", "WAITING": "Waiting for a bite",
                  "REELING": "Reeling in", "CAUGHT": "Caught!",
-                     "MANUAL": "Manual mode (you play)", "MANUAL_REEL": "Manual: you're reeling"}
+                     "MANUAL": "Manual mode (you play)", "MANUAL_REEL": "Manual: you're reeling",
+                     "WAIT_ROD": "Waiting for your rod"}
         self.fish_state.setText(names.get(f.state, f.state))
         on = getattr(f, "manual", False)
         self.manual_btn.setText("Manual mode: ON (press to stop)" if on else "Manual mode (you play, it learns)")
@@ -1924,6 +2189,23 @@ class Window(QMainWindow):
             self.sync_stats()
             self.sync_memory()
         self._was_fishing = active
+        # live statistics: after every catch (or fish that got away), send fresh stats to the dashboard
+        tally = (f.caught, f.escaped, self.session.code)
+        if tally != getattr(self, "_stats_tally", None):
+            self._stats_tally = tally
+            self._stats_dirty = True
+        if getattr(self, "_stats_dirty", False) and self.session.code and \
+                now - getattr(self, "_stats_live_t", 0) >= 3 and not getattr(self, "_stats_busy", False):
+            self._stats_dirty, self._stats_live_t, self._stats_busy = False, now, True
+
+            def push():
+                try:
+                    self.session.push_stats(self.fish_mem.export(self.cfg.get("keep_fish", [])))
+                except Exception:  # noqa: BLE001
+                    pass
+                finally:
+                    self._stats_busy = False
+            threading.Thread(target=push, daemon=True).start()
         if now - getattr(self, "_fish_live_t", 0) > 1 and active:
             self._fish_live_t = now
             inv = sm.get("inventory") or (None, None)
@@ -1932,7 +2214,8 @@ class Window(QMainWindow):
                                      speed=None, offer=None, driving=active, mode="fishing",
                                      caught=sm["caught"], escaped=sm["escaped"], dropped=sm.get("dropped", 0),
                                      per_hour=sm["per_hour"], last_fish=sm["last"], inv_used=inv[0],
-                                     inv_total=inv[1], tension=pn.get("tension"), progress=pn.get("progress"))
+                                     inv_total=inv[1], tension=pn.get("tension"), progress=pn.get("progress"),
+                                     mood=pn.get("mood"))
 
     def show_toast(self, title, text):
         """Small pop-up near the top of the window that fades out by itself after a few seconds."""
@@ -2577,14 +2860,14 @@ class Window(QMainWindow):
             return
 
         def work():
-            with core.mss.mss() as sct:
+            with core.grabber() as sct:
                 ok = self.driver.locate_minimap(sct, "manual")
             self.driver.status = "Minimap found" if ok else "Couldn't find the minimap: is Roblox visible on this screen?"
         threading.Thread(target=work, daemon=True).start()
 
     def test_look_back(self):
         def work():
-            with core.mss.mss() as sct:
+            with core.grabber() as sct:
                 d = self.driver
                 d.look_t = 0
                 d.maybe_look_back(sct, 0.0, time.time())
@@ -3026,6 +3309,10 @@ class Window(QMainWindow):
         if self.timer.interval() != want:
             self.timer.setInterval(want)
         self.refresh_fishing(now)
+        try:
+            self.update_overlay(now)
+        except Exception:  # noqa: BLE001 - the overlay must never break the window
+            pass
         if self.compact:
             self.refresh_mini()
         al = self.modwatch.alert
@@ -3324,7 +3611,7 @@ def main(core_module):
             win.save_player_ignore()
             assert win.cfg["player_ignore"] == ["Friend_1", "Other2"], "friends list saved"
             win.refresh_stats_page(time.time())
-            assert win.chance_table.columnCount() == 6, "fish chance table"
+            assert win.chance_table.columnCount() == 7, "fish chance table (with next likely)"
             win.test_alert()
             assert win.push_msg.text(), "test alert reports what happened"
             win.tg_token.setText("not a token")
@@ -3385,6 +3672,23 @@ def main(core_module):
             ld = Loading(os.path.join(core.HERE, "AppIcon.png"), core.APP_LABEL)
             ld.set(60, "Syncing your memory from the website…")
             ld.grab().save(f"{out}-loading.png")
+            # on-screen statistics: paints, places itself on the game window, and reads on a bright and a dark picture
+            ov = StatsOverlay()
+            ov.set_content([("38 fish · 24/h · 1h 35m", "#ffffff"), ("Kept 9 · Dropped 29 · Away 4", "#d7dbe2"),
+                            ("Next keeper ~4 min (16% a catch)", "#7be3ad"), ("Next shark ~14 min (5.2% a catch)", "#7be3ad"),
+                            ("Rod 77/100 · Inventory 31/40", "#d7dbe2"), ("Nearby: Xdub98", "#ff8a8a")], 0.71, "warn",
+                           "Medium", False)
+            ov.place((0, 0, 1440, 900), "Left")
+            assert ov.width() >= 220 and ov.height() > 100, "overlay sized for its lines"
+            pic = ov.grab()
+            from PySide6.QtGui import QPainter as _QP
+            for bg, name in (("#7fb4d9", "sky"), ("#14181d", "night")):
+                canvas = QPixmap(pic.size())
+                canvas.fill(QColor(bg))
+                cp = _QP(canvas)
+                cp.drawPixmap(0, 0, pic)
+                cp.end()
+                canvas.save(f"{out}-overlay-{name}.png")
             win.close()
             app.quit()
         QTimer.singleShot(2500, shoot)

@@ -13,9 +13,13 @@ Fishing memory: the fishing loop learns from every cast and every fight, and rem
     - how long fish usually take to bite: sets when to give up and cast again.
   Catches: every species caught, how many, and the biggest one.
 
-Saved in a small SQLite database (memory.db) in the app's data folder, after every cast, fight and catch, so
-nothing is lost when the app closes or updates. It's loaded when the app starts.
+Saved in a small SQLite database (memory.db) in the app's data folder. Changes are written a few seconds after
+they happen (grouped, so a busy fight doesn't rewrite the file over and over) and always when the app closes.
+On every load the memory is checked and repaired: bad values are fixed or dropped, a damaged record is kept aside
+and the last good backup (taken every 30 minutes) is used instead, and a damaged database file is moved aside
+rather than crashing the app.
 """
+import atexit
 import json
 import sqlite3
 import os
@@ -36,32 +40,196 @@ def _plain(o):
 
 
 class FishMemory:
+    SAVE_DELAY = 3.0                                 # s: changes are grouped and written this long after
+    BACKUP_EVERY = 1800                              # s: a backup copy of good memory, to restore from
+
     def __init__(self, path):
         self.lock = threading.Lock()
         folder = os.path.dirname(path)
         self.path = os.path.join(folder, "memory.db")
-        self.db = sqlite3.connect(self.path, check_same_thread=False)
-        self.db.execute("CREATE TABLE IF NOT EXISTS memory (name TEXT PRIMARY KEY, data TEXT, updated REAL)")
-        self.db.commit()
-        row = self.db.execute("SELECT data FROM memory WHERE name='fishing'").fetchone()
-        self.data = {}
-        if row:
-            try:
-                self.data = json.loads(row[0])
-            except ValueError:
-                self.data = {}
-        elif os.path.isfile(os.path.join(folder, "fish_memory.json")):      # move the old file into the database
-            try:
-                with open(os.path.join(folder, "fish_memory.json")) as f:
-                    self.data = json.load(f)
-            except (OSError, ValueError):
-                self.data = {}
-        self.data.setdefault("rods", {})
-        self.data.setdefault("cast", {"holds": {}, "aims": {}, "waits": []})
-        self.data.setdefault("fish", {})
-        self.data.setdefault("manual", {"release": None, "press": None, "n": 0})
-        self.data.setdefault("timing", {"inv_open": 0.6, "tip": 0.3})
+        self.health = []                             # what the check on load found and fixed (shown in the app)
+        self._dirty = False
+        self._flush_t = None
+        self._last_backup = 0.0
+        self.db = self._open_db()
+        self.data = self._load(folder)
+        fixes = self.repair()
+        if fixes:
+            self.health.append(f"fixed {fixes} bad value(s) in the memory")
         self.save(touch=False)                       # (a fresh, empty memory never looks newer than the website's)
+        self.flush()
+        atexit.register(self.flush)
+
+    def _open_db(self):
+        """Open memory.db; a damaged file is moved aside (memory.db.damaged-<time>) instead of crashing the app."""
+        for attempt in (0, 1):
+            try:
+                db = sqlite3.connect(self.path, check_same_thread=False)
+                db.execute("CREATE TABLE IF NOT EXISTS memory (name TEXT PRIMARY KEY, data TEXT, updated REAL)")
+                if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                    raise sqlite3.DatabaseError("quick_check failed")
+                db.commit()
+                return db
+            except sqlite3.DatabaseError:
+                try:
+                    db.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                if attempt:
+                    break
+                try:
+                    os.replace(self.path, self.path + time.strftime(".damaged-%Y%m%d-%H%M%S"))
+                    self.health.append("the memory database was damaged - moved it aside and started a new one")
+                except OSError:
+                    pass
+        return sqlite3.connect(":memory:", check_same_thread=False)     # last resort: run without saving
+
+    def _row(self, name):
+        try:
+            r = self.db.execute("SELECT data FROM memory WHERE name=?", (name,)).fetchone()
+            return r[0] if r else None
+        except sqlite3.Error:
+            return None
+
+    def _load(self, folder):
+        text = self._row("fishing")
+        if text is not None:
+            try:
+                d = json.loads(text)
+                if isinstance(d, dict):
+                    return d
+                raise ValueError("not an object")
+            except ValueError:
+                try:                                  # keep the damaged copy, then use the last good backup
+                    self.db.execute("INSERT OR REPLACE INTO memory (name, data, updated) VALUES (?, ?, ?)",
+                                    (time.strftime("fishing.damaged-%Y%m%d-%H%M%S"), text, time.time()))
+                    self.db.commit()
+                except sqlite3.Error:
+                    pass
+                bak = self._row("fishing.bak")
+                try:
+                    d = json.loads(bak) if bak else None
+                except ValueError:
+                    d = None
+                if isinstance(d, dict):
+                    self.health.append("the saved memory was damaged - restored the last backup")
+                    return d
+                self.health.append("the saved memory was damaged and there was no backup - starting fresh "
+                                   "(use Retrieve now to get your memory back from the website)")
+                return {}
+        old = os.path.join(folder, "fish_memory.json")
+        if os.path.isfile(old):                       # move the old file into the database
+            try:
+                with open(old) as f:
+                    d = json.load(f)
+                return d if isinstance(d, dict) else {}
+            except (OSError, ValueError):
+                return {}
+        return {}
+
+    @staticmethod
+    def _f(v, lo=None, hi=None, default=0.0):
+        try:
+            v = float(v)
+            if v != v or v in (float("inf"), float("-inf")):
+                raise ValueError
+        except (TypeError, ValueError):
+            return default, True
+        nv = v if lo is None else max(lo, v)
+        nv = nv if hi is None else min(hi, nv)
+        return nv, nv != v
+
+    def repair(self, data=None):
+        """
+        Check every part of the memory and fix what's broken (wrong types, impossible numbers, damaged log
+        entries). Returns how many things were fixed. Never throws.
+        """
+        d = self.data if data is None else data
+        fixes = 0
+        defaults = {"rods": {}, "cast": {"holds": {}, "aims": {}, "waits": []}, "fish": {},
+                    "manual": {"release": None, "press": None, "n": 0}, "timing": {"inv_open": 0.6, "tip": 0.3}}
+        for k, v in defaults.items():
+            if not isinstance(d.get(k), dict):
+                fixes += k in d
+                d[k] = json.loads(json.dumps(v))
+        for k, typ in (("catch_log", list), ("life", dict), ("inv_names", dict), ("items", dict), ("rod_look", dict),
+                       ("item_icons", list)):
+            if k in d and not isinstance(d[k], typ):
+                del d[k]
+                fixes += 1
+        # rods: fighting zones must be numbers inside their safe ranges, in order
+        for name in list(d["rods"]):
+            r = d["rods"][name]
+            if not isinstance(r, dict):
+                del d["rods"][name]
+                fixes += 1
+                continue
+            for k, (lo, hi) in self.BOUNDS.items():
+                if k in r:
+                    r[k], bad = self._f(r[k], lo, hi, self.FIGHT[k])
+                    fixes += bad
+            for k in ("catches", "escapes", "streak"):
+                if k in r:
+                    v, bad = self._f(r[k], 0, None, 0)
+                    r[k] = int(v)
+                    fixes += bad
+            if "lessons" in r and not isinstance(r["lessons"], list):
+                r["lessons"] = []
+                fixes += 1
+            if all(k in r for k in ("ease", "release", "resume", "floor")):
+                before = (r["ease"], r["resume"], r["floor"])
+                self._tidy(r)
+                fixes += before != (r["ease"], r["resume"], r["floor"])
+        # fish: counts and biggest weights
+        for sp in list(d["fish"]):
+            f = d["fish"][sp]
+            if not isinstance(f, dict) or not isinstance(sp, str) or not sp.strip():
+                del d["fish"][sp]
+                fixes += 1
+                continue
+            v, bad = self._f(f.get("n", 0), 0, None, 0)
+            f["n"] = int(v)
+            fixes += bad
+            if f.get("best") is not None:
+                v, bad = self._f(f["best"], 0, 100000, None)
+                f["best"] = None if bad or not v else v
+                fixes += bad
+            if "rarity" in f and not isinstance(f["rarity"], dict):
+                f["rarity"] = {}
+                fixes += 1
+        # catch log: keep only well-formed entries, oldest first
+        if "catch_log" in d:
+            good = []
+            for e in d["catch_log"][-4000:]:
+                if isinstance(e, dict) and isinstance(e.get("sp"), str) and isinstance(e.get("t"), (int, float)) \
+                        and isinstance(e.get("ft", 0), (int, float)):
+                    good.append(e)
+                else:
+                    fixes += 1
+            if any(b["t"] < a["t"] for a, b in zip(good, good[1:])):
+                good.sort(key=lambda e: e["t"])
+                fixes += 1
+            d["catch_log"] = good
+        if "life" in d:
+            L = d["life"]
+            for k in ("seconds", "caught", "escaped"):
+                v, bad = self._f(L.get(k, 0), 0, None, 0)
+                L[k] = v if k == "seconds" else int(v)
+                fixes += bad
+            if not isinstance(L.get("sessions", []), list):
+                L["sessions"] = []
+                fixes += 1
+        for k in list(d["timing"]):
+            v, bad = self._f(d["timing"][k], 0.05, 3.0, 0.4)
+            d["timing"][k] = v
+            fixes += bad
+        if "inv_names" in d:
+            for k in list(d["inv_names"]):
+                v = d["inv_names"][k]
+                if not (isinstance(v, str) or (isinstance(v, dict) and isinstance(v.get("n"), str))):
+                    del d["inv_names"][k]
+                    fixes += 1
+        return fixes
 
     # ---------------------------------------------------------------- reeling
     # how the app fights the tension, per rod (learned). Fractions of the bar; the red line is at 1.0.
@@ -98,8 +266,8 @@ class FishMemory:
     def _tidy(self, r):
         """Keep the zones in order: floor < resume < ease < release."""
         r["ease"] = round(min(r["ease"], r["release"] - 0.06), 3)
-        r["resume"] = min(r["resume"], r["ease"] - 0.04)
-        r["floor"] = min(r["floor"], r["resume"] - 0.12)
+        r["resume"] = round(min(r["resume"], r["ease"] - 0.04), 3)
+        r["floor"] = round(min(r["floor"], r["resume"] - 0.12), 3)
         r["hi"], r["lo"] = r["release"], r["resume"]
 
     def learn_overshoot(self, rod, amount):
@@ -351,7 +519,9 @@ class FishMemory:
         groups = [("Rare or better", lambda e: e.get("r") in ("Rare", "Epic", "Legendary", "Mythic", "Exotic"))]
         words = ["shark", "orca", "anglerfish", "jellyfish"]
         for w in keep_words or ():
-            if self._norm(w) and self._norm(w) not in [self._norm(x) for x in words]:
+            k = self._norm(w)
+            # skip a keep word that's already covered: "jelly" = Jellyfish, "angler" = Anglerfish (no duplicate cards)
+            if k and not any(k in self._norm(x) or self._norm(x) in k for x in words):
                 words.append(w)
         for w in words:
             k = self._norm(w)
@@ -406,6 +576,73 @@ class FishMemory:
         return {"total": total_n, "logged": len(log), "fishing_min": total_ft / 60, "groups": out,
                 "pace": self._pace(log), "generated": round(now)}
 
+    @staticmethod
+    def wilson(k, n, z=1.96):
+        """95% range for a rate seen k times in n tries (Wilson score interval) - honest about small samples."""
+        if n <= 0:
+            return 0.0, 0.0, 0.0
+        p = k / n
+        d = 1 + z * z / n
+        c = (p + z * z / (2 * n)) / d
+        h = z * ((p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5) / d
+        return p, max(0.0, c - h), min(1.0, c + h)
+
+    def analytics(self, now=None):
+        """
+        Numbers for the statistics page, worked out from the full catch log on this Mac:
+          land: share of fights won (caught vs got away) with a 95% range
+          per_hour: catches per hour of actual fishing time (all time) and over your last 50 catches
+          rarity: catches per rarity, hours: catches and fishing minutes for each hour of the day (so a rate per
+          hour can be shown, not just a count), days: the last 14 days, weights: per species
+        """
+        now = now or time.time()
+        log = list(self.data.get("catch_log", []))
+        L = self.data.get("life", {})
+        caught, escaped = int(L.get("caught", 0)), int(L.get("escaped", 0))
+        p, lo, hi = self.wilson(caught, caught + escaped)
+        secs = float(L.get("seconds", 0.0))
+        out = {"land": {"p": round(p, 4), "lo": round(lo, 4), "hi": round(hi, 4), "n": caught + escaped},
+               "per_hour": round(caught / (secs / 3600), 1) if secs > 60 else None, "recent_per_hour": None,
+               "rarity": {}, "hours": [[0, 0.0] for _ in range(24)], "days": [], "weights": {}}
+        for sp, f in self.data.get("fish", {}).items():
+            for r, n in (f.get("rarity") or {}).items():
+                out["rarity"][r] = out["rarity"].get(r, 0) + int(n)
+        # fishing time between catches, credited to the hour it happened in (gaps over 10 min = you weren't fishing)
+        day_n, day_m = {}, {}
+        for a, b in zip(log, log[1:]):
+            dt = b["ft"] - a["ft"]
+            hb = time.localtime(b["t"]).tm_hour
+            if 0 <= dt <= 600:
+                out["hours"][hb][1] += dt / 60
+                d = time.strftime("%Y-%m-%d", time.localtime(b["t"]))
+                day_m[d] = day_m.get(d, 0.0) + dt / 60
+        for e in log:
+            out["hours"][time.localtime(e["t"]).tm_hour][0] += 1
+            d = time.strftime("%Y-%m-%d", time.localtime(e["t"]))
+            day_n[d] = day_n.get(d, 0) + 1
+        out["hours"] = [[n, round(m, 1)] for n, m in out["hours"]]
+        for i in range(13, -1, -1):
+            d = time.strftime("%Y-%m-%d", time.localtime(now - i * 86400))
+            out["days"].append({"d": d, "n": day_n.get(d, 0), "min": round(day_m.get(d, 0.0), 1)})
+        tail = log[-51:]
+        if len(tail) >= 11:
+            span = sum(max(0, min(600, b["ft"] - a["ft"])) for a, b in zip(tail, tail[1:]))
+            if span > 60:
+                out["recent_per_hour"] = round((len(tail) - 1) / (span / 3600), 1)
+        w = {}
+        for e in log:
+            if e.get("lb") is not None:
+                w.setdefault(e["sp"], []).append(float(e["lb"]))
+        for sp, vals in w.items():
+            vals.sort()
+            n = len(vals)
+            med = vals[n // 2] if n % 2 else (vals[n // 2 - 1] + vals[n // 2]) / 2
+            out["weights"][sp] = {"avg": round(sum(vals) / n, 2), "med": round(med, 2), "max": vals[-1], "n": n}
+        if len(out["weights"]) > 60:
+            keep = sorted(out["weights"], key=lambda k: -out["weights"][k]["n"])[:60]
+            out["weights"] = {k: out["weights"][k] for k in keep}
+        return out
+
     def fish_chances(self, now=None):
         """
         Chance of catching each species, as a percentage of catches:
@@ -429,12 +666,41 @@ class FishMemory:
             n = int(fish.get(sp, {}).get("n", 0))
             share = n / total if total else 0.0
             now_p = (w_by.get(sp, 0.0) + k * share) / (den + k) if (den or total) else 0.0
+            _p, lo, hi = self.wilson(n, total)
             out.append({"species": sp, "count": n, "all_time": round(share, 4), "now": round(now_p, 4),
+                        "lo": round(lo, 4), "hi": round(hi, 4),
                         "best": fish.get(sp, {}).get("best"), "rarity": dict(fish.get(sp, {}).get("rarity", {})),
                         "one_in": round(1 / now_p) if now_p > 0 else None})
         out.sort(key=lambda r: (-r["now"], -r["count"], r["species"]))
+        # estimated time to the next one of each fish (50% chance within this many catches / minutes of fishing,
+        # at your recent pace) - top 40 fish, from the same careful per-catch estimate as the rare-fish cards
+        # (from the row's own chance, so the chance and the time always agree)
+        import math
+        now = now or time.time()
+        pace = self._pace(log)                      # catches per minute of fishing lately
+        for r in out:
+            p = r["now"]
+            if 0 < p < 1:
+                n50 = max(1, math.ceil(math.log(0.5) / math.log(1 - p)))
+                r["n50"] = n50
+                r["min50"] = round(n50 / pace, 1) if pace else None
+                r["eta_t"] = round(now + r["min50"] * 60) if r["min50"] is not None else None
         conf = "none" if not total else "low" if total < 40 else "medium" if total < 200 else "high"
         return {"total": total, "logged": len(log), "confidence": conf, "fish": out}
+
+    def next_keeper(self, keep_words, now=None):
+        """The next fish on your keep list, any kind: chance per catch, 50% within N catches / M minutes."""
+        log = list(self.data.get("catch_log", []))
+        if not log or not keep_words:
+            return None
+        cache = {}
+
+        def match(e):
+            sp = e.get("sp")
+            if sp not in cache:
+                cache[sp] = bool(self.keep(sp, keep_words, record=False))
+            return cache[sp]
+        return self._predict(log, match, now or time.time())
 
     @staticmethod
     def _pace(log):
@@ -506,21 +772,48 @@ class FishMemory:
         close = difflib.get_close_matches(sp, known, n=1, cutoff=0.82)
         return close[0] if close else sp[:60]
 
+    @classmethod
+    def _fuzzy_in(cls, kn, n, cut=0.8):
+        """Is keyword kn in text n, allowing a misread letter or two? (both already normalised)"""
+        if not kn or not n:
+            return False
+        if kn in n:
+            return True
+        if len(kn) < 4:
+            return False
+        import difflib
+        L = len(kn)
+        for w in (L - 1, L, L + 1):                  # a letter dropped / swapped / added by the text recognition
+            if w <= 0 or w > len(n):
+                continue
+            for i in range(0, len(n) - w + 1):
+                if difflib.SequenceMatcher(None, kn, n[i:i + w]).ratio() >= cut:
+                    return True
+        return False
+
     def keep(self, name, keywords, record=True):
-        """True = keep, False = drop, None = can't tell (unreadable: keep it to be safe)."""
+        """
+        True = keep, False = drop, None = can't tell (unreadable: keep it to be safe).
+        The keep list is checked against the WHOLE name as read (so words like 'Rare', 'Legendary' or 'Huge' on the
+        list work), the cleaned species and the species it was matched to - a fish is kept if any of them matches,
+        allowing for a misread letter or two. Dropping a fish you wanted is the one mistake to never make.
+        """
         sp = self.species_of(name)
         if not sp or len(self._norm(sp)) < 3:
             return None
-        n = self._norm(sp)
-        words = [self._norm(w) for w in sp.split()]
+        raw = re.sub(r"\(.*?\)", "", name or "")
+        unsnapped = re.sub(r"^(an?\s+)?((Tiny|Small|Medium|Large|Huge|Giant|Massive)\s+)?"
+                           r"((Common|Uncommon|Rare|Epic|Legendary|Mythic|Exotic)\s+)?", "", raw.strip(), flags=re.I)
+        texts = {self._norm(x) for x in (raw, sp, unsnapped) if x}
+        words = {self._norm(w) for x in (raw, sp, unsnapped) for w in (x or "").split()}
         import difflib
         verdict = False
         for k in keywords:
             kn = self._norm(k)
             if not kn:
                 continue
-            # a letter or two misread still counts (better to keep one fish too many than drop a shark)
-            if kn in n or any(difflib.SequenceMatcher(None, kn, w).ratio() >= 0.78 for w in words):
+            if any(self._fuzzy_in(kn, t) for t in texts) or \
+                    any(len(w) >= 3 and difflib.SequenceMatcher(None, kn, w).ratio() >= 0.78 for w in words):
                 verdict = True
                 break
         if not record:
@@ -575,12 +868,14 @@ class FishMemory:
             return False
         if not force and snap.get("updated", 0) <= self.data.get("_updated", 0):
             return False
+        incoming = json.loads(json.dumps(snap["fishing"]))
+        fixes = self.repair(incoming)                 # never take in broken values from the website copy
         with self.lock:
-            self.data = json.loads(json.dumps(snap["fishing"]))
-            for k, v in (("rods", {}), ("cast", {"holds": {}, "aims": {}, "waits": []}), ("fish", {}),
-                         ("manual", {"release": None, "press": None, "n": 0}), ("timing", {"inv_open": 0.6, "tip": 0.3})):
-                self.data.setdefault(k, v)
+            self.data = incoming
+        if fixes:
+            self.health.append(f"fixed {fixes} bad value(s) in the memory downloaded from the website")
         self.save(touch=False)
+        self.flush()
         return True
 
     def wipe(self):
@@ -606,31 +901,63 @@ class FishMemory:
         self.save(touch=False)
 
     def save(self, touch=True):
+        """Mark the memory as changed; it's written a few seconds later (grouped) and when the app closes."""
         with self.lock:
             if touch:
                 self.data["_updated"] = round(time.time(), 3)
+            self._dirty = True
+            if self._flush_t is None:
+                self._flush_t = threading.Timer(self.SAVE_DELAY, self.flush)
+                self._flush_t.daemon = True
+                self._flush_t.start()
+
+    def flush(self):
+        """Write the memory now (and a backup copy every 30 minutes)."""
+        with self.lock:
+            t, self._flush_t = self._flush_t, None
+            if t is not None:
+                t.cancel()
+            if not self._dirty:
+                return
+            self._dirty = False
             text = json.dumps(self.data, default=_plain)
+            now = time.time()
             try:
                 self.db.execute("INSERT OR REPLACE INTO memory (name, data, updated) VALUES ('fishing', ?, ?)",
-                                (text, time.time()))
+                                (text, now))
+                if now - self._last_backup > self.BACKUP_EVERY and self.data.get("fish") is not None:
+                    self.db.execute("INSERT OR REPLACE INTO memory (name, data, updated) VALUES ('fishing.bak', ?, ?)",
+                                    (text, now))
+                    self._last_backup = now
                 self.db.commit()
             except sqlite3.Error:
-                pass
+                self._dirty = True                    # try again next time
 
     # ---------------------------------------------------------------- fish in the inventory, by weight
     def inv_name(self, weight):
         """Name of the fish with this weight label that's in your inventory (read before), or None."""
-        return self.data.get("inv_names", {}).get(str(weight)) if weight else None
+        return self.inv_entry(weight)[0]
 
-    def set_inv_name(self, weight, name):
+    def set_inv_name(self, weight, name, source="tip"):
+        """Remember the name of the fish with this weight label, with when and how it was learned
+        ('catch' = from the catch notification, 'tip' = read from the pop-up)."""
         if not weight or not name:
             return
         with self.lock:
             d = self.data.setdefault("inv_names", {})
             d.pop(str(weight), None)
-            d[str(weight)] = name[:60]
+            d[str(weight)] = {"n": name[:60], "t": round(time.time()), "src": source}
             while len(d) > 300:                        # oldest first
                 d.pop(next(iter(d)))
+
+    def inv_entry(self, weight):
+        """(name, seconds since learned, source) or (None, None, None)."""
+        e = self.data.get("inv_names", {}).get(str(weight)) if weight else None
+        if isinstance(e, str):                        # (older memory: name only)
+            return e, 1e9, "tip"
+        if isinstance(e, dict) and isinstance(e.get("n"), str):
+            return e["n"], max(0.0, time.time() - float(e.get("t", 0))), e.get("src", "tip")
+        return None, None, None
 
     def forget_inv_name(self, weight):
         with self.lock:
@@ -688,26 +1015,91 @@ class FishMemory:
                              for g in rs["groups"]],
                     "rare_meta": {"pace": rs["pace"], "generated": rs["generated"], "logged": rs["logged"]},
                     "chances": self.fish_chances()["fish"][:60],
+                    "next_keeper": self.next_keeper(keep_words),
+                    "analytics": self.analytics(),
                     "rods": {k: {x: v.get(x) for x in ("catches", "escapes", "uses", "max")}
                              for k, v in self.data["rods"].items()}}
 
     # ---------------------------------------------------------------- rod durability
-    def rod_uses(self, rod, cur, mx):
-        """Record a reading of the rod's uses left (e.g. 80/100). Returns (cur, max, uses per catch, catches left)."""
+    def rod_uses(self, rod, cur, mx, confirm=False):
+        """
+        Record a reading of the rod's uses left (e.g. 80/100). Returns (cur, max, uses per catch, catches left,
+        trusted). A reading only counts if it makes sense: uses go DOWN, by about what the catches since the last
+        reading explain. A jump up (repaired / new rod), a different maximum, an unexpected drop or 0 has to be
+        read twice in a row (or with confirm=True after a re-read) before it's believed - one misread number never
+        stops fishing. Uses per catch = total uses spent / catches since the last repair (steadier than one step).
+        """
         r = self.rod(rod)
         with self.lock:
-            prev = r.get("uses")
-            if prev is not None and cur < prev and r.get("_c_at") is not None:
-                catches = max(1, r["catches"] - r["_c_at"])
-                per = (prev - cur) / catches
-                r["per_catch"] = round(per if r.get("per_catch") is None else r["per_catch"] * 0.7 + per * 0.3, 3)
+            prev, pmx = r.get("uses"), r.get("max")
+            per = r.get("per_catch") or 1.0
+            ok = True
+            if prev is not None:
+                since = max(0, r["catches"] - (r.get("_c_at") or r["catches"]))
+                allowed = max(2.0, (since + 1) * max(2.0, per * 2.5))
+                if pmx is not None and mx != pmx:
+                    ok = False                                      # different maximum: misread or another rod
+                elif cur > prev:
+                    ok = False                                      # repaired / new rod - or a misread
+                elif prev - cur > allowed:
+                    ok = False                                      # dropped more than the catches explain
+                elif cur == 0 and prev > per * 2 + 1:
+                    ok = False                                      # 'broken' out of nowhere
+            if not ok:
+                pend = r.get("_pending")
+                if confirm or (pend and pend[0] == cur and pend[1] == mx):
+                    ok = True                                       # seen twice: it's real
+                    if prev is not None and (cur > prev or mx != pmx):
+                        r["_hist"] = []                             # repaired / new rod: learn from here
+                else:
+                    r["_pending"] = [cur, mx]
+                    return prev, pmx, r.get("per_catch"), None if prev is None else int(prev / per), False
+            r.pop("_pending", None)
             if prev is None or cur != prev:
                 r["_c_at"] = r["catches"]
+            hist = [h for h in r.get("_hist", []) if isinstance(h, list) and len(h) == 2]
+            if not hist or hist[-1][1] != cur:
+                hist.append([r["catches"], cur])
+            r["_hist"] = hist[-40:]
+            h0, h1 = r["_hist"][0], r["_hist"][-1]
+            if h1[0] > h0[0] and h0[1] > h1[1]:
+                r["per_catch"] = round((h0[1] - h1[1]) / (h1[0] - h0[0]), 3)
             r["uses"], r["max"] = cur, mx
             per = r.get("per_catch") or 1.0
             left = int(cur / per) if per > 0 else None
         self.save()
-        return cur, mx, r.get("per_catch"), left
+        return cur, mx, r.get("per_catch"), left, True
+
+    def item_name(self, icon):
+        """Name of an inventory item learned from its picture (pointed at once before), or None."""
+        import fishing
+        for e in self.data.get("item_icons", []):
+            if isinstance(e, dict) and fishing.same_icon(e.get("v"), icon):
+                return e.get("n")
+        return None
+
+    def set_item_name(self, icon, name):
+        if not icon or not name:
+            return
+        import fishing
+        with self.lock:
+            lst = [e for e in self.data.get("item_icons", []) if isinstance(e, dict) and not fishing.same_icon(e.get("v"), icon)]
+            self.data["item_icons"] = (lst + [{"v": dict(icon), "n": str(name)[:40]}])[-60:]
+        self.save()
+
+    def add_rod_look(self, in_hand, vec):
+        """Remember what the rod's hotbar slot looks like with the rod in hand (True) or not (False)."""
+        if not vec:
+            return
+        with self.lock:
+            d = self.data.setdefault("rod_look", {"eq": [], "ne": []})
+            k = "eq" if in_hand else "ne"
+            d[k] = (d.get(k, []) + [list(vec)])[-24:]
+        self.save()
+
+    def rod_looks(self):
+        d = self.data.get("rod_look") or {}
+        return d.get("eq", []), d.get("ne", [])
 
     def counts(self):
         rods = self.data["rods"]

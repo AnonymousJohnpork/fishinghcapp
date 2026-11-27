@@ -40,6 +40,8 @@ class Learner:
                 self.data = json.load(f)
         except (OSError, ValueError):
             self.data = {}
+        if not isinstance(self.data, dict):
+            self.data = {}
         self._dirty_t = 0
         self._man = None          # manual-driving tracker
         self._auto = {}           # app-driving tracker

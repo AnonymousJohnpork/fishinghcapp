@@ -43,7 +43,7 @@ def make_road(segs):
 
 def run(path, name, P, HZ=30):
     mod, held, log = load(path, name)
-    import hud, session as S
+    import session as S
     mod.time.sleep=lambda x:None; mod.beep=lambda *a:None
     class A: pass
     app=A(); app.cfg=mod.load_json('/x', mod.DEFAULT_CONFIG); app.preview_visible=False

@@ -4,6 +4,15 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.6.18 (2026-11-27): Smarter inventory, rod, players, overlay
+- Memory checked and repaired on every start (damaged memory restored from backup, no crash on a damaged database); settings saved all-or-nothing
+- Tension colour read from the bar's left end - works in dim light; readings about 4x faster
+- Keep-list fish are never dropped by a guessed name (shared weight labels, stale pop-ups, 'Rare' on the list)
+- Keep one Box of Batteries / PVC Pipe / Tape / Fertilizer: items recognised by their picture, the best copy kept
+- Rod: durability read from the rod's own slot (misreads ignored); won't cast without the rod in hand, alert if it's unequipped
+- Smart boat storage, smarter nearby-player alerts (team-coloured name tags, scenery ignored), overboard watch tuned on real screens
+- On-screen statistics while fishing; 'next likely in' times for every fish and your keep list; lower CPU use
+
 ### vA1.6.17 (2026-11-22): Telegram finds you reliably
 - Connect opens your bot with a personal Start link and listens for up to 2 minutes - no second Connect needed
 - Any message you send the bot counts; a webhook blocking it is removed; says what Telegram returned if it can't find you
@@ -316,6 +325,11 @@ The website shows this from `changelog.json`, which is the source of truth.
 - Finds the HUD in fullscreen or windowed mode; route profiles with per-route tuning
 
 ## Website
+
+### Web.1.3.04 (2026-11-27): Dark dashboard
+- New dark statistics dashboard with a sidebar; live readings and session catches kept
+- Statistics update after every catch; next keeper / next shark / best hour; 'Next likely' column
+- New low-key logo; lighter page (about 3 MB of memory, slower polling in the background)
 
 ### Web.1.3.03 (2026-11-22): Fish chances, cleaner home page
 - All-time fish table: Chance next, 1 in and All-time share columns

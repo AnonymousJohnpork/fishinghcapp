@@ -482,6 +482,30 @@ class Telegram(threading.Thread):
             time.sleep(1.05)                 # Telegram: about one message a second per chat
 
 
+def new_agg():
+    """This session's statistics: catches, per rarity / species, kept, dropped, best fish, catches per 5 minutes."""
+    return {"n": 0, "rar": {}, "sp": {}, "kept": 0, "dropped": 0, "best": None, "tl": []}
+
+
+_SIZES = r"(?:Tiny|Small|Medium|Large|Huge|Giant|Massive)"
+_RARS = ("Common", "Uncommon", "Rare", "Epic", "Legendary", "Mythic", "Exotic")
+
+
+def parse_fish(name):
+    """'Medium Common Atlantic Menhaden (0.7lb)' -> ('Common', 0.7, 'Atlantic Menhaden')."""
+    name = name or ""
+    m = re.search(r"\b(" + "|".join(_RARS) + r")\b", name, re.I)
+    rar = m.group(1).title() if m else None
+    w = re.search(r"\(\s*([\d.]+)\s*lb", name)
+    try:
+        lb = float(w.group(1)) if w else None
+    except ValueError:
+        lb = None
+    sp = re.sub(r"\(.*?\)", "", name).strip()
+    sp = re.sub(r"^(an?\s+)?(" + _SIZES + r"\s+)?((" + "|".join(_RARS) + r")\s+)?", "", sp, flags=re.I).strip()
+    return rar, lb, (sp[:60] or None)
+
+
 # ------------------------------------------------------------------ session
 class Session:
     def __init__(self, data_dir, web_dir, relay=DEFAULT_RELAY, push=True, app_version="", claim=None, live=None):
@@ -603,6 +627,7 @@ class Session:
         self.key = derive_key(self.code) if AESGCM else None
         self.started = time.time()
         self.trips, self.events, self.catches = [], [], []
+        self.agg = new_agg()
         self.event("Session started", "Your session is live.", tags=["green_circle"])
         return self.code
 
@@ -623,11 +648,36 @@ class Session:
                 "distance": sum(t.get("distance") or 0 for t in self.trips)}
 
     def add_catch(self, name, kept=None):
-        """A fish was caught (shown in the phone dashboard's catch list)."""
-        c = {"t": round(time.time()), "name": _txt(name or "a fish", 60),
+        """A fish was caught (shown in the phone dashboard's catch list and session statistics)."""
+        now = time.time()
+        c = {"t": round(now), "name": _txt(name or "a fish", 60),
              "kept": None if kept is None else bool(kept)}
+        rar, lb, sp = parse_fish(c["name"])
+        if rar:
+            c["r"] = rar
+        if lb is not None:
+            c["lb"] = lb
         with self.lock:
             self.catches = (getattr(self, "catches", []) + [c])[-50:]
+            a = getattr(self, "agg", None) or new_agg()
+            self.agg = a
+            a["n"] += 1
+            if rar:
+                a["rar"][rar] = a["rar"].get(rar, 0) + 1
+            if sp:
+                a["sp"][sp] = a["sp"].get(sp, 0) + 1
+                if len(a["sp"]) > 40:                       # keep the 40 most caught
+                    a["sp"] = dict(sorted(a["sp"].items(), key=lambda kv: -kv[1])[:40])
+            if kept is True:
+                a["kept"] += 1
+            elif kept is False:
+                a["dropped"] += 1
+            if lb is not None and (a["best"] is None or lb > a["best"]["lb"]):
+                a["best"] = {"name": c["name"], "lb": lb, "t": c["t"]}
+            b = int(max(0, now - (self.started or now)) // 300)     # catches per 5 minutes of the session
+            if b < 288:
+                a["tl"] += [0] * (b + 1 - len(a["tl"]))
+                a["tl"][b] += 1
         self.snapshot()
 
     def add_trip(self, trip):
@@ -654,6 +704,7 @@ class Session:
             "last_fish": _txt(kw.get("last_fish"), 60), "inv_used": _num(kw.get("inv_used"), 0, 0, 1e6),
             "inv_total": _num(kw.get("inv_total"), 0, 0, 1e6), "tension": _num(kw.get("tension"), 2, 0, 2),
             "progress": _num(kw.get("progress"), 2, 0, 2),
+            "mood": kw.get("mood") if kw.get("mood") in ("reel", "warn", "run") else None,
         }
         with self.lock:
             self.live = allowed
@@ -733,15 +784,17 @@ class Session:
             return {"v": 1, "app": self.app_version, "started": _num(self.started, 0, 0, 1e11), "now": round(time.time()),
                     "ended": ended or not self.active, "summary": {k: _num(v, 1) for k, v in self.summary().items()},
                     "live": dict(self.live), "trips": [clean_trip(t) for t in self.trips[-30:]],
-                    "events": list(self.events[-20:]), "catches": list(getattr(self, "catches", [])[-30:])}
+                    "events": list(self.events[-20:]), "catches": list(getattr(self, "catches", [])[-30:]),
+                    "agg": json.loads(json.dumps(getattr(self, "agg", None) or new_agg())),
+                    "stats_t": getattr(self, "stats_t", 0)}
 
     def snapshot(self, ended=False, relay=True):
         """Encrypted session state to the dashboard: to your website (every few seconds) and, less often, to the
         ntfy relay as a fallback."""
         if self.code and self.key:
             st = self.state(ended)
-            st["trips"], st["events"] = st["trips"][-10:], st["events"][-8:]
-            st["catches"] = st.get("catches", [])[-8:]
+            st["trips"], st["events"] = st["trips"][-10:], st["events"][-10:]
+            st["catches"] = st.get("catches", [])[-30:]
             blob = encrypt(self.key, st)
             if self.live_put:
                 self._live_blob = (self.fingerprint(self.code), self.owner_hash(), blob)
@@ -750,11 +803,37 @@ class Session:
                 self._last_snapshot = time.time()
                 self.pub.send(data_topic(self.code), blob, kind=Publisher.DATA)
 
+    def push_stats(self, obj):
+        """
+        Your all-time statistics, sent to your website straight after a catch (encrypted with your code) so the
+        dashboard's statistics are live. Only the newest copy is kept; the dashboard fetches it only when it changed.
+        """
+        if not (self.code and self.key and self.live_put):
+            return
+        obj = dict(obj)
+        obj["updated"] = round(time.time(), 1)
+        blob = encrypt(self.key, obj)
+        if blob and len(blob) < 120000:
+            self._stats_blob = (self.fingerprint(self.code), self.owner_hash(), blob, obj["updated"])
+            self._live_ev.set()
+
     def _live_loop(self):
-        """Sends the newest snapshot to your website (at most one at a time, never blocks the app)."""
+        """Sends the newest snapshot (and stats) to your website, one at a time, never blocking the app."""
         while True:
             self._live_ev.wait()
             self._live_ev.clear()
+            stats, self._stats_blob = getattr(self, "_stats_blob", None), None
+            if stats:
+                try:
+                    ok, _why = self.live_put(*stats[:3], slot="stats")
+                except TypeError:                 # very old website helper without slots
+                    ok = False
+                except Exception:  # noqa: BLE001
+                    ok = False
+                if ok:
+                    self.stats_t = stats[3]
+                    self.snapshot()               # tell the dashboard there are new stats
+                time.sleep(1.0)
             item, self._live_blob = self._live_blob, None
             if not item:
                 continue
