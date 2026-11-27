@@ -1143,6 +1143,13 @@ if core is not None:                       # the boat storage trip with a script
                 and fs["keys"].count(core.KEYCODES["F"]) == 1
                 and not [c for c in fs["keys"] if c in (core.KEYCODES["W"], core.KEYCODES["A"], core.KEYCODES["S"],
                                                         core.KEYCODES["D"])])]
+    fs.update(polls=0, delay=5)
+    book.current = lambda: book.get(fb["id"])
+    bio2._ui_closed_t = 0
+    bio2._ui_cooldown()
+    book.current = _cur
+    checks.append(("storage in reach: the inventory key waits until 'View Inventory' shows (game ready)",
+                   fs["polls"] > 5))
 
 # ---- 'Moderation!' notification cards (2026-11-27 screenshots)
 import modcards as MC  # noqa: E402

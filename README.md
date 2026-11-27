@@ -99,7 +99,7 @@ To run your own instead, install [ntfy](https://docs.ntfy.sh/install/) on your p
 
 | Part | Version | Where it's set |
 |---|---|---|
-| Mac app | **vA1.6.18.5** | `APP_VERSION` in `app/hc_driver.py` |
+| Mac app | **vA1.6.18.6** | `APP_VERSION` in `app/hc_driver.py` |
 | Website | **Web.1.3.05** | `WEB_VERSION` in `web/app.js` |
 
 The changelog lives in **`web/changelog.json`**. The website shows it in its *Changelog* panel. When a Mac app

@@ -65,7 +65,7 @@ def load_modules():
     import route_memory as _route_memory
     learn, route_memory = _learn, _route_memory
 
-APP_VERSION = "vA1.6.18.5"
+APP_VERSION = "vA1.6.18.6"
 RELEASE_STAGE = "Alpha"          # shown next to the version; APP_VERSION itself stays plain for update checks
 APP_LABEL = f"{APP_VERSION} {RELEASE_STAGE}"
 
@@ -886,10 +886,12 @@ class FishIO:
                 lines = self._ocr_region(self.INV_AREA, 1.5)
                 if any(re.search(r"units?\s*used", t, re.I) for t, _ in lines):
                     break
-                if not pressed_again and time.time() - t0 > 2.0:            # G was swallowed: one more press
+                if not pressed_again and time.time() - t0 > 1.5 and \
+                        (self._prompt_on() if self._storage_in_reach() else time.time() - t0 > 2.5):
+                    # G was swallowed ('View Inventory' showing again = no window open): one more press
                     pressed_again = True
                     self._key(self.code("inventory"))
-                    self._inv_log("inventory: didn't open in 2 s - pressed G once more")
+                    self._inv_log("inventory: didn't open - pressed G once more")
                 time.sleep(0.06)
             opened = time.time() - t0
             used = [(b[0], b, int(m.group(1))) for t, b in lines
@@ -978,9 +980,41 @@ class FishIO:
             self._key(self.code("inventory"))                              # G = close inventory
             self._ui_closed_t = time.time()
 
+    PROMPT_AREA = (0.1, 0.3, 0.9, 0.95)
+
+    def _prompt_on(self):
+        """Is 'View Inventory [F]' on screen? (It only shows while no game window is open and the game is ready
+        for the next one.)"""
+        import boats
+        return boats.prompt_seen(self._ocr_region(self.PROMPT_AREA, 1.5)) is not None
+
+    def _storage_in_reach(self):
+        book = getattr(self.app, "boats", None)
+        boat = book.current() if book else None
+        return bool(boat and boat.get("reach"))
+
+    def _wait_prompt(self, limit=6.0, still_ok=lambda: True):
+        """Wait (looking only) until 'View Inventory [F]' shows. True if it did."""
+        t0 = time.time()
+        while time.time() - t0 < limit and still_ok():
+            if self._prompt_on():
+                return True
+            time.sleep(0.1)
+        return False
+
     def _ui_cooldown(self):
-        """Wait out the game's short delay after a window (inventory / storage) closed before another opens -
-        learned: the shortest wait that works, longer after a miss."""
+        """
+        Before opening a window: when the boat storage is in reach, wait until 'View Inventory [F]' shows - the
+        game is ready for the next window only then (right after the inventory or storage closed it ignores keys).
+        Otherwise wait out the learned delay after the last window closed.
+        """
+        if self._storage_in_reach():
+            miss = getattr(self, "_prompt_miss", 0)      # not showing from where you stand: don't wait every time
+            ok = self._wait_prompt(5.0 if miss < 2 else 0.8)
+            self._prompt_miss = 0 if ok else miss + 1
+            self._inv_log("ui: 'View Inventory' " + ("showing - ready" if ok else "not seen - going ahead"))
+            if ok:
+                return
         mem = getattr(self.app, "fish_mem", None)
         gap = mem.timing("ui_gap") if mem else 0.5
         left = getattr(self, "_ui_closed_t", 0) + gap - time.time()
@@ -1261,11 +1295,16 @@ class FishIO:
                 return out
             self._key(self.code("interact"))                                       # F = View Inventory
             st, t0 = None, time.time()
-            while time.time() - t0 < 3.5:                                         # (pressed once - wait for it)
+            f_again = False
+            while time.time() - t0 < 4.0:
                 time.sleep(0.12)
                 st = self._storage()
                 if st["open"]:
                     break
+                if not f_again and time.time() - t0 > 1.5 and self._prompt_on():
+                    f_again = True                         # F was swallowed (prompt still up, nothing open): again
+                    self._key(self.code("interact"))
+                    self._inv_log("boat: storage didn't open - pressed F once more (prompt still showing)")
             if not st or not st["open"]:
                 out["note"] = f"The {boat['name']} storage didn't open after pressing {key_name(self.app.cfg, 'interact')}"
                 self._inv_log("boat:", out["note"])
@@ -1455,6 +1494,7 @@ class FishIO:
             return None
         import re
         win = hud.window_bounds()
+        self._ui_cooldown()
         self._key(self.code("inventory"))                                          # G = open inventory
         try:
             for _ in range(4):                                                     # give the window time to open
@@ -1475,6 +1515,7 @@ class FishIO:
         finally:
             time.sleep(0.1)
             self._key(self.code("inventory"))                                      # G = close it
+            self._ui_closed_t = time.time()
 
 
 class ModWatch(threading.Thread):

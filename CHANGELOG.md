@@ -4,6 +4,11 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.6.18.6 (2026-11-27): Patch Note #6: wait for 'View Inventory' before opening anything
+- With the boat storage in reach, the app waits until 'View Inventory [F]' shows before pressing the inventory key (G) - the game is only ready for the next window then - including right after the storage or inventory closed
+- G or F swallowed anyway: pressed once more only while 'View Inventory' is showing again (= nothing is open), so a late-opening window is never closed by a second press
+- If 'View Inventory' can't be seen from where you stand, it stops waiting for it after two tries (no slow-down)
+
 ### vA1.6.18.5 (2026-11-27): Patch Note #5: storage waits for 'View Inventory', quicker moves
 - After the inventory closes the app waits for 'View Inventory [F]' to show again before pressing F (looking only - F is never pressed early, and in reach you're never moved); it learns how long the game takes
 - The inventory key (G) waits out the game's short delay after a window closes; if G is still swallowed it's pressed once more after 2 s
