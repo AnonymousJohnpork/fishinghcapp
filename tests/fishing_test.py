@@ -1062,7 +1062,8 @@ if core is not None:                       # the boat storage trip with a script
             L += [(k, (x, y, x + 38, y + 9)) for k, (x, y) in fs["boat"].items()]
             return L
         if frac == (0.1, 0.3, 0.9, 0.95):
-            return [("View Inventory F", (450, 380, 530, 392))]
+            fs["polls"] = fs.get("polls", 0) + 1         # the prompt comes back a moment after the inventory closed
+            return [("View Inventory F", (450, 380, 530, 392))] if fs["polls"] > fs.get("delay", 0) else []
         mx, my = fs["mouse"]
         for k, (x, y) in fs["mine"].items():
             if abs(mx - (x + 19 - 9 * 0.6)) < 3 and abs(my - (y + 9 + 9 * 1.2)) < 3:
@@ -1075,6 +1076,9 @@ if core is not None:                       # the boat storage trip with a script
                 return
             fs["keys"].append(code)
             if code == core.KEYCODES["F"]:
+                if fs.get("polls", 0) <= fs.get("delay", 0):
+                    fs["early_f"] = fs.get("early_f", 0) + 1      # pressed before the prompt showed: ignored
+                    return
                 fs["open"] = True
             elif code == core.KEYCODES["T"] and fs["open"]:
                 for k in list(fs["sel"]):
@@ -1128,6 +1132,17 @@ if core is not None:                       # the boat storage trip with a script
     checks += [("in reach: two keepers moved with ONE press of T, the menhaden stays and is never clicked",
                 sorted(fr2["moved"]) == ["Huge Rare Great White Shark", "Huge Rare White Shark"]
                 and fs["keys"].count(core.KEYCODES["T"]) == 1 and set(fs["mine"]) == {"1.1lb"} and not fs["open"])]
+
+    # the prompt only shows ~1 s after the inventory closed: wait for it, press F once, never step
+    fs.update(open=False, sel=set(), mine={"366.5lb": (262, 205)}, boat={}, used=72, keys=[], polls=0, delay=8, early_f=0)
+    book.current = lambda: book.get(fb["id"])
+    fr3 = bio2.store_on_boat(lambda n: bool(n and m3.keep(n, ["shark"], record=False)))
+    book.current = _cur
+    checks += [("in reach: waits for 'View Inventory' after the inventory closes - F pressed once, only when it shows, "
+                "no stepping", fr3["moved"] == ["Huge Rare White Shark"] and fs["early_f"] == 0
+                and fs["keys"].count(core.KEYCODES["F"]) == 1
+                and not [c for c in fs["keys"] if c in (core.KEYCODES["W"], core.KEYCODES["A"], core.KEYCODES["S"],
+                                                        core.KEYCODES["D"])])]
 
 # ---- 'Moderation!' notification cards (2026-11-27 screenshots)
 import modcards as MC  # noqa: E402

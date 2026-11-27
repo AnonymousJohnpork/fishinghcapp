@@ -4,6 +4,11 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.6.18.5 (2026-11-27): Patch Note #5: storage waits for 'View Inventory', quicker moves
+- After the inventory closes the app waits for 'View Inventory [F]' to show again before pressing F (looking only - F is never pressed early, and in reach you're never moved); it learns how long the game takes
+- The inventory key (G) waits out the game's short delay after a window closes; if G is still swallowed it's pressed once more after 2 s
+- Faster: the storage window's text is read once instead of twice, closing the storage and waiting for windows is checked every 0.1 s instead of fixed waits
+
 ### vA1.6.18.4 (2026-11-27): Patch Note #4: floating panel, rod equip, faster storage and drops
 - The small panel is now a floating panel that macOS allows over a full-screen game, and clicking its buttons doesn't switch you away from Roblox (same for the on-screen statistics)
 - Drag-to-move and resize removed from the small panel: Settings > Small panel picks its corner (top/bottom, left/right) and size (Small / Medium / Large)

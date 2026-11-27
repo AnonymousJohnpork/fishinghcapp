@@ -65,7 +65,7 @@ def load_modules():
     import route_memory as _route_memory
     learn, route_memory = _learn, _route_memory
 
-APP_VERSION = "vA1.6.18.4"
+APP_VERSION = "vA1.6.18.5"
 RELEASE_STAGE = "Alpha"          # shown next to the version; APP_VERSION itself stays plain for update checks
 APP_LABEL = f"{APP_VERSION} {RELEASE_STAGE}"
 
@@ -874,16 +874,22 @@ class FishIO:
         if mem and weight and name:
             mem.set_inv_name(fishing.weight_of(weight), name, source="catch")   # the fish just caught
         t_start = time.time()
+        self._ui_cooldown()                    # the game ignores G for a moment after another window closed
         self._key(self.code("inventory"))                                   # G = open inventory
         t0 = time.time()
         try:
             lines = []
             first_wait = mem.timing("inv_open") if mem else 0.4
             time.sleep(max(0.05, first_wait * 0.8))
-            while time.time() - t0 < 2.5:                                   # poll until it's open
+            pressed_again = False
+            while time.time() - t0 < 4.0:                                   # poll until it's open
                 lines = self._ocr_region(self.INV_AREA, 1.5)
                 if any(re.search(r"units?\s*used", t, re.I) for t, _ in lines):
                     break
+                if not pressed_again and time.time() - t0 > 2.0:            # G was swallowed: one more press
+                    pressed_again = True
+                    self._key(self.code("inventory"))
+                    self._inv_log("inventory: didn't open in 2 s - pressed G once more")
                 time.sleep(0.06)
             opened = time.time() - t0
             used = [(b[0], b, int(m.group(1))) for t, b in lines
@@ -970,6 +976,16 @@ class FishIO:
         finally:
             time.sleep(0.05)
             self._key(self.code("inventory"))                              # G = close inventory
+            self._ui_closed_t = time.time()
+
+    def _ui_cooldown(self):
+        """Wait out the game's short delay after a window (inventory / storage) closed before another opens -
+        learned: the shortest wait that works, longer after a miss."""
+        mem = getattr(self.app, "fish_mem", None)
+        gap = mem.timing("ui_gap") if mem else 0.5
+        left = getattr(self, "_ui_closed_t", 0) + gap - time.time()
+        if left > 0:
+            time.sleep(min(left, 2.0))
 
     @staticmethod
     def _selected(lines):
@@ -1162,7 +1178,10 @@ class FishIO:
     def _storage(self):
         import boats
         import fishing
-        return boats.parse_storage(self._ocr_region(self.STORE_AREA, 2.0), fishing.find_fish_items)
+        lines = self._ocr_region(self.STORE_AREA, 2.0)
+        st = boats.parse_storage(lines, fishing.find_fish_items)
+        st["lines"] = lines
+        return st
 
     def store_on_boat(self, decide, still_ok=lambda: True):
         """
@@ -1205,15 +1224,22 @@ class FishIO:
                     return out
                 time.sleep(0.3)
             seen, blocker = None, None
-            if boat.get("reach"):                          # in reach: give the prompt a moment before any stepping
-                t0 = time.time()
-                while time.time() - t0 < 1.5 and still_ok():
-                    lines = self._ocr_region((0.1, 0.3, 0.9, 0.95), 1.5)
-                    seen = boats.prompt_seen(lines)
-                    if seen:
-                        break
-                    time.sleep(0.25)
-            nudges = [] if seen else ([], [["W"], 0.12], [["S"], 0.24], [["W"], 0.12], [["A"], 0.12], [["D"], 0.24],
+            # 'View Inventory [F]' only comes back a moment after the inventory closed: WAIT for it (looking only -
+            # F is never pressed before it shows, and in reach you're never moved)
+            t0 = time.time()
+            limit = 6.0 if boat.get("reach") else 2.5
+            while time.time() - t0 < limit and still_ok():
+                lines = self._ocr_region((0.1, 0.3, 0.9, 0.95), 1.5)
+                seen = boats.prompt_seen(lines)
+                if seen:
+                    break
+                time.sleep(0.12)
+            if seen and mem:
+                since = time.time() - getattr(self, "_ui_closed_t", time.time())
+                if 0 < since < 8:
+                    mem.learn_timing("ui_gap", min(1.5, since), ok=True)
+            self._inv_log(f"boat: prompt after {time.time() - t0:.1f}s" if seen else "boat: prompt not seen yet")
+            nudges = [] if seen or boat.get("reach") else ([], [["W"], 0.12], [["S"], 0.24], [["W"], 0.12], [["A"], 0.12], [["D"], 0.24],
                                       [["A"], 0.12])
             for nudge in nudges:
                 if not still_ok():
@@ -1235,8 +1261,8 @@ class FishIO:
                 return out
             self._key(self.code("interact"))                                       # F = View Inventory
             st, t0 = None, time.time()
-            while time.time() - t0 < 2.5:
-                time.sleep(0.2)
+            while time.time() - t0 < 3.5:                                         # (pressed once - wait for it)
+                time.sleep(0.12)
                 st = self._storage()
                 if st["open"]:
                     break
@@ -1246,7 +1272,7 @@ class FishIO:
                 return out
             out.update(kind=st["kind"], yours=st["yours"], boat=st["boat"])
             book.update(boat["id"], kind=st["kind"], prompt=list(seen))
-            static = self._ocr_region(self.STORE_AREA, 2.0)
+            static = st.get("lines") or self._ocr_region(self.STORE_AREA, 2.0)     # labels before any hovering
             win = hud.window_bounds()
             rest = (st["split"] - 60, win[1] + win[3] * 0.80)                      # empty spot: mouse out of the way
             # click the fish, then T (transfer) - what you do by hand; drag / click / double-click are fallbacks
@@ -1403,6 +1429,7 @@ class FishIO:
             lines = self._ocr_region(self.STORE_AREA, 2.0)
             st = boats.parse_storage(lines, fishing.find_fish_items)
             if not st["open"]:
+                self._ui_closed_t = time.time()
                 return True
             spot = boats.close_spot(lines, st) if attempt < 2 else None
             if spot:
@@ -1410,9 +1437,12 @@ class FishIO:
                 self._inv_log("boat: closing with the X at", [round(v) for v in spot])
             else:
                 self._key(self.code("interact"))
-            time.sleep(0.35)
-            if not self._storage()["open"]:
-                return True
+            t0 = time.time()
+            while time.time() - t0 < 0.8:
+                time.sleep(0.1)
+                if not self._storage()["open"]:
+                    self._ui_closed_t = time.time()
+                    return True
         return False
 
     def read_boat_storage(self):
