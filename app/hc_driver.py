@@ -65,7 +65,7 @@ def load_modules():
     import route_memory as _route_memory
     learn, route_memory = _learn, _route_memory
 
-APP_VERSION = "vA1.6.18.6"
+APP_VERSION = "vA1.6.18.7"
 RELEASE_STAGE = "Alpha"          # shown next to the version; APP_VERSION itself stays plain for update checks
 APP_LABEL = f"{APP_VERSION} {RELEASE_STAGE}"
 
@@ -792,8 +792,13 @@ class FishIO:
         reg = hud.frame_region(win, frac)
         img = hud.grab_pts(self._sct(), reg, scale)
         sx, sy = reg[2] / max(1, img.shape[1]), reg[3] / max(1, img.shape[0])
-        return [(t, (reg[0] + b[0] * sx, reg[1] + b[1] * sy, reg[0] + b[2] * sx, reg[1] + b[3] * sy))
-                for t, b in hud.ocr_lines(img, upscale=1, fast=fast)]
+        out = [(t, (reg[0] + b[0] * sx, reg[1] + b[1] * sy, reg[0] + b[2] * sx, reg[1] + b[3] * sy))
+               for t, b in hud.ocr_lines(img, upscale=1, fast=fast)]
+        own = getattr(self.app, "own_rects", None) or []           # the app's own panel / statistics on top of the
+        if own:                                                    # game: their text is never the game's
+            out = [(t, b) for t, b in out if not any(x <= (b[0] + b[2]) / 2 <= x + w and y <= (b[1] + b[3]) / 2 <= y + h
+                                                     for x, y, w, h in own)]
+        return out
 
     def _inv_log(self, *parts):
         """Step-by-step log of the inventory sorting (inventory.log in the app's folder, kept small)."""
@@ -950,6 +955,12 @@ class FishIO:
                     mouse_move(hx, hy)
                     hovered += 1
                     nm = self._read_tip(hx, hy, static, mem, weight=w)
+                    if nm and mem and not mem.is_fish_name(nm):             # 'Search', 'Stop ()', 'Fish caught!'...
+                        self._inv_log(f"item {t_}: read {nm!r} - not a fish name, reading again")
+                        time.sleep(0.15)
+                        nm = self._read_tip(hx, hy, static, mem, weight=w)
+                        if nm and not mem.is_fish_name(nm):
+                            nm = None                                      # unreadable = kept, never dropped
                     if nm and mem and same_w == 1:
                         mem.set_inv_name(w, nm)
                 verdict = judge(nm, first) if nm else None
@@ -1332,6 +1343,8 @@ class FishIO:
                     if not name:
                         mouse_move(hx, hy)
                         name = self._read_tip(hx, hy, static, mem, weight=w)
+                        if name and mem and not mem.is_fish_name(name):
+                            name = None
                         if name and mem and same_w == 1:
                             mem.set_inv_name(w, name)
                     if decide(name):
@@ -1392,6 +1405,8 @@ class FishIO:
                 if not name:
                     mouse_move(hx, hy)
                     name = self._read_tip(hx, hy, static, mem, weight=w)
+                    if name and mem and not mem.is_fish_name(name):
+                        name = None
                     if name and mem and same_w == 1:
                         mem.set_inv_name(w, name)
                 if not decide(name):

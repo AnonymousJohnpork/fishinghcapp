@@ -295,7 +295,9 @@ class FishMemory:
                 r["pushes"] = (r.get("pushes", []) + [st["push"]])[-60:]
         hit_red = st.get("hit_red", 0) > 0 or peak >= 0.95
         close = peak >= 0.86
-        slack = st.get("slack", 0) > 0 or (st.get("low") is not None and st["low"] <= 0.05)
+        # real slack: the line went loose for a while mid-fight (a single 0 reading is noise)
+        slack = st.get("slack", 0) >= 3 or (st.get("low") is not None and st["low"] <= 0.02 and st.get("slack", 0) >= 1)
+        roomy = peak < r["release"] - 0.12          # never got near the top of its zone: room to push harder
         lesson = None
         with self.lock:
             if landed:
@@ -308,10 +310,13 @@ class FishMemory:
                     self._nudge(r, "lead", 0.02)
                     lesson = f"caught, but tension reached {peak * 100:.0f}% - letting go a bit earlier"
                 elif slack:
-                    self._nudge(r, "ease", 0.01)
+                    self._nudge(r, "ease", 0.015 if roomy else 0.01)
                     self._nudge(r, "resume", 0.02)
                     self._nudge(r, "floor", 0.02)
-                    lesson = "caught, but tension dropped to almost 0 - reeling again sooner"
+                    if roomy:                                    # (otherwise resume is capped under ease and
+                        self._nudge(r, "release", 0.01)          # the same lesson repeats forever)
+                    lesson = "caught, but the line went slack mid-fight - reeling again sooner" + \
+                        (" and a little harder" if roomy else "")
                 elif r["streak"] >= 2:
                     self._nudge(r, "release", 0.01)              # clean: creep towards faster catches
                     self._nudge(r, "ease", 0.01)
@@ -324,6 +329,8 @@ class FishMemory:
                 r["escapes"] += 1
                 r["streak"] = 0
                 if slack and not hit_red:
+                    if roomy:
+                        self._nudge(r, "release", 0.02)
                     self._nudge(r, "ease", 0.03)                 # (room for the higher resume point)
                     self._nudge(r, "resume", 0.05)
                     self._nudge(r, "floor", 0.05)
@@ -478,6 +485,8 @@ class FishMemory:
         lb = float(m.group(1)) if m else None
         species = self.species_of(name) or name.strip()[:60]
         rarity = self.rarity_of(name)
+        zm = re.search(r"\b(Tiny|Small|Medium|Large|Huge|Giant|Massive)\b", name, re.I)
+        size = zm.group(1).title() if zm else None
         with self.lock:
             f = self.data["fish"].setdefault(species, {"n": 0, "best": None})
             f["n"] += 1
@@ -488,7 +497,7 @@ class FishMemory:
             L = self.data.setdefault("life", {"seconds": 0.0, "caught": 0, "escaped": 0, "sessions": []})
             # catch log for the statistics: when, what, how rare, and how much fishing time had passed
             self.data["catch_log"] = (self.data.get("catch_log", []) + [
-                {"t": round(time.time()), "sp": species, "r": rarity, "lb": lb,
+                {"t": round(time.time()), "sp": species, "r": rarity, "z": size, "lb": lb,
                  "ft": round(L.get("seconds", 0.0)), "n": int(L.get("caught", 0))}])[-4000:]
         self.save()
 
@@ -643,7 +652,90 @@ class FishMemory:
             out["weights"] = {k: out["weights"][k] for k in keep}
         return out
 
-    def fish_chances(self, now=None):
+    HALF_LIFE = 150                                   # catches: recent ones count more (your spot / rod / bait now)
+
+    def _weights(self, log):
+        """Recency weight of each catch (newest = 1, halves every HALF_LIFE catches) and the effective sample size
+        (how many 'full' catches the weighted data is worth - used for honest ranges)."""
+        n = len(log)
+        w = [0.5 ** ((n - 1 - i) / self.HALF_LIFE) for i in range(n)]
+        s1, s2 = sum(w), sum(x * x for x in w)
+        return w, (s1 * s1 / s2) if s2 else 0.0
+
+    def rarity_odds(self, log=None):
+        """
+        The game rolls the RARITY first (Common / Uncommon / Rare / Epic / Legendary...), then which fish of that
+        rarity. Rarity tiers have far more catches each than single fish, so their chances are measured much more
+        precisely - and every fish's chance is built from them. Per tier: chance next catch (recency-weighted, with
+        a gentle prior), a 95% range, 1 in N, and how many catches until it's 50% / 90% likely.
+        """
+        import math
+        log = list(self.data.get("catch_log", [])) if log is None else log
+        rows = [e for e in log if e.get("r")]
+        if not rows:
+            return {"n": 0, "tiers": []}
+        w, n_eff = self._weights(rows)
+        tiers = [r for r in self.RARITIES if any(e.get("r") == r for e in rows)]
+        K, W = len(tiers), sum(w)
+        out = []
+        for r in tiers:
+            wr = sum(wi for wi, e in zip(w, rows) if e.get("r") == r)
+            p = (wr + 0.5) / (W + 0.5 * K)                     # Jeffreys-style prior: no tier reads as 0% or 100%
+            _c, lo, hi = self.wilson(p * n_eff, n_eff)
+            row = {"rarity": r, "count": sum(1 for e in rows if e.get("r") == r), "p": round(p, 4),
+                   "lo": round(lo, 4), "hi": round(hi, 4), "one_in": round(1 / p, 1) if p > 0 else None}
+            if 0 < p < 1:
+                row["n50"] = max(1, math.ceil(math.log(0.5) / math.log(1 - p)))
+                row["n90"] = max(1, math.ceil(math.log(0.1) / math.log(1 - p)))
+            out.append(row)
+        return {"n": len(rows), "n_eff": round(n_eff, 1), "tiers": out}
+
+    def catch_insight(self):
+        """
+        About the catch just made, measured against everything before it (fishing is a dice roll each time):
+          - the chance it had (by the same estimate as the chances table, BEFORE this catch) and '1 in N'
+          - its weight against every other one of that fish you've caught (percentile, record or not)
+          - this session's luck for Rare-or-better: how many you got vs how many the odds expected, and how
+            unusual that is (chance of doing at least this well by pure luck)
+        """
+        import math
+        log = list(self.data.get("catch_log", []))
+        if len(log) < 2:
+            return None
+        cur, before = log[-1], log[:-1]
+        sp = cur.get("sp")
+        ch = {f["species"]: f for f in self.fish_chances(log=before)["fish"]}
+        p = ch.get(sp, {}).get("now") or 0.0
+        out = {"species": sp, "rarity": cur.get("r"), "size": cur.get("z"), "lb": cur.get("lb"),
+               "p": round(p, 4) if p else None, "one_in": round(1 / p) if p else None, "first": sp not in ch}
+        same = sorted(e["lb"] for e in before if e.get("sp") == sp and e.get("lb") is not None)
+        if cur.get("lb") is not None and same:
+            below = sum(1 for v in same if v < cur["lb"])
+            out["weight_pct"] = round(100 * below / len(same))
+            out["record"] = cur["lb"] > same[-1]
+            out["of"] = len(same) + 1
+        # session luck: Rare or better this session vs expected from the tier odds at the time
+        good = ("Rare", "Epic", "Legendary", "Mythic", "Exotic")
+        L = self.data.get("life", {})
+        sess = (L.get("sessions") or [])
+        start = time.time() - 6 * 3600
+        if sess and sess[-1].get("end", 0) > start:
+            start = sess[-1]["end"]
+        this = [e for e in log if e["t"] >= start and e.get("r")]
+        older = [e for e in log if e["t"] < start and e.get("r")]
+        if len(this) >= 3 and len(older) >= 30:
+            odds = self.rarity_odds(older)
+            pg = sum(t["p"] for t in odds["tiers"] if t["rarity"] in good)
+            got = sum(1 for e in this if e.get("r") in good)
+            exp = pg * len(this)
+            # P(X >= got) for X ~ Binomial(n, pg)
+            n_ = len(this)
+            tail = sum(math.comb(n_, k) * pg ** k * (1 - pg) ** (n_ - k) for k in range(got, n_ + 1))
+            out["luck"] = {"catches": n_, "rare_plus": got, "expected": round(exp, 1),
+                           "ratio": round(got / exp, 2) if exp else None, "p_this_good": round(tail, 3)}
+        return out
+
+    def fish_chances(self, now=None, log=None):
         """
         Chance of catching each species, as a percentage of catches:
           - all_time: share of every catch you've made (species counts, including catches from before the log)
@@ -652,25 +744,51 @@ class FishMemory:
         Sorted most likely first. The 'now' column adds up to about 100%.
         """
         fish = self.data.get("fish", {})
+        given = log is not None
+        log = list(self.data.get("catch_log", [])) if log is None else list(log)
+        if given:                                            # (as it stood before a catch: from the log only)
+            fish = {}
+            for e in log:
+                fish.setdefault(e["sp"], {"n": 0, "best": None})["n"] += 1
         total = sum(int(v.get("n", 0)) for v in fish.values())
-        log = list(self.data.get("catch_log", []))
+        w_list, n_eff = self._weights(log)
         w_by, den = {}, 0.0
-        for i, e in enumerate(reversed(log)):
-            w = 0.5 ** (i / 150)
+        for w, e in zip(w_list, log):
             w_by[e["sp"]] = w_by.get(e["sp"], 0.0) + w
             den += w
         names = set(fish) | set(w_by)
         k = 3.0                                              # weight of the all-time share in the smoothing
+        # rarity first, then the fish within its rarity: P(fish) = sum over tiers of P(tier) x P(fish | tier).
+        # A rare fish seen 3 times borrows precision from its whole tier (seen far more often).
+        tiers = {t["rarity"]: t["p"] for t in self.rarity_odds(log)["tiers"]}
+        in_tier, tier_w = {}, {}
+        for w, e in zip(w_list, log):
+            if e.get("r"):
+                in_tier.setdefault(e["r"], {})[e["sp"]] = in_tier.get(e["r"], {}).get(e["sp"], 0.0) + w
+                tier_w[e["r"]] = tier_w.get(e["r"], 0.0) + w
         out = []
         for sp in names:
             n = int(fish.get(sp, {}).get("n", 0))
             share = n / total if total else 0.0
-            now_p = (w_by.get(sp, 0.0) + k * share) / (den + k) if (den or total) else 0.0
-            _p, lo, hi = self.wilson(n, total)
+            direct = (w_by.get(sp, 0.0) + k * share) / (den + k) if (den or total) else 0.0
+            hier = 0.0
+            for r, pr in tiers.items():
+                ws = in_tier.get(r, {}).get(sp)
+                if ws:
+                    kk = len(in_tier[r])
+                    hier += pr * (ws + 0.5) / (tier_w[r] + 0.5 * kk)
+            now_p = hier if hier > 0 else direct
+            _p, lo, hi = self.wilson(n, total)                       # range of its all-time share
+            _q, nlo, nhi = self.wilson(now_p * n_eff, n_eff) if n_eff else (0, lo, hi)   # range of the chance now
             out.append({"species": sp, "count": n, "all_time": round(share, 4), "now": round(now_p, 4),
-                        "lo": round(lo, 4), "hi": round(hi, 4),
+                        "lo": round(lo, 4), "hi": round(hi, 4), "now_lo": round(nlo, 4), "now_hi": round(nhi, 4),
                         "best": fish.get(sp, {}).get("best"), "rarity": dict(fish.get(sp, {}).get("rarity", {})),
                         "one_in": round(1 / now_p) if now_p > 0 else None})
+        s = sum(r["now"] for r in out)                      # (adds up to 100% across all fish)
+        if s > 0:
+            for r in out:
+                r["now"] = round(r["now"] / s, 4)
+                r["one_in"] = round(1 / r["now"]) if r["now"] > 0 else None
         out.sort(key=lambda r: (-r["now"], -r["count"], r["species"]))
         # estimated time to the next one of each fish (50% chance within this many catches / minutes of fishing,
         # at your recent pace) - top 40 fish, from the same careful per-catch estimate as the rare-fish cards
@@ -771,6 +889,33 @@ class FishMemory:
         known = list(self.data["fish"]) + list(self.data.get("seen", {}))
         close = difflib.get_close_matches(sp, known, n=1, cutoff=0.82)
         return close[0] if close else sp[:60]
+
+    # species seen in the game (the list grows with every catch the app sees)
+    BUILTIN_SPECIES = ("Anglerfish", "Hammerhead Shark", "White Shark", "Great White Shark", "Atlantic Wolffish",
+                       "Bullshark", "Jellyfish", "Moon Jellyfish", "Atlantic Menhaden", "Scup", "Butterfish", "Weakfish",
+                       "Cunner", "Atlantic Herring", "Little Tunny", "Atlantic Bonito", "Moonfish", "Swordfish",
+                       "Blue Marlin", "Atlantic Sturgeon", "Sawfish", "Bluegill", "Tautog", "Black Sea Bass",
+                       "Striped Bass", "Bluefish", "Flounder", "Summer Flounder", "Mackerel", "Atlantic Mackerel",
+                       "Cod", "Atlantic Cod", "Haddock", "Pollock", "Tuna", "Bluefin Tuna", "Mahi Mahi", "Tarpon")
+
+    def is_fish_name(self, name):
+        """
+        Is this really a fish's name (from its pop-up), not other text that happened to be read - 'Search', 'Stop',
+        'Session code ...', 'Fish caught!', a notification? Must contain a known species (allowing a misread letter),
+        or the game's 'Size Rarity Species' pattern. Anything else is treated as unreadable: never dropped.
+        """
+        if not name or len(name) < 3:
+            return False
+        if re.search(r"\b(Tiny|Small|Medium|Large|Huge|Giant|Massive)\s+(" + "|".join(self.RARITIES) + r")\s+[A-Za-z]{3,}",
+                     name, re.I):
+            return True
+        n = self._norm(re.sub(r"\(.*?\)", "", name))
+        known = set(self.BUILTIN_SPECIES) | set(self.data.get("fish", {})) | set(self.data.get("seen", {}))
+        for sp in known:
+            k = self._norm(sp)
+            if len(k) >= 4 and (n == k or (len(n) >= len(k) - 1 and self._fuzzy_in(k, n, 0.85))):
+                return True
+        return False
 
     @classmethod
     def _fuzzy_in(cls, kn, n, cut=0.8):
@@ -1015,6 +1160,8 @@ class FishMemory:
                              for g in rs["groups"]],
                     "rare_meta": {"pace": rs["pace"], "generated": rs["generated"], "logged": rs["logged"]},
                     "chances": self.fish_chances()["fish"][:60],
+                    "rarity_odds": self.rarity_odds(),
+                    "last_catch": self.catch_insight(),
                     "next_keeper": self.next_keeper(keep_words),
                     "analytics": self.analytics(),
                     "rods": {k: {x: v.get(x) for x in ("catches", "escapes", "uses", "max")}

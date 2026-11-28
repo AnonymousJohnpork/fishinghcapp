@@ -298,6 +298,7 @@ class Reeler:
         self.t_start = None
         self.overshoots, self._rel, self.peak = [], None, 0.0
         self.engaged, self.low, self.hit_red, self.slack, self.backs = False, None, 0, 0, 0
+        self.samples = []                          # (time, tension) while engaged - for low / slack
         self.push, self.push_n, self.strength, self._down = None, 0, 0.0, False
         self.presses, self.fall = [], 0.22        # own recent clicks (time, down); how fast it drops when let go
         self.red_hold, self.red_t, self.reds = False, None, 0
@@ -306,9 +307,19 @@ class Reeler:
     RESUME_MAX = 0.55
 
     def stats(self):
-        """What happened in this fight (for learning)."""
-        return {"peak": round(float(self.peak), 3), "low": None if self.low is None else round(float(self.low), 3),
-                "hit_red": int(self.hit_red), "slack": int(self.slack), "backs": int(self.backs),
+        """What happened in this fight (for learning). The last second is left out of low / slack: when the fish
+        is landed (or gets away) the bar drops to 0 by itself - that's not slack line (fights.log showed nearly
+        every catch 'dropped to almost 0' because of it)."""
+        smp = getattr(self, "samples", [])
+        if smp:
+            end = smp[-1][0] - 1.0
+            mid = [t for ts, t in smp if ts <= end]
+            low = min(mid) if mid else None
+            slack = sum(1 for t in mid if t <= 0.03)
+        else:
+            low, slack = self.low, self.slack
+        return {"peak": round(float(self.peak), 3), "low": None if low is None else round(float(low), 3),
+                "hit_red": int(self.hit_red), "slack": int(slack), "backs": int(self.backs),
                 "push": None if self.push is None else round(float(self.push), 3),
                 "strong": bool(float(self.strength) >= 0.5), "reds": int(getattr(self, "reds", 0))}
 
@@ -342,6 +353,7 @@ class Reeler:
             self.low = t if self.low is None else min(self.low, t)
             if t <= 0.03:
                 self.slack += 1
+            self.samples = (getattr(self, "samples", []) + [(now, t)])[-3000:]
         if t >= 0.95:
             self.hit_red += 1
         # how hard the fish pulls: how fast the tension climbs while the button is down (big fish - sharks,
@@ -779,6 +791,29 @@ def parse_uses(lines, prefer_max=None):
     _d, cur, mx, b = min(cands, key=lambda q: q[0])
     return name, min(cur, mx), mx, b
 
+
+
+def catch_note(ins):
+    """One line about a catch from FishMemory.catch_insight(): 'A 1-in-37 catch (2.7%) · heavier than 82% of your
+    Bullsharks · Rare+ this session: 4 vs 2.1 expected - lucky (top 9%)'."""
+    if not ins:
+        return ""
+    bits = []
+    if ins.get("first"):
+        bits.append("Your first one on record!")
+    elif ins.get("one_in"):
+        bits.append(f"A 1-in-{ins['one_in']:,} catch ({ins['p'] * 100:.1f}%)")
+    if ins.get("record"):
+        bits.append(f"your heaviest {ins['species']} yet (of {ins['of']})")
+    elif ins.get("weight_pct") is not None and ins.get("of", 0) >= 4:
+        bits.append(f"heavier than {ins['weight_pct']}% of your {ins['species']}")
+    lk = ins.get("luck")
+    if lk and lk.get("expected"):
+        mood = ("lucky" if lk["p_this_good"] <= 0.2 else "unlucky" if lk["rare_plus"] < lk["expected"] * 0.6
+                else "about as expected")
+        bits.append(f"Rare+ this session: {lk['rare_plus']} vs {lk['expected']} expected - {mood}"
+                    + (f" (top {lk['p_this_good'] * 100:.0f}%)" if mood == "lucky" else ""))
+    return " · ".join(bits)
 
 
 def rod_slot(lines, prefer_max=None):
@@ -1260,8 +1295,15 @@ class Fisher(threading.Thread):
                     self.io.add_catch(name, keep)
                 except Exception:
                     pass
-                self.io.event("Fish caught", f"You landed {name or 'a fish'}. Total this session: {self.caught}.",
-                              priority=4)
+                extra = ""
+                try:
+                    ins = self.memory.catch_insight() if (self.memory and name) else None
+                    self.last_insight = ins
+                    extra = catch_note(ins)
+                except Exception:  # noqa: BLE001
+                    pass
+                self.io.event("Fish caught", f"You landed {name or 'a fish'}. Total this session: {self.caught}."
+                              + (f" {extra}" if extra else ""), priority=4)
                 self._check_inv = cfg.get("inv_check", True) or cfg.get("drop_enabled", True)
             else:
                 self.escaped += 1

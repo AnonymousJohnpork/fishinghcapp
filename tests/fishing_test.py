@@ -1201,6 +1201,63 @@ if core is not None:
                    and _MA.session.ev and _MA.session.ev[0][0] == "Moderation!" and "ReversedDuk was banned" in _MA.session.ev[0][1]
                    and "Rule 4" in _MA.session.ev[0][1]))
 
+# ---- real fish names only (2026-11-27 inventory.log: 'Search', 'Stop ()', 'Session code' were read as names)
+_fmv = fish_memory.FishMemory(os.path.join(tempfile.mkdtemp(), "fish_memory.json"))
+_good = ["Medium Rare Jellyfish (3.6lb)", "Jellyfish", "Atlantic Wolffish", "Huge Rare Hammerhead Shark (417.4lb)",
+         "Small Rare Hammerbead Sharki (226.5lb)", "Medium ncommon Weakfish (3.1lb)", "Medium Common Atiantici Menhaden (0.6lb)",
+         "Large Rare Anglerfish (25", "Little Tunny", "Sawfish", "White Shark", "Bullshark"]
+_bad = ["Search", "• Search", "Stop ()", "Start ()", "Session code P7PXE-WN97J", "Sessior", "Fish caught!", "caught!",
+        "CH Fishing: player nearby", "real Saqua23", "Hide", "Wearing", "Gear", "the hook", "Sorting the invel", "> FulI",
+        "otopty", "9 caught", "arch", "Q Search", "≥ Full|", "vaugnt"]
+checks += [("fish names: real ones accepted (also misread a little)", all(_fmv.is_fish_name(n) for n in _good)),
+           ("fish names: other text is never taken as a fish name (so never dropped)",
+            not any(_fmv.is_fish_name(n) for n in _bad)),
+           ("storage: the 'View Inventory' prompt alone is NOT the storage window",
+            not boats.parse_storage([("View Inventory", (450, 380, 530, 392)), ("F", (535, 380, 545, 392))],
+                                    fishing.find_fish_items)["open"]
+            and not boats.parse_storage([("View Inventory", (450, 380, 530, 392)), ("3.6lb", (300, 600, 330, 609))],
+                                        fishing.find_fish_items)["open"])]
+
+# ---- statistics per catch: rarity first, then the fish within it (2026-11-27)
+import random as _rnd  # noqa: E402
+_rnd.seed(7)
+_sm = fish_memory.FishMemory(os.path.join(tempfile.mkdtemp(), "s.json"))
+_TRUE = [("Common", 0.70, ["Atlantic Menhaden", "Scup", "Atlantic Herring"]), ("Uncommon", 0.22, ["Weakfish", "Cunner"]),
+         ("Rare", 0.07, ["White Shark", "Bullshark", "Anglerfish", "Hammerhead Shark"]), ("Epic", 0.01, ["Sawfish"])]
+for _i in range(600):
+    _x, _acc = _rnd.random(), 0.0
+    for _r, _pr, _sps in _TRUE:
+        _acc += _pr
+        if _x <= _acc:
+            _sm.caught(f"Medium {_r} {_rnd.choice(_sps)} ({_rnd.uniform(1, 300):.1f}lb)")
+            break
+_ro = {t["rarity"]: t for t in _sm.rarity_odds()["tiers"]}
+_fc = {f["species"]: f for f in _sm.fish_chances()["fish"]}
+_sm.caught("Large Rare White Shark (999.0lb)")
+_ins = _sm.catch_insight()
+print("rarity odds:", {k: (v["p"], v["lo"], v["hi"]) for k, v in _ro.items()}, "insight:", _ins)
+checks += [("stats: rarity chances close to the true odds, true odds inside the 95% range",
+            all(_ro[r]["lo"] <= pr <= _ro[r]["hi"] for r, pr, _ in _TRUE if r in _ro)
+            and abs(_ro["Common"]["p"] - 0.70) < 0.06),
+           ("stats: chances of all fish add up to 100%, a rare fish ~ its tier share (7% / 4 sharks ~ 1.75%)",
+            abs(sum(f["now"] for f in _fc.values()) - 1) < 0.01 and 0.005 < _fc["White Shark"]["now"] < 0.035),
+           ("stats: the catch just made - its chance before, 1 in N, record weight",
+            _ins and _ins["species"] == "White Shark" and _ins["one_in"] and 20 < _ins["one_in"] < 200
+            and _ins["record"] is True),
+           ("stats: per-catch line reads well", "1-in-" in fishing.catch_note(_ins) and "heaviest" in fishing.catch_note(_ins))]
+
+# ---- fights: the bar dropping to 0 when the fish is landed is not 'slack line' (fights.log 2026-11-27)
+_rf2 = fishing.Reeler()
+_rf2.reset()
+_t0 = 1000.0
+for _k in range(60):                      # a fight holding 30-60%
+    _rf2.step({"tension": 0.3 + 0.3 * ((_k % 10) / 10), "mood": "reel", "hue": None}, now=_t0 + _k * 0.05)
+for _k in range(10):                      # landed: bar drops to 0 for the last half second
+    _rf2.step({"tension": 0.0, "mood": "reel", "hue": None}, now=_t0 + 3.0 + _k * 0.05)
+_st2 = _rf2.stats()
+checks.append(("fights: zeros at the very end of a fight don't count as slack", _st2["slack"] == 0
+               and (_st2["low"] or 0) >= 0.25))
+
 # ---- chance of each fish
 import tempfile as _tf  # noqa: E402
 _cm = fish_memory.FishMemory(os.path.join(_tf.mkdtemp(), "m.json")) if hasattr(fish_memory, "FishMemory") else None

@@ -196,8 +196,13 @@ def parse_storage(lines, find_fish):
            "your_sel": None, "boat_sel": None}
     heads = [(m.group(1).strip(), b) for t, b in lines for m in [re.match(r"^\s*(.+?)\s+inventory\s*$", t or "", re.I)]
              if m]
-    boat = [(k, b) for k, b in heads if not re.search(r"\byour\b", k, re.I)]
-    if not boat:
+    # 'View Inventory [F]' (the prompt, still on screen for a moment after pressing F) is NOT the window: the window
+    # has YOUR INVENTORY and/or 'units used' next to the boat's own header
+    boat = [(k, b) for k, b in heads if not re.search(r"\byour\b", k, re.I)
+            and not re.match(r"^\W*(view|open|press|the)\b", k, re.I)]
+    yours_head = any(re.search(r"\byour\b", k, re.I) for k, _ in heads)
+    any_used = any(re.search(r"\d+\s*units?\s*used", t or "", re.I) for t, _ in lines)
+    if not boat or not (yours_head or any_used):
         return out
     kind, bb = min(boat, key=lambda q: q[1][1])
     out.update(open=True, kind=kind.title()[:30], split=bb[0] - 4)

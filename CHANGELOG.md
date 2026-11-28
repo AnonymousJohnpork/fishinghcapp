@@ -4,6 +4,15 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app
 
+### vA1.6.18.7 (2026-11-27): Patch Note #7: storage opens, no wrong drops, sharper statistics
+- Fixed: right after pressing F the 'View Inventory' prompt itself was taken for the storage window, so the trip 'finished' before the window opened and nothing was transferred - it now waits for the real window (YOUR INVENTORY / units used)
+- Fixed: other text on screen ('Search', 'Stop', 'Session code', 'Fish caught!', notifications) could be read as a fish's name and that fish dropped - a name now has to be a real fish name (known species or 'Size Rarity Species'), otherwise it's read again and, if still unclear, the fish is KEPT
+- The app's own small panel and on-screen statistics are never read as game text
+- Statistics per catch: the chance of each fish is now worked out from its RARITY first (Common / Uncommon / Rare / Epic... - many catches each, so measured precisely), then the fish within that rarity - rare fish get much steadier numbers; all chances add up to 100%
+- New: chance per catch for each rarity with a 95% range, and how many catches until it's 50% / 90% likely
+- New after every catch: the chance that fish had (1 in N), how its weight compares with all your others of that fish (record or percentile), and this session's luck for Rare-or-better vs what the odds expected
+- Fights: the bar dropping to 0 when the fish is landed no longer counts as 'slack line' - fights.log showed almost every catch wrongly learning 'reel again sooner'; slack now has to happen mid-fight, and when tension stayed well below the top of its zone the fight also gets a little bolder (faster catches)
+
 ### vA1.6.18.6 (2026-11-27): Patch Note #6: wait for 'View Inventory' before opening anything
 - With the boat storage in reach, the app waits until 'View Inventory [F]' shows before pressing the inventory key (G) - the game is only ready for the next window then - including right after the storage or inventory closed
 - G or F swallowed anyway: pressed once more only while 'View Inventory' is showing again (= nothing is open), so a late-opening window is never closed by a second press

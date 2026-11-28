@@ -822,6 +822,7 @@ class Window(QMainWindow):
 
     def check_front(self):
         """Shrink to the top-right corner while Roblox is the app in front; full size again when you click here."""
+        self.note_own_rects()
         if not self.cfg.get("mini_on_roblox", True) or getattr(self, "hidden_mode", False):
             if self.compact and not getattr(self, "hidden_mode", False):
                 self.set_compact(False)
@@ -845,6 +846,19 @@ class Window(QMainWindow):
         # app to the front, and that used to switch to the full window. Only the Full button does that now.)
         if "roblox" not in name:
             self._manual_full = False           # next time Roblox comes to the front, shrink again
+
+    def note_own_rects(self):
+        """Where the app's own windows are on screen (small panel / full window, on-screen statistics): the
+        fishing side never reads their text as the game's (it once read 'Stop' and 'Session code' as fish names)."""
+        rects = []
+        try:
+            for w in (self, getattr(self, "overlay", None)):
+                if w is not None and w.isVisible() and not w.isMinimized():
+                    g = w.frameGeometry()
+                    rects.append((g.x() - 4, g.y() - 4, g.width() + 8, g.height() + 8))
+        except Exception:  # noqa: BLE001
+            pass
+        self.own_rects = rects
 
     def update_dock(self, front_name):
         """
@@ -1672,12 +1686,20 @@ class Window(QMainWindow):
                 tb.setItem(r, c, it)
         tb.resizeRowsToContents()
         tb.setFixedHeight(tb.horizontalHeader().height() + sum(tb.rowHeight(i) for i in range(tb.rowCount())) + 14)
+        ro = self.fish_mem.rarity_odds()
+        tiers = " · ".join(f"{t['rarity']} {t['p'] * 100:.1f}% ({t['lo'] * 100:.1f}-{t['hi'] * 100:.1f}%)"
+                           for t in ro["tiers"])
+        ins = getattr(getattr(self, "fisher", None), "last_insight", None)
+        last = fishing.catch_note(ins) if ins else ""
         self.chance_note.setText(
-            "No catches yet." if not rows else
+            ("Chance per catch by rarity (95% range): " + tiers + ".\n" if tiers else "")
+            + (f"Last catch: {last}\n" if last else "") +
+            ("No catches yet." if not rows else
             f"From {ch['total']} catches" + {"low": " - still rough, it sharpens as you fish more", "medium": "",
                                               "high": ""}.get(ch["confidence"], "")
-            + ". Green = on your keep list. 'Chance next catch' adds up to 100% across all fish; 'Next likely' = 50% "
-            "chance within that much fishing time at your recent pace.")
+            + ". Green = on your keep list. 'Chance next catch' adds up to 100% across all fish - worked out from the "
+            "rarity first, then the fish within its rarity, so rare fish get steadier numbers; 'Next likely' = 50% "
+            "chance within that much fishing time at your recent pace."))
         relayout(tb)
 
     def refresh_stats_page(self, now):
