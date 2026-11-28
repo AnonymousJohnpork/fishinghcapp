@@ -209,7 +209,11 @@ jobs:
         env:
           CH_SMOKE: "1"
           CH_SMOKE_OUT: ${{ runner.temp }}/beta-preview
-        run: perl -e 'alarm 120; exec @ARGV' "dist-beta/CH Fishing Beta.app/Contents/MacOS/CHFishing"
+        run: |
+          set +e
+          perl -e 'alarm 120; exec @ARGV' "dist-beta/CH Fishing Beta.app/Contents/MacOS/CHFishing"; code=$?
+          echo "exit code $code"; ls -la "$CH_SMOKE_OUT" 2>&1
+          [ $code -eq 0 ] && [ -f "$CH_SMOKE_OUT/beta-panel.png" ]
 
       - name: Native app + real engine check
         env:
@@ -221,8 +225,10 @@ jobs:
         run: |
           mkdir -p "$HC_DATA_DIR"
           export CH_ENGINE_PYTHON="$(which python)"
-          perl -e 'alarm 200; exec @ARGV' "dist-beta/CH Fishing Beta.app/Contents/MacOS/CHFishing"
-          ls -la "$CH_SMOKE_OUT"
+          set +e
+          perl -e 'alarm 200; exec @ARGV' "dist-beta/CH Fishing Beta.app/Contents/MacOS/CHFishing"; code=$?
+          echo "exit code $code"; ls -la "$CH_SMOKE_OUT" 2>&1; tail -40 ~/Library/Logs/CH\ Trucking.log 2>/dev/null
+          [ $code -eq 0 ]
 
       - name: Save Beta screenshots to the ci-preview-beta branch
         if: always() && github.event_name != 'pull_request'

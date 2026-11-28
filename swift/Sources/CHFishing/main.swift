@@ -3,6 +3,9 @@
 // secrets in the Keychain and installs its own updates.
 import AppKit
 
+if ProcessInfo.processInfo.environment["CH_SMOKE"] != nil {
+    FileHandle.standardError.write("CH Fishing Beta \(AppInfo.version): build check \(ProcessInfo.processInfo.environment["CH_SMOKE"]!)\n".data(using: .utf8)!)
+}
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate
