@@ -159,7 +159,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func updateOverlay() {
-        guard let o = model.overlay, let r = o["rect"] as? [Double], r.count == 4 else {
+        guard let o = model.overlay,
+              let r = (o["rect"] as? [Any])?.compactMap({ ($0 as? NSNumber)?.doubleValue }), r.count == 4 else {
             if overlay.isVisible { overlay.orderOut(nil) }
             return
         }

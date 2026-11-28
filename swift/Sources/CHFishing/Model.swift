@@ -73,7 +73,7 @@ final class Model: ObservableObject {
         if let v = m["big"] as? String, v != big { big = v }
         if let v = m["status"] as? String, v != status { status = v }
         if let v = m["code"] as? String, v != code { code = v }
-        if let v = m["tension"] as? Double { tension = v } else if let v = m["tension"] as? Int { tension = Double(v) }
+        if let v = (m["tension"] as? NSNumber)?.doubleValue { tension = v }
         let md = m["mood"] as? String
         if md != mood { mood = md }
         if let v = m["running"] as? Bool, v != running { running = v }

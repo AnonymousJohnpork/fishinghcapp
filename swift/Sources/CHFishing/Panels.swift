@@ -152,9 +152,9 @@ final class OverlayView: NSView {
             guard pair.count == 2, let t = pair[0] as? String else { return nil }
             return (t, colorFromHex((pair[1] as? String) ?? "#ffffff"))
         }
-        tension = d["tension"] as? Double
+        tension = (d["tension"] as? NSNumber)?.doubleValue
         mood = d["mood"] as? String
-        if let p = d["px"] as? Double { px = CGFloat(p) } else if let p = d["px"] as? Int { px = CGFloat(p) }
+        if let p = (d["px"] as? NSNumber)?.doubleValue { px = CGFloat(p) }
         backdrop = (d["backdrop"] as? Bool) ?? false
         needsDisplay = true
     }

@@ -204,9 +204,6 @@ jobs:
             echo "::error::UPDATE_KEY secret not found - a Beta without it couldn't update itself"; exit 1
           fi
           bash macos/build_beta.sh
-          B="dist-beta/CH Fishing Beta.app/Contents/MacOS/CHFishing"
-          ls -la "$(dirname "$B")"; file "$B"; otool -L "$B" | head -20
-          CH_SMOKE=probe "$B" & P=$!; sleep 3; kill $P 2>/dev/null; wait $P; echo "probe exit $?"
 
       - name: Native app check (no engine) + screenshots
         env:
@@ -214,7 +211,7 @@ jobs:
           CH_SMOKE_OUT: ${{ runner.temp }}/beta-preview
         run: |
           set +e
-          perl -e 'alarm 120; exec @ARGV' "dist-beta/CH Fishing Beta.app/Contents/MacOS/CHFishing"; code=$?
+          perl -e 'alarm 120; exec { $ARGV[0] } @ARGV or die "exec: $!"' "dist-beta/CH Fishing Beta.app/Contents/MacOS/CHFishing"; code=$?
           echo "exit code $code"; ls -la "$CH_SMOKE_OUT" 2>&1
           [ $code -eq 0 ] && [ -f "$CH_SMOKE_OUT/beta-panel.png" ]
 
@@ -229,7 +226,7 @@ jobs:
           mkdir -p "$HC_DATA_DIR"
           export CH_ENGINE_PYTHON="$(which python)"
           set +e
-          perl -e 'alarm 200; exec @ARGV' "dist-beta/CH Fishing Beta.app/Contents/MacOS/CHFishing"; code=$?
+          perl -e 'alarm 200; exec { $ARGV[0] } @ARGV or die "exec: $!"' "dist-beta/CH Fishing Beta.app/Contents/MacOS/CHFishing"; code=$?
           echo "exit code $code"; ls -la "$CH_SMOKE_OUT" 2>&1; tail -40 ~/Library/Logs/CH\ Trucking.log 2>/dev/null
           [ $code -eq 0 ]
 
