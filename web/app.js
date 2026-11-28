@@ -5,7 +5,7 @@
 (() => {
 "use strict";
 const $ = id => document.getElementById(id);
-const WEB_VERSION = "Web.1.3.05";
+const WEB_VERSION = "Web.1.3.06";
 const STAGE = "Alpha";
 const RELAY = String((window.HC_CONFIG || {}).relay || "https://ntfy.sh").replace(/\/+$/, "");
 const ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";

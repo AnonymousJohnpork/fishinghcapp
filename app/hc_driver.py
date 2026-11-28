@@ -3803,6 +3803,8 @@ def main():
                 traceback.print_exc()
                 if os.environ.get("CH_SMOKE") == "1":
                     raise
+                if os.environ.get("HC_ENGINE") == "1":      # inside the native app: no classic window
+                    return 5
                 print("New interface failed to start - opening the classic window instead")
     root = tk.Tk()
     root.title(f"CH Trucking {APP_LABEL}")
@@ -3829,4 +3831,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main() or 0)

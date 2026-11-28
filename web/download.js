@@ -3,7 +3,7 @@
 (() => {
 "use strict";
 const $ = id => document.getElementById(id);
-const WEB_VERSION = "Web.1.3.05";
+const WEB_VERSION = "Web.1.3.06";
 const STAGE = "Alpha";
 const CFG = window.HC_CONFIG || {};
 const esc = s => String(s ?? "").slice(0, 300).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -43,6 +43,23 @@ function showDetails(d) {
     catch (e) { $("copyMsg").textContent = "Couldn't copy. Select the fingerprint above instead."; }
   };
   $("unlock").classList.add("hide"); $("dlContent").classList.remove("hide");
+  showBeta(d.beta);
+}
+
+// the native Beta (vB), offered next to the stable app
+function showBeta(b) {
+  if (!b || typeof b !== "object") return;
+  const v = typeof b.version === "string" && /^vB\d{1,3}\.\d{1,3}\.\d{2}(\.\d{1,2})?$/.test(b.version) ? b.version : null;
+  const file = typeof b.file === "string" && /^downloads\/CH_Fishing_Beta[\w.\-]*\.(zip|dmg)$/.test(b.file) ? b.file : null;
+  if (!v || !file) return;
+  const pn = v.split(".").length === 4 ? ` (Patch Note #${v.split(".")[3]})` : "";
+  $("betaBtn").href = file; $("betaBtn").setAttribute("download", "");
+  $("betaBtn").textContent = `Download ${v}${pn} Beta${/\.dmg$/.test(file) ? " (.dmg)" : ""}`;
+  $("betaTag").textContent = v + pn + " Beta";
+  if (b.date) $("betaDate").textContent = String(b.date).slice(0, 10);
+  if (Number(b.size) > 0) $("betaSize").textContent = mb(b.size);
+  $("betaSha").textContent = typeof b.sha256 === "string" && /^[a-f0-9]{64}$/.test(b.sha256) ? b.sha256 : "–";
+  $("betaCard").classList.remove("hide");
 }
 
 async function loadInfo() {
@@ -79,6 +96,10 @@ loadInfo();
       $("newTag").textContent = r.version.slice(0, 20) + " " + STAGE;
       if (!$("appVerFoot").textContent) $("appVerFoot").innerHTML = `Latest app: ${esc(r.version.slice(0, 20))} <span class="stage">${esc(STAGE)}</span>`;
       $("whatsNew").innerHTML = `<p class="dim small">${esc(r.date)} · ${esc(r.title)}</p><ul class="plain">${(Array.isArray(r.changes) ? r.changes : []).slice(0, 40).map(c => `<li>${esc(c)}</li>`).join("")}</ul>`;
+    }
+    const b = Array.isArray(cl.beta) && cl.beta[0];
+    if (b && typeof b.version === "string") {
+      $("betaNew").innerHTML = `<p class="dim small">What's new in ${esc(b.version)} · ${esc(b.date)} · ${esc(b.title)}</p><ul class="plain">${(Array.isArray(b.changes) ? b.changes : []).slice(0, 40).map(c => `<li>${esc(c)}</li>`).join("")}</ul>`;
     }
   } catch (e) { $("whatsNew").innerHTML = '<p class="dim small">Changelog unavailable.</p>'; }
 })();

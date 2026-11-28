@@ -3,6 +3,8 @@
 #   a tag like vA1.2.00, or a push to main whose commit message contains [release]
 #                              -> also creates a GitHub Release with the files attached
 #   a tag like vA1.2.00        -> also publishes it to your website, so installed apps update by themselves
+# The native Beta (vB, swift/) is built by the "beta" job on every push; a push to main whose commit message
+# contains [beta] (or a tag like vB1.0.00) also releases it and publishes it to the website's Beta channel.
 # Secrets (Settings -> Secrets and variables -> Actions):
 #   UPDATE_KEY  = UPDATE_KEY in your server's .env (lets the built app download updates)
 #   DEPLOY_KEY  = DEPLOY_KEY in your server's .env (lets this workflow publish releases to the site; optional)
@@ -12,7 +14,7 @@ name: Build Mac app
 on:
   push:
     branches: [main]
-    tags: ["vA*"]
+    tags: ["vA*", "vB*"]
   pull_request:
   workflow_dispatch:
 
@@ -157,3 +159,124 @@ jobs:
           git clone -q --depth 1 -b ci-preview "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" /tmp/cp && cd /tmp/cp
           printf '# Publish %s\n\nUpload answer:\n```\n%s\n```\nSite downloads.json:\n```\n%s\n```\n' "$VER" "$RESULT" "$LIVE" > PUBLISH.md
           git add PUBLISH.md && git -c user.name=github-actions -c user.email=actions@github.com commit -qm "publish $VER" && git push -q
+
+  beta:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            app/requirements.txt
+            app/requirements-ui.txt
+
+      - name: Install packages (for the engine checks)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --only-binary=:all: -r app/requirements.txt -r app/requirements-ui.txt
+
+      - name: Release the Beta or not?
+        id: rel
+        env:
+          MSG: ${{ github.event.head_commit.message }}
+        run: |
+          VER="$(tr -d '[:space:]' < swift/VERSION)"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/vB* ]] || { [[ "$GITHUB_REF" == refs/heads/main ]] && [[ "$MSG" == *"[beta]"* ]]; }; then
+            echo "release=true" >> "$GITHUB_OUTPUT"; echo "Releasing the Beta $VER"
+          else
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Engine mode check (the fishing side without windows, over its socket)
+        run: perl -e 'alarm 240; exec @ARGV' python tests/engine_check.py
+
+      - name: Build the native app
+        env:
+          UPDATE_KEY: ${{ secrets.UPDATE_KEY || vars.UPDATE_KEY }}
+          SITE_URL: ${{ vars.SITE_URL || 'https://fishing.certifiedhomies.org' }}
+        run: |
+          if [ -z "$UPDATE_KEY" ] && [ "${{ steps.rel.outputs.release }}" = "true" ]; then
+            echo "::error::UPDATE_KEY secret not found - a Beta without it couldn't update itself"; exit 1
+          fi
+          bash macos/build_beta.sh
+
+      - name: Native app check (no engine) + screenshots
+        env:
+          CH_SMOKE: "1"
+          CH_SMOKE_OUT: ${{ runner.temp }}/beta-preview
+        run: perl -e 'alarm 120; exec @ARGV' "dist-beta/CH Fishing Beta.app/Contents/MacOS/CHFishing"
+
+      - name: Native app + real engine check
+        env:
+          CH_SMOKE: "2"
+          CH_SMOKE_OUT: ${{ runner.temp }}/beta-preview
+          CH_SMOKE_SOCK: ${{ runner.temp }}/beta.sock
+          HC_DATA_DIR: ${{ runner.temp }}/betadata
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          mkdir -p "$HC_DATA_DIR"
+          export CH_ENGINE_PYTHON="$(which python)"
+          perl -e 'alarm 200; exec @ARGV' "dist-beta/CH Fishing Beta.app/Contents/MacOS/CHFishing"
+          ls -la "$CH_SMOKE_OUT"
+
+      - name: Save Beta screenshots to the ci-preview-beta branch
+        if: always() && github.event_name != 'pull_request'
+        run: |
+          [ -d "$RUNNER_TEMP/beta-preview" ] || exit 0
+          cd "$RUNNER_TEMP/beta-preview"
+          printf '# Beta screenshots from build %s\n\n' "${GITHUB_SHA::7}" > README.md
+          for f in *.png; do printf '![%s](%s)\n\n' "$f" "$f" >> README.md; done
+          git init -q -b ci-preview-beta && git add -A
+          git -c user.name="github-actions" -c user.email="actions@github.com" commit -qm "Beta screenshots for ${GITHUB_SHA::7}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" ci-preview-beta
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: CH-Fishing-Beta-${{ github.sha }}
+          path: |
+            dist-beta/CH_Fishing_Beta_mac.zip
+            dist-beta/CH_Fishing_Beta.dmg
+          if-no-files-found: error
+
+      - name: GitHub Release (Beta)
+        if: steps.rel.outputs.release == 'true'
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.rel.outputs.version }}
+          name: CH Fishing Beta ${{ steps.rel.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          prerelease: true
+          files: |
+            dist-beta/CH_Fishing_Beta_mac.zip
+            dist-beta/CH_Fishing_Beta.dmg
+          body_path: dist-beta/RELEASE_NOTES.md
+
+      - name: Publish the Beta to the website
+        if: steps.rel.outputs.release == 'true'
+        continue-on-error: true
+        env:
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY || vars.DEPLOY_KEY }}
+          SITE_URL: ${{ vars.SITE_URL || 'https://fishing.certifiedhomies.org' }}
+          VER: ${{ steps.rel.outputs.version }}
+        run: |
+          if [ -z "$DEPLOY_KEY" ]; then echo "::warning::DEPLOY_KEY secret not set"; exit 0; fi
+          TITLE="$(python -c 'import json,base64;print(base64.b64encode(json.load(open("web/changelog.json"))["beta"][0]["title"].encode()).decode())')"
+          NOTES="$(python -c 'import json,base64;print(base64.b64encode(json.dumps(json.load(open("web/changelog.json"))["beta"][0]["changes"]).encode()).decode())')"
+          SIG=""; [ -f dist-beta/signature.txt ] && SIG="$(cat dist-beta/signature.txt)"
+          up() {
+            curl --fail-with-body -sS -X POST "$SITE_URL/api/deploy/release" -A "ch-trucking-deploy" \
+              -H "X-CH-Deploy-Key: $DEPLOY_KEY" -H "X-HC-Version: $VER" -H "X-HC-Kind: $1" \
+              -H "X-HC-Title: $TITLE" -H "X-HC-Notes: $NOTES" -H "X-HC-Signature: $SIG" \
+              -H "Content-Type: application/octet-stream" --data-binary @"$2"
+            echo
+          }
+          RESULT="$(up zip dist-beta/CH_Fishing_Beta_mac.zip 2>&1 || true)"
+          echo "$RESULT"
+          if [ -f dist-beta/CH_Fishing_Beta.dmg ]; then up dmg dist-beta/CH_Fishing_Beta.dmg || true; fi
+          echo "Site now offers (Beta): $(curl -sS -A ch-trucking-deploy "$SITE_URL/downloads_beta.json" 2>&1 | head -c 400)"
+          echo "Site still offers (stable): $(curl -sS -A ch-trucking-deploy "$SITE_URL/downloads.json" 2>&1 | head -c 200)"
