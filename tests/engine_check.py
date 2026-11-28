@@ -16,7 +16,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 data = tempfile.mkdtemp(prefix="chengine-")
 sock = os.path.join(tempfile.mkdtemp(prefix="chs-"), "e.sock")
 json.dump({"telegram_token": "123456:SECRETTOKEN", "mode": "Fishing"}, open(os.path.join(data, "config.json"), "w"))
-env = dict(os.environ, HC_ENGINE="1", HC_ENGINE_SOCK=sock, HC_DATA_DIR=data, QT_QPA_PLATFORM="offscreen")
+env = dict(os.environ, HC_ENGINE="1", HC_ENGINE_SOCK=sock, HC_DATA_DIR=data, QT_QPA_PLATFORM="offscreen",
+           PYTHONUNBUFFERED="1", PYTHONFAULTHANDLER="1")
 p = subprocess.Popen([sys.executable, "hc_driver.py"], cwd=os.path.join(ROOT, "app"), env=env,
                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 ok, fails = [], []
@@ -41,8 +42,12 @@ while time.time() - t0 < 60:
         time.sleep(0.5)
 check("engine starts and opens its private socket", c is not None)
 if c is None:
-    print(p.stdout.read() if p.poll() is not None else "(still running)")
-    p.kill()
+    if p.poll() is None:                      # stuck: dump where every thread is (faulthandler), then stop it
+        import signal
+        p.send_signal(signal.SIGABRT)
+        time.sleep(2)
+        p.kill()
+    print(p.stdout.read()[-6000:])
     sys.exit(1)
 c.settimeout(10)
 buf = b""
