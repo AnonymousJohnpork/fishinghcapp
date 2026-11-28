@@ -86,7 +86,7 @@ enum Smoke {
             check("statistics screenshot", snapshot(bg, to: out("beta-overlay.png")))
             let sv = NSHostingView(rootView: SettingsView(model: d.model, set: { _, _ in }, saveToken: { _ in true },
                                                           openFull: {}))
-            sv.frame = NSRect(x: 0, y: 0, width: 440, height: 560)
+            sv.frame = NSRect(x: 0, y: 0, width: 460, height: 640)
             let w = NSWindow(contentRect: sv.frame, styleMask: [.titled], backing: .buffered, defer: false)
             w.contentView = sv
             w.orderFrontRegardless()

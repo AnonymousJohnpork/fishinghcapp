@@ -128,9 +128,12 @@ final class OverlayView: NSView {
         let font = NSFont.systemFont(ofSize: px, weight: .semibold)
         var y: CGFloat = 8
         for (t, c) in lines {
-            let outline: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: c,
-                                                          .strokeColor: NSColor.black, .strokeWidth: -3.5]
+            // a dark outline first (stroke only, drawn outside the letters), then the coloured letters on top
+            let outline: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.clear,
+                                                          .strokeColor: NSColor(white: 0, alpha: 0.85), .strokeWidth: 5.0]
+            let fill: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: c]
             (t as NSString).draw(at: NSPoint(x: 8, y: y), withAttributes: outline)
+            (t as NSString).draw(at: NSPoint(x: 8, y: y), withAttributes: fill)
             y += px * 1.55
         }
         if let t = tension {

@@ -60,7 +60,7 @@ struct SettingsView: View {
                 Text("Version \(versionLabel(AppInfo.version)) · Beta").font(.caption).foregroundColor(.secondary)
             }
         }
-        .padding(16)
-        .frame(width: 440)
+        .formStyle(.grouped)
+        .frame(width: 460)
     }
 }

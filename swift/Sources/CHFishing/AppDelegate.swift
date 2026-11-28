@@ -300,7 +300,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                      return true
                                  },
                                  openFull: { [weak self] in self?.showFull() })
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 520),
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 640),
                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
             w.title = "CH Fishing Beta Settings"
             w.contentView = NSHostingView(rootView: v)
