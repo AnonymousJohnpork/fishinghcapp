@@ -204,6 +204,9 @@ jobs:
             echo "::error::UPDATE_KEY secret not found - a Beta without it couldn't update itself"; exit 1
           fi
           bash macos/build_beta.sh
+          B="dist-beta/CH Fishing Beta.app/Contents/MacOS/CHFishing"
+          ls -la "$(dirname "$B")"; file "$B"; otool -L "$B" | head -20
+          CH_SMOKE=probe "$B" & P=$!; sleep 3; kill $P 2>/dev/null; wait $P; echo "probe exit $?"
 
       - name: Native app check (no engine) + screenshots
         env:
