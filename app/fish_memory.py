@@ -288,6 +288,8 @@ class FishMemory:
         Returns the lesson (shown in the app).
         """
         st = stats or {}
+        if not landed and peak <= 0.02 and st.get("low") is None:
+            return "got away before the tension showed - nothing learned"   # no readings: nothing to learn from
         r = self.rod(rod)
         strong = bool(st.get("strong"))
         if st.get("push") is not None:

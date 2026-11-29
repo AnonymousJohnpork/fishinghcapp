@@ -4,6 +4,17 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app Beta (native, vB)
 
+### vB1.0.01 (2026-11-28): Fixes from your logs, logs folder, loading screen
+- Boat storage always closes: it no longer opens again and stays open
+- The inventory no longer gets left open, so unwanted fish drop again
+- Game keys always go to Roblox
+- Fights: the bar dropping while a fish runs no longer counts as slack line
+- New logs folder: fights, inventory, alerts, updates, crashes and the engine
+- Crash log: crashes are written to logs/crash.log
+- Loading screen while the app starts, saves and updates, with a Quit button that always works
+- Updates no longer get stuck: an old engine is closed before the new app starts
+- Shorter, simpler texts
+
 ### vB1.0.00.1 (2026-11-28): Smooth tension bar, reliable keys, no more Alpha pop-ups
 - The tension bar moves smoothly: every reading as it's taken (up to 60 a second) instead of 10 a second, gliding like the Alpha's bar
 - Smarter tension reading: the bar leads by how fast the tension is moving, so it shows where it is now instead of trailing behind

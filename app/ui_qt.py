@@ -551,7 +551,8 @@ class Window(QMainWindow):
     def update_failed_notice(self):
         """The last update didn't install: say why (end of update.log) and offer the website download."""
         try:
-            with open(os.path.join(core.DATA_DIR, "update.log")) as fh:
+            import logs
+            with open(logs.path("update.log")) as fh:
                 tail = "".join(fh.readlines()[-8:]).strip()
         except OSError:
             tail = "(no update.log)"
@@ -1486,9 +1487,7 @@ class Window(QMainWindow):
     # ---------------------------------------------------------------- Boats page
     def page_boats(self, lay):
         c, cl = card("Your boats")
-        cl.addWidget(label("Each boat has its own storage in its own spot. Add your boats, choose the one you're "
-                           "fishing from, and teach the app the walk from where you fish to its storage (where "
-                           "“View Inventory [F]” shows). It then takes your keepers there by itself.",
+        cl.addWidget(label("Add your boats, pick the one you fish from and record the walk to its storage. The app then takes your keepers there.",
                            "dim", wrap=True))
         r = QHBoxLayout()
         self.boat_list = QListWidget()
@@ -1516,12 +1515,7 @@ class Window(QMainWindow):
         self.boat_reach = QCheckBox("The storage is in reach from where I fish (no walking)")
         self.boat_reach.toggled.connect(lambda v: self.boat_set(reach=bool(v)))
         tl.addWidget(self.boat_reach)
-        tl.addWidget(label("Record the walk: press Record, click into Roblox, walk from your fishing spot to the "
-                           "storage until “View Inventory [F]” shows, then press the record key "
-                           f"({self.kn('record')} - hold fn if your F-keys are media keys) or Stop recording. Don't "
-                           "turn the camera while recording, and keep dropped fish off the path (their “Pick Up [F]” "
-                           "prompt gets in the way). The walk back is the same steps in reverse, unless you record "
-                           "it too.", "dim", wrap=True))
+        tl.addWidget(label(f"Press Record, walk from your spot to the storage until “View Inventory [F]” shows, then press {self.kn('record')} (hold fn if needed). Don't turn the camera while recording.", "dim", wrap=True))
         g = QHBoxLayout()
         rt = QPushButton("Record walk to storage")
         rt.setObjectName("primary")
@@ -1568,8 +1562,7 @@ class Window(QMainWindow):
                     lambda: self.cfg.get("boat_warn_pct", 85), lambda v: self.set_cfg("boat_warn_pct", int(v)))
         gg.setColumnStretch(1, 1)
         ol.addLayout(gg)
-        ol.addWidget(label("If your inventory fills up, it always tries the boat first before stopping. When the "
-                           "boat is full you get an alert and fish stay in your inventory.", "dim", wrap=True))
+        ol.addWidget(label("Inventory full? It tries the boat first. Boat full: you get an alert.", "dim", wrap=True))
         lay.addWidget(o)
         self.refresh_boats(0, force=True)
 
@@ -1723,9 +1716,7 @@ class Window(QMainWindow):
     # ---------------------------------------------------------------- Stats page
     def page_stats(self, lay):
         c, cl = card("Rare fish and big catches")
-        cl.addWidget(label("How often and when you catch the special ones: rare-or-better fish, sharks, orcas, "
-                           "anglerfish, jellyfish and everything on your keep list. Counts every catch the app has "
-                           "read since this was added (saved with your memory and in the database).", "dim", wrap=True))
+        cl.addWidget(label("How often you catch the special fish: rare or better, sharks, orcas, anglerfish, jellyfish and your keep list.", "dim", wrap=True))
         self.stats_head = label("", "h2", wrap=True)
         cl.addWidget(self.stats_head)
         cols = ["Group", "Caught", "Chance / catch", "Likely by (50%)", "Almost sure by (90%)", "Last one",
@@ -1736,8 +1727,7 @@ class Window(QMainWindow):
         cl.addWidget(self.stats_note)
         lay.addWidget(c)
         ch, chl = card("Chance of each fish")
-        chl.addWidget(label("How likely each fish is: the chance your next catch is that fish (recent catches count "
-                            "most), and its share of everything you've ever caught.", "dim", wrap=True))
+        chl.addWidget(label("The chance your next catch is each fish, and its share of all your catches.", "dim", wrap=True))
         self.chance_table = self.stat_table(["Fish", "Caught", "Chance next catch", "About 1 in", "All-time share",
                                              "Next likely", "Biggest"])
         chl.addWidget(self.chance_table)
@@ -1886,16 +1876,14 @@ class Window(QMainWindow):
         lay.addWidget(k)
 
         wt, wl = card("Overboard watch")
-        wl.addWidget(label("Notices if you fall in the water while fishing - with any boat: it compares the area around "
-                           "your character with the sea, and learns what standing on a boat looks like.", "dim",
+        wl.addWidget(label("Stops fishing if you fall in the water.", "dim",
                            wrap=True))
         wl.addWidget(self.flag("Watch for falling in the water (stops fishing and alerts you)", "water_watch"))
         wl.addWidget(self.flag("Start fishing again by itself once I'm back on a boat", "water_resume"))
         lay.addWidget(wt)
 
         pt, pl = card("Nearby players")
-        pl.addWidget(label("Reads the name tags floating above other players. When someone shows up near you, your "
-                           "phone and Mac get an alert. Your own name and the names below are ignored.", "dim",
+        pl.addWidget(label("Alerts you when another player is near. Your name and the names below are ignored.", "dim",
                            wrap=True))
         pl.addWidget(self.flag("Alert me when another player is nearby", "player_watch"))
         pl.addWidget(self.flag("Pause fishing while someone is nearby", "player_pause"))
@@ -1907,9 +1895,7 @@ class Window(QMainWindow):
         lay.addWidget(pt)
 
         oc, ol2 = card("On-screen statistics")
-        ol2.addWidget(label("While fishing, your stats show on top of the game: catches, per hour, tension, kept / dropped, "
-                            "when the next keeper and shark are likely, rod and inventory. Clear background, readable "
-                            "text; clicks go straight through to the game.", "dim", wrap=True))
+        ol2.addWidget(label("Shows your fishing stats on top of the game. Clicks go through to the game.", "dim", wrap=True))
         ol2.addWidget(self.flag("Show statistics on screen while fishing", "overlay_on"))
         ol2.addWidget(self.flag("Faint dark backdrop behind the text", "overlay_backdrop"))
         og = QGridLayout()
@@ -1924,9 +1910,7 @@ class Window(QMainWindow):
         lay.addWidget(oc)
 
         rc, rl = card("Fishing rod")
-        rl.addWidget(label("The app won't cast until your fishing rod is in your hands, and alerts you if it gets "
-                           "unequipped while fishing. It learns what 'in hand' looks like every time you catch a fish; "
-                           "the buttons below teach it faster (have Roblox showing your hotbar).", "dim", wrap=True))
+        rl.addWidget(label("Won't cast until the rod is in your hands, and alerts you if it's put away. The buttons below teach it faster.", "dim", wrap=True))
         rl.addWidget(self.flag("Wait for the rod to be equipped, alert if it's unequipped", "rod_wait"))
         rl.addWidget(self.flag("Put the rod back in my hands if it's unequipped (presses only the rod's own hotbar "
                                "number, once)", "rod_equip"))
@@ -1945,9 +1929,7 @@ class Window(QMainWindow):
         lay.addWidget(rc)
 
         it, il = card("Items: keep one of each")
-        il.addWidget(label("When the app sorts the inventory it also keeps ONE of each item below and drops the extra "
-                           "copies, one at a time, always keeping one. Items only show a picture, so it groups tiles "
-                           "with the same picture and learns each picture's name once by pointing at it.", "dim",
+        il.addWidget(label("Keeps one of each item below and drops the extra copies.", "dim",
                            wrap=True))
         il.addWidget(self.flag("Keep one of each, drop duplicates", "keep_one_items"))
         il.addWidget(label("Items (comma separated):", "dim"))
@@ -1977,11 +1959,7 @@ class Window(QMainWindow):
         self.tg_box = QFrame()
         tl = QVBoxLayout(self.tg_box)
         tl.setContentsMargins(0, 4, 0, 4)
-        tl.addWidget(label("Telegram setup (free, no daily limit):\n"
-                           "1. In Telegram, open @BotFather, send /newbot and follow the steps.\n"
-                           "2. Copy the token it gives you (looks like 123456789:AAF...) and paste it below.\n"
-                           "3. Press Connect - Telegram opens your bot: press Start and the app picks it up.\n"
-                           "The token stays on this Mac - alerts go straight from the app to Telegram.", "dim",
+        tl.addWidget(label("Telegram (free, no limit):\n1. In Telegram, open @BotFather and send /newbot.\n2. Paste the token below.\n3. Press Connect, then press Start in your bot.", "dim",
                            wrap=True))
         trow = QHBoxLayout()
         self.tg_token = QLineEdit(self.cfg.get("telegram_token", ""))
@@ -2684,9 +2662,7 @@ class Window(QMainWindow):
         old_lay = QVBoxLayout(old)
         old.hide()
         r, rl = card("Teach with references")
-        rl.addWidget(label("Add gameplay clips, screenshots or links to clips. The app watches them with its own "
-                           "screen reading and learns bend speeds, braking, your game's road colours and lane width. "
-                           "Drag files onto this window, or use the buttons. Nothing is uploaded.", "dim", wrap=True))
+        rl.addWidget(label("Add gameplay clips or screenshots and the app learns from them. Drag files here or use the buttons. Nothing is uploaded.", "dim", wrap=True))
         b = QHBoxLayout()
         af = QPushButton("Add videos / photos…")
         af.setObjectName("primary")
@@ -2707,15 +2683,12 @@ class Window(QMainWindow):
         rl.addWidget(self.ref_list)
         self.ref_status = label("", "dim", wrap=True)
         rl.addWidget(self.ref_status)
-        rl.addWidget(label("Works with .mp4 / .mov clips, screenshots and photos, and links to pages with a video "
-                           "(like ClipMac). YouTube and TikTok don't allow direct downloads: save the clip first.",
+        rl.addWidget(label("Works with .mp4 / .mov, screenshots and video links. Save YouTube or TikTok clips first.",
                            "dim", wrap=True))
         old_lay.addWidget(r)
 
         fm, fl = card("Fishing memory")
-        fl.addWidget(label("Learns from every cast and fight (and from you when you reel by hand with the app open): "
-                           "how much tension overshoots after letting go, how high it can safely go per rod, which "
-                           "cast strength and aim get bites fastest, and how long bites usually take.", "dim", wrap=True))
+        fl.addWidget(label("Learns from every cast and fight, and from you when you reel by hand.", "dim", wrap=True))
         self.fish_mem_lbl = label("", "", wrap=True)
         fl.addWidget(self.fish_mem_lbl)
         self.fish_species = label("", "dim", wrap=True)
@@ -2723,10 +2696,7 @@ class Window(QMainWindow):
         lay.addWidget(fm)
 
         db, dl = card("Memory on this Mac + database")
-        dl.addWidget(label("Everything learned and adapted is saved on this Mac as it happens, and sent to the "
-                           "database (MySQL through your website, encrypted with your session code) every 5 minutes "
-                           "and when you quit. When the app opens it downloads the database copy and uses it if "
-                           "it's newer.", "dim", wrap=True))
+        dl.addWidget(label("Saved on this Mac and sent to the database every 5 minutes and when you quit.", "dim", wrap=True))
         self.db_status = label("", "", wrap=True)
         dl.addWidget(self.db_status)
         row = QHBoxLayout()
@@ -2747,6 +2717,9 @@ class Window(QMainWindow):
         sf = QPushButton("Show files")
         sf.clicked.connect(lambda: subprocess.Popen(["open", core.DATA_DIR]))
         row2.addWidget(sf)
+        lg = QPushButton("Show logs")
+        lg.clicked.connect(lambda: (__import__("logs").log_dir(), subprocess.Popen(["open", __import__("logs").log_dir()])))
+        row2.addWidget(lg)
         row2.addStretch(1)
         dl.addLayout(row2)
         self.db_msg = label("", "dim", wrap=True)
@@ -2755,9 +2728,7 @@ class Window(QMainWindow):
         lay.addWidget(db)
 
         m, ml = card("Route memory")
-        ml.addWidget(label("Every contract you run is remembered (contract price + distance + minimap patterns). "
-                           "Later runs slow down before known bends, stops and tricky spots. Stored in a small "
-                           "database on this Mac, about 5-10 KB per km.", "dim", wrap=True))
+        ml.addWidget(label("Every contract is remembered, so later runs slow down before known bends and stops.", "dim", wrap=True))
         self.mem_list = QListWidget()
         self.mem_list.setMinimumHeight(140)
         self.mem_list.setStyleSheet(self.ref_list.styleSheet())
@@ -3786,9 +3757,9 @@ def engine_main(app):
         sys.stderr.write(f"engine: CH Fishing (vA) is running (pid {pid}) - not starting\n")
         return 3
     server = engine_instance()
-    if server is None:                               # another fishing engine is already running
-        sys.stderr.write("engine: another CH Fishing is running\n")
-        return 3
+    if server is None:                               # another fishing engine (an older one) is still running
+        sys.stderr.write("engine: another fishing engine is running\n")
+        return 6                                     # (the native app stops it and starts again)
     engine.keep_awake()                              # no App Nap: reading the bars and the keys must stay on time
     try:
         core.load_modules()

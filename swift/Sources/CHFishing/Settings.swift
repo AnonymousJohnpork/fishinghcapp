@@ -25,38 +25,39 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section(header: Text("Small panel")) {
-                Toggle("Show the small panel while Roblox is in front", isOn: bool("mini_on_roblox", true))
+                Toggle("Show with Roblox", isOn: bool("mini_on_roblox", true))
                 Picker("Corner", selection: pick("mini_pos", "Top right")) {
                     ForEach(Self.spots, id: \.self) { Text($0) }
                 }
                 Picker("Size", selection: pick("mini_size", "Medium")) {
                     ForEach(Self.sizes, id: \.self) { Text($0) }
                 }
-                Toggle("Stay on top of a full-screen Roblox", isOn: bool("over_fullscreen", true))
+                Toggle("Over full-screen Roblox", isOn: bool("over_fullscreen", true))
             }
-            Section(header: Text("On-screen statistics")) {
-                Toggle("Show statistics on top of the game while fishing", isOn: bool("overlay_on", true))
+            Section(header: Text("On-screen stats")) {
+                Toggle("Show while fishing", isOn: bool("overlay_on", true))
                 Picker("Where", selection: pick("overlay_pos", "Left")) {
                     ForEach(Self.overlaySpots, id: \.self) { Text($0) }
                 }
                 Picker("Text size", selection: pick("overlay_size", "Medium")) {
                     ForEach(Self.sizes, id: \.self) { Text($0) }
                 }
-                Toggle("Dark backdrop behind the text", isOn: bool("overlay_backdrop", false))
+                Toggle("Dark backdrop", isOn: bool("overlay_backdrop", false))
             }
             Section(header: Text("Telegram alerts")) {
                 SecureField("Bot token", text: $token)
                 HStack {
-                    Button("Save in Keychain") {
-                        tokenNote = saveToken(token) ? "Saved in your Keychain." : "Couldn't save it in the Keychain."
+                    Button("Save") {
+                        tokenNote = saveToken(token) ? "Saved." : "Couldn't save it."
                     }
                     Text(tokenNote).foregroundColor(.secondary).font(.caption)
                 }
-                Text("Kept in the macOS Keychain, not in a settings file. Pairing (Start in Telegram) is in All settings.")
+                Text("Kept in your Keychain. Pair it in All settings.")
                     .font(.caption).foregroundColor(.secondary)
             }
             Section {
                 Button("All settings…", action: openFull)
+                Button("Open logs folder") { Logs.openFolder() }
                 Text("Version \(versionLabel(AppInfo.version)) · Beta").font(.caption).foregroundColor(.secondary)
             }
         }

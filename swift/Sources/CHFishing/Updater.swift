@@ -13,6 +13,7 @@ final class Updater {
     private var site: [String: String] = [:]
     private var busy = false
     var onStatus: ((String) -> Void)?
+    var onBusy: ((String?) -> Void)?                 // the loading window: shown while downloading / installing
 
     init() {
         if let u = Bundle.main.url(forResource: "site", withExtension: "json"),
@@ -67,8 +68,7 @@ final class Updater {
     private func offer(_ o: Offer) {
         let a = NSAlert()
         a.messageText = "CH Fishing Beta \(versionLabel(o.version)) is available"
-        a.informativeText = "You have \(versionLabel(AppInfo.version)). Install it now? The app restarts by itself; "
-            + "fishing stops for a moment and your data stays on this Mac."
+        a.informativeText = "You have \(versionLabel(AppInfo.version)). The app restarts by itself."
         a.addButton(withTitle: "Install")
         a.addButton(withTitle: "Later")
         NSApp.activate(ignoringOtherApps: true)
@@ -79,6 +79,8 @@ final class Updater {
         guard !busy else { return }
         busy = true
         onStatus?("Downloading \(o.version)…")
+        onBusy?("Downloading \(versionLabel(o.version))…")
+        Logs.write("update.log", "downloading \(o.version) (have \(AppInfo.version))")
         URLSession.shared.downloadTask(with: request(o.url)) { tmp, resp, err in
             do {
                 guard let tmp = tmp, (resp as? HTTPURLResponse)?.statusCode == 200 else {
@@ -90,6 +92,8 @@ final class Updater {
             } catch {
                 DispatchQueue.main.async {
                     self.busy = false
+                    self.onBusy?(nil)
+                    Logs.write("update.log", "FAILED \(o.version): \(error.localizedDescription)")
                     self.alert("The update wasn't installed: \(error.localizedDescription)")
                 }
             }
@@ -143,20 +147,33 @@ final class Updater {
         let parent = current.deletingLastPathComponent()
         guard FileManager.default.isWritableFile(atPath: parent.path) else {
             busy = false
+            onBusy?(nil)
+            Logs.write("update.log", "FAILED: can't replace the app in \(parent.path)")
             alert("CH Fishing Beta can't replace itself where it is (\(parent.path)). Move it to Applications, "
                   + "open it from there and try again.")
             return
         }
+        let log = Logs.url("update.log").path
+        // waits for this app to quit (at most 60 s, then stops it), stops any fishing engine still running from
+        // the old app, swaps, logs every step, reopens
         let script = """
         #!/bin/bash
-        while kill -0 \(ProcessInfo.processInfo.processIdentifier) 2>/dev/null; do sleep 0.3; done
+        LOG="\(log)"; APP=\(ProcessInfo.processInfo.processIdentifier)
+        echo "$(date '+%Y-%m-%d %H:%M:%S') swapping in the update" >> "$LOG"
+        for i in $(seq 1 200); do kill -0 $APP 2>/dev/null || break; sleep 0.3; done
+        kill -0 $APP 2>/dev/null && { echo "$(date '+%Y-%m-%d %H:%M:%S') the old app didn't quit - stopping it" >> "$LOG"; kill -9 $APP; sleep 0.5; }
+        for p in $(/bin/ps -axww -o pid=,command= | /usr/bin/grep "CH Fishing Beta.app/Contents/Resources/engine/" | /usr/bin/grep -v grep | /usr/bin/awk '{print $1}'); do
+          kill $p 2>/dev/null; sleep 1; kill -9 $p 2>/dev/null
+        done
         OLD="\(current.path)"; NEW="\(newApp.path)"; BK="$OLD.previous"
         rm -rf "$BK"
         if mv "$OLD" "$BK" && /usr/bin/ditto "$NEW" "$OLD"; then
           /usr/bin/xattr -dr com.apple.quarantine "$OLD" 2>/dev/null
           rm -rf "$BK" "$(dirname "$NEW")"
+          echo "$(date '+%Y-%m-%d %H:%M:%S') swapped" >> "$LOG"
         else
           rm -rf "$OLD"; mv "$BK" "$OLD"
+          echo "$(date '+%Y-%m-%d %H:%M:%S') FAILED to swap - kept the old app" >> "$LOG"
         fi
         /usr/bin/open "$OLD"
         """
@@ -173,6 +190,8 @@ final class Updater {
             return
         }
         onStatus?("Installing the update - restarting…")
+        onBusy?("Installing the update - restarting…")
+        Logs.write("update.log", "installing - restarting")
         NSApp.terminate(nil)
     }
 
@@ -195,7 +214,7 @@ enum Installer {
         if UserDefaults.standard.bool(forKey: key) && !b.contains("/AppTranslocation/") { return false }
         let a = NSAlert()
         a.messageText = "Install CH Fishing Beta in your Applications folder?"
-        a.informativeText = "It will start from Launchpad and Spotlight, and updates will keep it current."
+        a.informativeText = "Needed for updates."
         a.addButton(withTitle: "Install")
         a.addButton(withTitle: "Not now")
         NSApp.activate(ignoringOtherApps: true)

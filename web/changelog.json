@@ -867,6 +867,22 @@
   ],
   "beta": [
     {
+      "version": "vB1.0.01",
+      "date": "2026-11-28",
+      "title": "Fixes from your logs, logs folder, loading screen",
+      "changes": [
+        "Boat storage always closes: it no longer opens again and stays open",
+        "The inventory no longer gets left open, so unwanted fish drop again",
+        "Game keys always go to Roblox",
+        "Fights: the bar dropping while a fish runs no longer counts as slack line",
+        "New logs folder: fights, inventory, alerts, updates, crashes and the engine",
+        "Crash log: crashes are written to logs/crash.log",
+        "Loading screen while the app starts, saves and updates, with a Quit button that always works",
+        "Updates no longer get stuck: an old engine is closed before the new app starts",
+        "Shorter, simpler texts"
+      ]
+    },
+    {
       "version": "vB1.0.00.1",
       "date": "2026-11-28",
       "title": "Smooth tension bar, reliable keys, no more Alpha pop-ups",

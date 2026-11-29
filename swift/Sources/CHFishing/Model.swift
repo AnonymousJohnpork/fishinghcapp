@@ -14,8 +14,7 @@ enum AppInfo {
         Bundle.main.resourceURL!.appendingPathComponent("engine", isDirectory: true)
     }
     static var logFile: URL {
-        FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
-            .appendingPathComponent("Logs/CH Fishing Beta.log")
+        dataDir.appendingPathComponent("logs/app.log")
     }
 }
 
@@ -68,6 +67,7 @@ final class Model: ObservableObject {
     @Published var cfg: [String: Any] = [:]
     var overlay: [String: Any]? = nil
     var lastState = Date.distantPast
+    var engineVersion = ""
 
     func apply(_ m: [String: Any]) {
         lastState = Date()

@@ -74,6 +74,12 @@ enum Smoke {
         hk.set(["start": 5, "stop": 111])
         check("a letter key is never registered (typing keeps working)", hk.registered == ["stop": 111])
         hk.clear()
+        // logs folder: a line written can be read back; the loading window shows and hides
+        Logs.write("smoke-test.log", "hello from the build check")
+        check("logs folder: write and read back", Logs.tail("smoke-test.log", lines: 2).contains("hello from the build check"))
+        try? FileManager.default.removeItem(at: Logs.url("smoke-test.log"))
+        d.loading.show("Starting the fishing engine…", detail: "Setting up (first start only)")
+        check("loading window shows while starting", d.loading.isVisible)
         d.buildPanels()
         d.bar.feed(on: true, value: 0.48, mood: nil, at: Date().timeIntervalSince1970)
         check("small panel is a non-activating floating panel over full-screen apps",
@@ -94,6 +100,10 @@ enum Smoke {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
             check("tension bar glided to the reading (\(d.bar.shown))", abs(d.bar.shown - 0.48) < 0.03)
             check("panel screenshot", snapshot(d.panel.contentView!, to: out("beta-panel.png")))
+            let lv = NSHostingView(rootView: LoadingView(m: d.loading.model, quit: {}))
+            lv.frame = NSRect(x: 0, y: 0, width: 320, height: 240)
+            check("loading window screenshot", snapshot(lv, to: out("beta-loading.png")))
+            d.loading.hide()
             // the overlay is transparent: draw it on a dark sample backdrop for the screenshot
             let bg = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 120))
             bg.wantsLayer = true
