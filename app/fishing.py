@@ -249,7 +249,24 @@ def _read_panel(img, cache=None, ref=None):
     # thresholds with a little hysteresis (from the last reading): danger shows at once, calming down needs a
     # clear signal - so one odd frame can't flip it
     prev = cache.get("mood")
-    if heat is None or n < 4:
+    # A thin sliver (tension near 0, e.g. right after a run) is too short to show the gradient: its left end isn't
+    # the bar's left colour, so 'heat' is noise there (the 2026-11-28 clip: a calm yellow-green sliver read as
+    # "running", so it let go while the game said "Reel it in!" and the tension sat at 0). For a sliver only its
+    # redness counts: a running fish's sliver is red / brown, a calm one yellow-green. Never "about to run".
+    sliver = n < max(14, span * 0.09)
+    if sliver and n >= 1:
+        seg = z[max(0, ty - 1):ty + 2, start:fill_end + 1].reshape(-1, 3).astype(int)
+        lit_px = seg[seg.max(axis=1) > 60]
+        if len(lit_px):
+            R, G, B = lit_px[:, 0], lit_px[:, 1], lit_px[:, 2]
+            red_share = float(((R > 95) & (G < R * 0.62) & (B < R * 0.62)).mean())
+        else:
+            red_share = 0.0
+        out["sliver_red"] = round(red_share, 2)
+        mood = "run" if red_share >= (0.35 if prev == "run" else 0.5) else "reel"
+        heat = 0.9 if mood == "run" else 0.0
+        out["heat"] = heat
+    elif heat is None or n < 4:
         mood = "reel"
     else:
         up_warn, up_run = 0.28, 0.72
@@ -305,6 +322,7 @@ class Reeler:
         self.duty = 0.45                           # start gently until it knows how hard this fish pulls
         self.t_start = None
         self.overshoots, self._rel, self.peak = [], None, 0.0
+        self.rise_k, self.pred_hist = 1.0, []           # self-correcting tension prediction (per fight)
         self.engaged, self.low, self.hit_red, self.slack, self.backs = False, None, 0, 0, 0
         self.samples = []                          # (time, tension) while engaged - for low / slack
         self.push, self.push_n, self.strength, self._down = None, 0, 0.0, False
@@ -373,7 +391,11 @@ class Reeler:
         # orcas - pull much harder). Measured from the first clicks; the fight gets more careful the harder it is.
         # the fastest the tension shoots up (quick to rise, slow to fade): ~0.5/s for a normal fish, well over
         # 1/s for a big one
-        if 0.05 < t < 0.8:
+        # Only climbs the reeling caused count: while the button is down and the bar is calm. A run ("Ease off!")
+        # or "about to run" makes the bar jump by itself - counting that made every fish that runs look like a
+        # shark (lighter clicks, a prediction far too high: backing off at 1% - the stuttering bar)
+        reeling = any(d for pt, d in getattr(self, "presses", []) if now - pt < 0.5)   # (the screen lags the clicks)
+        if 0.05 < t < 0.8 and mood == "reel" and reeling and now - getattr(self, "_run_t", -9.0) > 0.8:
             self.push = max((self.push or 0.0) * 0.997, self.speed)
             self.push_n += 1
         if self.push is not None:
@@ -395,13 +417,25 @@ class Reeler:
             self.fall = self.fall * 0.9 + (-self.speed) * 0.1          # learn how fast it drops
         # the climb seen on screen is smoothed and diluted by the gaps between clicks: the real climb while the
         # button is down is about 1.8x that
-        rise = max(0.5, (self.push or 0.4) * 1.8)
+        rise = max(0.5, (self.push or 0.4) * 1.8) * getattr(self, "rise_k", 1.0)
+        # self-correcting: compare what it predicted a moment ago with what the bar really did, and scale the
+        # prediction to match (after a run, near 0, the bar climbs far slower than mid-fight)
+        ph = [p for p in getattr(self, "pred_hist", []) if now - p[0] < 1.5]
+        old = next((p for p in ph if now - p[0] >= lead), None)
+        if old is not None and old[2] - old[1] > 0.03:
+            ratio = max(0.15, min(1.5, (t - old[1]) / (old[2] - old[1])))
+            self.rise_k = max(0.2, min(1.3, getattr(self, "rise_k", 1.0) * 0.85 + ratio * 0.15))
         pred = t + rise * held - self.fall * idle * 0.5
+        self.pred_hist = ph[-90:] + [(now, t, pred)]
         self.pred = pred
         ahead = max(pred, t + max(0.0, self.speed) * lead * (1.0 + 1.0 * red))
         release = max(0.46, min(self.hi, self.RELEASE_MAX) - getattr(self, "overshoot", 0.0) * 0.5 - care)
         ease = max(0.32, min(self.ease - care, release - 0.06))
         resume = min(self.lo, self.RESUME_MAX, ease - 0.04)
+        if t < resume and S < 0.5:
+            # far below the zone a prediction alone never makes it let go - the measured climb still can
+            pred = min(pred, t + (release - t) * 0.6)
+            ahead = max(pred, t + max(0.0, self.speed) * lead * (1.0 + 1.0 * red))
         floor = min(self.floor, resume - 0.12)
         self.release_at, self.resume_at = release, resume
         was = self.holding
@@ -447,10 +481,18 @@ class Reeler:
         # how much of the time the button is down (fast clicks)
         if backing:
             self.duty = 0.0
-        elif now - getattr(self, "after_red", -9) < 1.5 and pred >= floor:
-            self.duty = min(getattr(self, "duty", 0.2), 0.25)          # just back from red: gently
-        elif pred < floor and self.engaged:
-            self.duty = 0.9 - 0.5 * S              # sinking mid-fight: reel harder (not flat out on a big fish)
+        elif now - getattr(self, "after_red", -9) < 1.5:
+            # just back from red: the fish stopped running and the bar is low. Bring it back up briskly to the
+            # working zone (where the progress climbs fastest) - gently only once it's there. (It used to reel
+            # gently from 0 for 1.5 s and flip between gentle and hard around the floor: a stuttering bar near 0%.)
+            if t < resume - 0.06:
+                self.duty = 1.0 - 0.5 * S                    # hold (normal fish) / firm clicks (strong fish)
+            else:
+                self.duty = min(getattr(self, "duty", 0.2), 0.3)
+        elif min(pred, t + 0.05) < floor and self.engaged:
+            # sinking mid-fight: hold it (normal fish) until it comes up - clicks that are down only half the time
+            # can't lift a bar the game drains as fast (the bar sat at 0-4% between runs). Big fish: firm clicks.
+            self.duty = 1.0 - 0.5 * S
         else:
             if ahead < ease:
                 v_goal = 0.12 if pred < resume else 0.06     # reel in steadily
@@ -461,8 +503,8 @@ class Reeler:
                 lo_d, hi_d = 0.0, 0.45 - 0.30 * k
             if self.t_start is None:
                 self.t_start = now
-            if was is False and self.holding and (self.backs or self.reds):   # just reeling again after letting go:
-                self.duty = 0.12 + 0.25 * (1 - S)                     # start light (lighter on a big fish)
+            if was is False and self.holding and (self.backs or self.reds) and t >= resume - 0.1:
+                self.duty = 0.12 + 0.25 * (1 - S)    # reeling again near the zone after letting go: start light
             if now - self.t_start < 1.2:                     # first moments: feel out the fish
                 hi_d = min(hi_d, 0.6)
             self.duty = getattr(self, "duty", 0.7) + 0.6 * (v_goal - self.speed)
