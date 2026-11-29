@@ -68,8 +68,7 @@ final class Updater {
     private func offer(_ o: Offer) {
         let a = NSAlert()
         a.messageText = "CH Fishing Beta \(versionLabel(o.version)) is available"
-        a.informativeText = "You have \(versionLabel(AppInfo.version)). Install it now? The app restarts by itself; "
-            + "fishing stops for a moment and your data stays on this Mac."
+        a.informativeText = "You have \(versionLabel(AppInfo.version)). The app restarts by itself."
         a.addButton(withTitle: "Install")
         a.addButton(withTitle: "Later")
         NSApp.activate(ignoringOtherApps: true)
@@ -215,7 +214,7 @@ enum Installer {
         if UserDefaults.standard.bool(forKey: key) && !b.contains("/AppTranslocation/") { return false }
         let a = NSAlert()
         a.messageText = "Install CH Fishing Beta in your Applications folder?"
-        a.informativeText = "It will start from Launchpad and Spotlight, and updates will keep it current."
+        a.informativeText = "Needed for updates."
         a.addButton(withTitle: "Install")
         a.addButton(withTitle: "Not now")
         NSApp.activate(ignoringOtherApps: true)

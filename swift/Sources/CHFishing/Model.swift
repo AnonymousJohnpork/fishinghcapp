@@ -67,6 +67,7 @@ final class Model: ObservableObject {
     @Published var cfg: [String: Any] = [:]
     var overlay: [String: Any]? = nil
     var lastState = Date.distantPast
+    var engineVersion = ""
 
     func apply(_ m: [String: Any]) {
         lastState = Date()

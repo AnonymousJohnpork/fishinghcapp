@@ -128,15 +128,14 @@ final class Engine {
             return
         }
         if code == 5 {           // its Qt package is missing from the shared Python setup
-            onStatus?("The fishing engine is missing a package. Delete ~/Library/Application Support/CH Trucking/venv "
-                      + "and open the Beta again (it sets it up again).")
+            onStatus?("Engine setup is broken. Delete the folder ~/Library/Application Support/CH Trucking/venv "
+                      + "and open the app again.")
             return
         }
         Logs.crash("the fishing engine stopped (code \(code))", details: Logs.tail("engine.log", lines: 30))
         restarts = restarts.filter { Date().timeIntervalSince($0) < 300 } + [Date()]
         let wait = min(60.0, pow(2.0, Double(restarts.count)))
-        onStatus?("The fishing engine stopped (code \(code)) - starting it again in \(Int(wait)) s. "
-                  + "Details: logs/engine.log")
+        onStatus?("The engine stopped - restarting in \(Int(wait)) s. (logs/crash.log)")
         DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.restart() }
     }
 
@@ -198,7 +197,7 @@ final class Engine {
                 close(s)
             }
             if Date().timeIntervalSince(launchedAt) > 8 {
-                onStatusMain("Setting up the fishing engine… (the first start can take a few minutes)")
+                onStatusMain("Setting up (first start only, a few minutes)…")
             }
             usleep(400_000)
         }

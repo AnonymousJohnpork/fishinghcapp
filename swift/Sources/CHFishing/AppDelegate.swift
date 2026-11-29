@@ -118,6 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func handle(_ m: [String: Any]) {
         switch m["type"] as? String {
         case "hello":
+            model.engineVersion = (m["version"] as? String) ?? ""
             secretsSynced = false
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
                 self?.syncSecrets()
@@ -190,8 +191,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             ok = AXIsProcessTrusted()
         }
-        let w = ok ? "" : "Keys and reeling need Accessibility: System Settings → Privacy & Security → "
-            + "Accessibility → turn on CH Fishing Beta."
+        let w = ok ? "" : "Turn on CH Fishing Beta in System Settings → Privacy & Security → Accessibility."
         if model.warning != w { model.warning = w }
     }
 
@@ -389,7 +389,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationName: "CH Fishing Beta",
             .applicationVersion: versionLabel(AppInfo.version),
-            .version: "Native app with the vA fishing engine"])
+            .version: "Fishing engine \(model.engineVersion)"])
     }
 
     @objc func openSettings() {
