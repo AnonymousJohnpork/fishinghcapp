@@ -1820,6 +1820,14 @@ _fm = fish_memory.FishMemory(os.path.join(tempfile.mkdtemp(), "m.json")) if hasa
 if _fm is not None:
     _les = _fm.fight_done("Test Rod", False, 3.0, 0.0, {"peak": 0.0, "low": None, "slack": 0})
     checks.append(("a fight with no tension readings teaches nothing (%s)" % _les, "nothing learned" in (_les or "")))
+# keep list: whole words (the 2026-11-28 clip: 'tuna' on the list kept every Little Tunny, so none were dropped)
+_km = fish_memory.FishMemory(os.path.join(tempfile.mkdtemp(), "k.json"))
+for _n, _k, _e in [("Large Common Little Tunny (9.6lb)", ["tuna"], False), ("Large Rare Bluefin Tuna", ["tuna"], True),
+                   ("Medium Rare Bullshark (220lb)", ["shark"], True), ("Large Rare White Shark", ["white shark"], True),
+                   ("Medium Rare Jeliyfish (3.7lb)", ["jellyfish"], True), ("Medium Rare Jellyfish", ["Rare"], True),
+                   ("Large Common Little Tunny", ["Rare", "Legendary"], False), ("Large Epic Sawfish", ["shark"], False),
+                   ("Huge Rare Anglerfish (28lb)", ["angler"], True), ("Small Uncommon Cunner", ["orca", "shark"], False)]:
+    checks.append((f"keep list {_k} -> {_n}: {'keep' if _e else 'drop'}", _km.keep(_n, _k, record=False) is _e))
 # logs folder: old logs move in, crashes in threads go to crash.log
 import logs as _logs  # noqa: E402
 _d = tempfile.mkdtemp()

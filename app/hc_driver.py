@@ -898,9 +898,12 @@ class FishIO:
             time.sleep(max(0.05, first_wait * 0.8))
             pressed_again = False
             while time.time() - t0 < 4.0:                                   # poll until it's open
-                lines = self._ocr_region(self.INV_AREA, 1.5)
-                if any(re.search(r"units?\s*used", t, re.I) for t, _ in lines):
-                    break
+                if self._spot("units") and not self._inv_open_now():        # quick look at the learned spot
+                    lines = []
+                else:
+                    lines = self._ocr_region(self.INV_AREA, 1.5)            # open (or spot unknown): full read
+                    if any(re.search(r"units?\s*used", t, re.I) for t, _ in lines):
+                        break
                 if not pressed_again and time.time() - t0 > 1.5 and \
                         (self._prompt_on() if self._storage_in_reach() else time.time() - t0 > 2.5) and \
                         not self._inv_open_now():                           # (slow to open is not swallowed)
@@ -916,6 +919,10 @@ class FishIO:
                 mem.learn_timing("inv_open", opened, ok=bool(used))
             if used:
                 x, ub, n = min(used)
+                self._learn_spot("units", ub)
+                for t, b_ in lines:                                         # 'N selected' shows here too
+                    if re.search(self.SEL_RE, t or "", re.I):
+                        self._learn_spot("sel", b_)
                 totals = [(abs(b[0] - ub[0]) + abs(b[1] - ub[3]), int(m.group(1))) for t, b in lines
                           for m in [re.search(r"/\s*(\d+)\s*units?", t, re.I)] if m]
                 out["units"] = (n, min(totals)[1]) if totals else None
@@ -927,12 +934,16 @@ class FishIO:
                 return out
             # only the inventory GRID is ever clicked: clicking a hotbar slot EQUIPS that item (a fish in your hand
             # instead of the rod). The hotbar shows the same items as the grid, so nothing is missed.
+            first_lines = list(lines)                                       # (for 'N selected' before any click)
             lines = [(t, b) for t, b in lines if not self._in_hotbar(b)]
             static = list(lines)                                            # labels before any hovering
             if keep_one:
+                n_items = len(out["items_dropped"])
                 self._keep_one_each(keep_one, lines, out)
-                lines = self._inv_scan()
-                static = list(lines)
+                if len(out["items_dropped"]) > n_items:                     # only re-read if something moved
+                    lines = self._inv_scan()
+                    static = list(lines)
+                    first_lines = None
             if decide is None:
                 return out
 
@@ -975,15 +986,18 @@ class FishIO:
                     if nm and mem and same_w == 1:
                         mem.set_inv_name(w, nm)
                 verdict = judge(nm, first) if nm else None
-                self._inv_log(f"item {t_}: {nm!r} ({'read' if first else 'known'}) keep={verdict}")
+                why = getattr(mem, "last_keep_match", None) if verdict else None
+                self._inv_log(f"item {t_}: {nm!r} ({'read' if first else 'known'}) keep={verdict}"
+                              + (f" (keep word {why!r})" if why else ""))
                 if verdict is False:
                     plan.append((t_, b, w, hx, hy, nm))
                 else:
                     if w not in kept_w:                                    # kept - or unreadable: never dropped
                         kept_w.add(w)
                         out["kept"].append(nm or "?")
+            t_read = time.time()
             if plan:
-                self._drop_plan(plan, items, out, mem)
+                self._drop_plan(plan, items, out, mem, pre_lines=first_lines)
             if not out["kept"] and not out["dropped"] and not out["failed"]:
                 out["note"] = ("No fish found in the inventory or hotbar (looked for weights like '3.3lb'). "
                                "Screenshot saved as debug-inventory.png in the app's folder.")
@@ -994,17 +1008,64 @@ class FishIO:
                                     ).save(os.path.join(DATA_DIR, "debug-inventory.png"))
                 except Exception:
                     pass
-            self._inv_log(f"pass done in {time.time() - t_start:.1f}s: {len(out['kept'])} kept, "
+            self._inv_log(f"pass done in {time.time() - t_start:.1f}s (open {opened:.1f}s, names "
+                          f"{t_read - t0 - opened:.1f}s, drop {time.time() - t_read:.1f}s): {len(out['kept'])} kept, "
                           f"{len(out['dropped'])} dropped, {hovered} read")
             return out
         finally:
             time.sleep(0.05)
             self._close_inventory(seen_open=bool(used))
 
+    # ---- small spots: where 'units used' and 'N selected' show is learned once, then only that spot is read
+    #      (same accuracy, a fraction of the area - most of the time a sorting pass spent was reading the screen)
+    def _learn_spot(self, key, box):
+        win = hud.window_bounds()
+        if not win or not win[2] or not win[3]:
+            return
+        h, w = max(4, box[3] - box[1]), max(10, box[2] - box[0])
+        x0, x1 = box[0] - w * 0.8 - h * 4, box[2] + w * 0.8 + h * 2     # numbers grow: room on both sides
+        y0, y1 = box[1] - h * 1.2, box[3] + h * 1.2
+        a = self.INV_AREA
+        frac = (max(a[0], (x0 - win[0]) / win[2]), max(a[1], (y0 - win[1]) / win[3]),
+                min(a[2], (x1 - win[0]) / win[2]), min(a[3] + 0.08, (y1 - win[1]) / win[3]))
+        spots = self.__dict__.setdefault("_spots", {})
+        spots[key] = (frac, (win[2], win[3]))
+
+    def _spot(self, key):
+        """The learned spot (window fractions) - or None if not learned yet or the window changed size."""
+        sp = getattr(self, "_spots", {}).get(key)
+        if not sp:
+            return None
+        win = hud.window_bounds()
+        if not win or (abs(win[2] - sp[1][0]) > 2 or abs(win[3] - sp[1][1]) > 2):
+            self._spots.pop(key, None)
+            return None
+        return sp[0]
+
+    def _read_spot(self, key, pattern):
+        """Text lines in a learned spot; the whole inventory (and learning the spot) when it isn't known yet."""
+        import re
+        frac = self._spot(key)
+        if frac:
+            return self._ocr_region(frac, 1.5)
+        lines = self._ocr_region(self.INV_AREA, 1.5)
+        for t, b in lines:
+            if re.search(pattern, t or "", re.I):
+                self._learn_spot(key, b)
+                break
+        return lines
+
+    UNITS_RE = r"units?\s*used"
+    SEL_RE = r"\d+\s*selected"
+
     def _inv_open_now(self):
         """Is the inventory window open right now ('NN units used' showing)?"""
         import re
-        return any(re.search(r"units?\s*used", t, re.I) for t, _ in self._ocr_region(self.INV_AREA, 1.5))
+        return any(re.search(self.UNITS_RE, t or "", re.I) for t, _ in self._read_spot("units", self.UNITS_RE))
+
+    def _sel_count(self):
+        """'N selected' right now (None if not showing)."""
+        return self._selected(self._read_spot("sel", self.SEL_RE))
 
     def _close_inventory(self, seen_open=False):
         """G opens AND closes the inventory, so G is pressed only while it's really open - then checked. (It used to
@@ -1074,16 +1135,19 @@ class FishIO:
                 return int(m.group(1))
         return None
 
-    def _drop_plan(self, plan, items, out, mem):
+    def _drop_plan(self, plan, items, out, mem, pre_lines=None):
         """
         Drop the fish in `plan` [(text, box, weight, x, y, name)]. Fast path: click them all, press E once, check
         once. Anything still there is tried one at a time. Checks before pressing E that ONLY these fish are
         selected, and afterwards that every fish you keep is still there (alerts if not).
+        Quick and exact: positions come from this pass's reading until something is dropped (pointing at fish moves
+        nothing), 'N selected' is read from its small spot, the checks right after E look only around those fish,
+        and the last full reading doubles as the keeper check.
         """
         import fishing
         from collections import Counter
         keep_count = Counter(fishing.weight_of(x) for x, _ in items) - Counter(p[2] for p in plan)
-        pre = self._selected(self._ocr_region(self.INV_AREA, 1.5))
+        pre = self._selected(pre_lines) if pre_lines is not None else self._sel_count()
         if pre:                                                     # something else is already selected
             out["note"] = "Something was already selected in your inventory - nothing dropped (to be safe)"
             out["failed"] += [p[5] for p in plan]
@@ -1097,22 +1161,46 @@ class FishIO:
             time.sleep(0.03)
             mouse_button(False, x, y)
 
-        def gone(after, p):
-            return not any(fishing.weight_of(x) == p[2] and abs(bb[0] - p[1][0]) < 10 and abs(bb[1] - p[1][1]) < 10
+        def gone(after, p, box=None):
+            bx = box or p[1]
+            return not any(fishing.weight_of(x) == p[2] and abs(bb[0] - bx[0]) < 10 and abs(bb[1] - bx[1]) < 10
                            for x, bb in fishing.find_fish_items(after))
 
+        def near(boxes):
+            """Read only around these fish (their labels and a margin) - enough to see whether they're gone."""
+            win = hud.window_bounds()
+            hs = [max(6, b[3] - b[1]) for b in boxes]
+            x0 = min(b[0] for b in boxes) - max(hs) * 4
+            x1 = max(b[2] for b in boxes) + max(hs) * 4
+            y0 = min(b[1] for b in boxes) - max(hs) * 2
+            y1 = max(b[3] for b in boxes) + max(hs) * 2
+            a = self.INV_AREA
+            frac = (max(a[0], (x0 - win[0]) / win[2]), max(a[1], (y0 - win[1]) / win[3]),
+                    min(a[2], (x1 - win[0]) / win[2]), min(a[3], (y1 - win[1]) / win[3]))
+            return [(t, b) for t, b in self._ocr_region(frac, 1.5) if not self._in_hotbar(b)]
+
+        fresh = True                                                # positions still as read (nothing dropped yet)
+        last_full = None                                            # newest full reading after the last drop
         left = list(plan)
         if len(left) > 1 and pre == 0:
             for p in left:
                 click(p[3], p[4])
                 time.sleep(0.05)
-            n = self._selected(self._ocr_region(self.INV_AREA, 1.5))
+            n = self._sel_count()
+            if n is None:                                           # spot missed it: one full look
+                n = self._selected(self._ocr_region(self.INV_AREA, 1.5))
+                if n is None:                                       # still unknown: undo the clicks, go one by one
+                    for p in left:
+                        click(p[3], p[4])
+                    time.sleep(0.05)
+                    self._inv_log("drop: couldn't read 'selected' - one at a time instead")
             if n is not None and n <= len(left):                    # only fish to drop are selected
                 self._key(self.code("drop"))                        # E = drop selected (all at once)
+                fresh = False
                 after, t0 = [], time.time()
                 while time.time() - t0 < 0.9:
-                    time.sleep(0.12)
-                    after = self._inv_scan()
+                    time.sleep(0.1)
+                    after = near([p[1] for p in left])
                     if all(gone(after, p) for p in left):
                         break
                 done = [p for p in left if gone(after, p)]
@@ -1122,45 +1210,69 @@ class FishIO:
                     if mem:
                         mem.forget_inv_name(p[2])
                 self._inv_log(f"drop: {len(done)} dropped in one go, {len(left)} left")
-                if left and self._selected(after):                  # something stayed selected: un-select it
+                if left and self._sel_count():                      # something stayed selected: un-select it
                     for p in left:
                         click(p[3], p[4])
                     time.sleep(0.05)
-        for p in left:                                              # one at a time (positions re-read each time)
-            now = self._inv_scan()
-            here = [(x, bb) for x, bb in fishing.find_fish_items(now) if fishing.weight_of(x) == p[2]]
-            if not here:
-                out["dropped"].append(p[5])
-                continue
-            x_, bb = min(here, key=lambda q: abs(q[1][0] - p[1][0]) + abs(q[1][1] - p[1][1]))
+            elif n:                                                 # more selected than planned: un-select all
+                for p in left:
+                    click(p[3], p[4])
+                time.sleep(0.05)
+        for p in left:                                              # one at a time
+            if fresh:
+                bb = p[1]                                           # nothing moved yet: the position just read
+                here = [(None, bb)]
+            else:                                                   # something was dropped: read where it is now
+                now = self._inv_scan()
+                here = [(x, b2) for x, b2 in fishing.find_fish_items(now) if fishing.weight_of(x) == p[2]]
+                if not here:
+                    out["dropped"].append(p[5])
+                    continue
+                _x, bb = min(here, key=lambda q: abs(q[1][0] - p[1][0]) + abs(q[1][1] - p[1][1]))
+                if len(here) > 1 and (abs(bb[0] - p[1][0]) > 10 or abs(bb[1] - p[1][1]) > 10):
+                    out["failed"].append(p[5])                      # moved and another has the same label: unsure
+                    continue
             h = max(6, bb[3] - bb[1])
             hx, hy = (bb[0] + bb[2]) / 2 - h * 0.6, bb[3] + h * 1.2
-            if len(here) > 1 and (abs(bb[0] - p[1][0]) > 10 or abs(bb[1] - p[1][1]) > 10):
-                out["failed"].append(p[5])                          # moved and another has the same label: unsure
-                continue
             click(hx, hy)
             time.sleep(0.06)
-            n = self._selected(self._ocr_region(self.INV_AREA, 1.5))
+            n = self._sel_count()
             if n is not None and n != 1:
                 click(hx, hy)                                       # not just this fish: un-select, don't drop
                 out["failed"].append(p[5])
                 self._inv_log(f"drop: {n} selected instead of 1 - skipped {p[5]!r}")
                 continue
             self._key(self.code("drop"))
-            time.sleep(0.2)
-            after = self._inv_scan()
-            if not any(fishing.weight_of(x) == p[2] and abs(b2[0] - bb[0]) < 10 and abs(b2[1] - bb[1]) < 10
-                       for x, b2 in fishing.find_fish_items(after)):
+            fresh = False
+            ok, t0 = False, time.time()
+            while time.time() - t0 < 0.8:                           # gone? (look only around it)
+                time.sleep(0.1)
+                if gone(near([bb]), p, bb):
+                    ok = True
+                    break
+            last_full = None
+            if ok:
                 out["dropped"].append(p[5])
                 if mem:
                     mem.forget_inv_name(p[2])
             else:
-                out["failed"].append(p[5])
-        final = Counter(fishing.weight_of(x) for x, _ in fishing.find_fish_items(self._inv_scan()))
-        lost = [w for w, c in keep_count.items() if c > 0 and final.get(w, 0) < c]
-        if lost:                                                    # should never happen - but say so if it does
-            out["note"] = f"A fish you keep may have gone missing ({', '.join(w + 'lb' for w in lost)}) - check your inventory"
-            self._inv_log("drop: KEEPER MISSING", lost)
+                last_full = self._inv_scan()                        # sure? one full look before calling it failed
+                if gone(last_full, p, bb):
+                    out["dropped"].append(p[5])
+                    if mem:
+                        mem.forget_inv_name(p[2])
+                else:
+                    out["failed"].append(p[5])
+                    self._inv_log(f"  drop didn't work - {p[5]!r} still there")
+        if not out["dropped"] and fresh:
+            pass                                                    # nothing was dropped: nothing to check
+        else:
+            final = Counter(fishing.weight_of(x) for x, _ in fishing.find_fish_items(last_full or self._inv_scan()))
+            lost = [w for w, c in keep_count.items() if c > 0 and final.get(w, 0) < c]
+            if lost:                                                # should never happen - but say so if it does
+                out["note"] = (f"A fish you keep may have gone missing ({', '.join(w + 'lb' for w in lost)}) - "
+                               "check your inventory")
+                self._inv_log("drop: KEEPER MISSING", lost)
         self._inv_log("drop:", len(out["dropped"]), "dropped,", len(out["failed"]), "failed")
 
     def _keep_one_each(self, names, lines, out):
