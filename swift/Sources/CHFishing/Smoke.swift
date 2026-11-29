@@ -58,7 +58,24 @@ enum Smoke {
         d.model.apply(sample)
         check("engine state fills the panel", d.model.title == "Reeling in" && d.model.big == "12 caught"
               && abs(d.model.tension - 0.48) < 0.001 && d.model.connected)
+        // smooth tension bar: leads by the tension's speed, capped; holds when readings stop; empty when off
+        let sm = TensionSmoother(), t0 = Date().timeIntervalSince1970
+        sm.feed(on: true, value: 0.2, mood: nil, at: t0)
+        sm.feed(on: true, value: 0.4, mood: "reel", at: t0 + 0.05)
+        let lead = sm.aimed(now: t0 + 0.05)
+        check("tension bar leads a rising reading a little (\(lead))", lead > 0.4 && lead <= 0.4601)
+        check("tension bar holds the last reading when they stop", abs(sm.aimed(now: t0 + 1) - 0.4) < 1e-9)
+        sm.feed(on: false, value: 0, mood: nil, at: t0 + 0.1)
+        check("tension bar empties when the fight ends", sm.aimed(now: t0 + 0.1) == 0)
+        // hotkeys: function keys are registered with macOS, letter keys never are
+        let hk = HotKeys()
+        hk.set(["start": 109, "stop": 111, "hide": 101, "record": 100])
+        check("hotkeys F10 / F12 / F9 / F8 registered with macOS (\(hk.registered))", hk.registered.count == 4)
+        hk.set(["start": 5, "stop": 111])
+        check("a letter key is never registered (typing keeps working)", hk.registered == ["stop": 111])
+        hk.clear()
         d.buildPanels()
+        d.bar.feed(on: true, value: 0.48, mood: nil, at: Date().timeIntervalSince1970)
         check("small panel is a non-activating floating panel over full-screen apps",
               d.panel.styleMask.contains(.nonactivatingPanel) && d.panel.collectionBehavior.contains(.fullScreenAuxiliary)
               && d.panel.collectionBehavior.contains(.canJoinAllSpaces) && !d.panel.hidesOnDeactivate
@@ -75,6 +92,7 @@ enum Smoke {
         d.updateOverlay()
         check("statistics shown where the engine placed them", d.overlay.isVisible && d.overlay.frame.width == 294)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            check("tension bar glided to the reading (\(d.bar.shown))", abs(d.bar.shown - 0.48) < 0.03)
             check("panel screenshot", snapshot(d.panel.contentView!, to: out("beta-panel.png")))
             // the overlay is transparent: draw it on a dark sample backdrop for the screenshot
             let bg = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 120))
@@ -107,6 +125,8 @@ enum Smoke {
             if d.model.connected && Date().timeIntervalSince(d.model.lastState) < 2 {
                 t.invalidate()
                 check("engine started and sends live state", !d.model.title.isEmpty)
+                check("engine sends the hotkey codes (\(d.model.codes))", d.model.codes["start"] == 109
+                      && d.model.codes["stop"] == 111 && d.model.codes["hide"] == 101)
                 d.setCfg("mini_pos", "Bottom left")
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                     check("setting sent to the engine and confirmed back", d.model.cfgString("mini_pos", "") == "Bottom left")

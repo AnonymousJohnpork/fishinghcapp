@@ -95,6 +95,13 @@ check("panel setting saved", cfg.get("mini_pos") == "Bottom left")
 check("other settings can't be changed over the socket", cfg.get("mode") == "Fishing")
 st2 = read_until(lambda m: m.get("type") == "state" and m.get("cfg", {}).get("mini_pos") == "Bottom left")
 check("state shows the new setting", st2 is not None)
+check("state carries the hotkey codes for the native app",
+      bool(st2 and st2.get("codes", {}).get("start") == 109 and st2.get("codes", {}).get("hide") == 101))
+send({"cmd": "hotkeys", "actions": ["hide", "start", "stop", "bogus"]})
+send({"cmd": "hotkey", "action": "hide"})                             # F9 from the native app
+st_h = read_until(lambda m: m.get("type") == "state" and m.get("hidden") is True)
+check("a hotkey from the native app works (hide)", st_h is not None)
+send({"cmd": "set_hidden", "value": False})
 send({"cmd": "show_full"})
 st3 = read_until(lambda m: m.get("type") == "state" and m.get("full_open"))
 check("full window opens on request", st3 is not None)
@@ -108,6 +115,44 @@ except subprocess.TimeoutExpired:
     code = None
 check("quits cleanly when the native app asks", code == 0)
 out = p.stdout.read() if p.stdout else ""
+
+# The older CH Fishing (vA) open: the engine must step aside (code 3) WITHOUT touching it - the vA app comes to the
+# front on any connection to its instance socket, so a fake one here must never see a connection.
+import tempfile as _tf
+fake_alpha = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)",
+                               "/Applications/CH Fishing.app/Contents/Resources/hc_driver.py"])
+inst = socket.socket(socket.AF_UNIX)
+inst_path = os.path.join(_tf.gettempdir(), "ch-fishing-%d" % os.getuid())
+try:
+    os.unlink(inst_path)
+except OSError:
+    pass
+inst.bind(inst_path)
+inst.listen(4)
+inst.settimeout(0.2)
+p2 = subprocess.Popen([sys.executable, "hc_driver.py"], cwd=os.path.join(ROOT, "app"), env=env,
+                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+touched, code2 = False, None
+end = time.time() + 90
+while time.time() < end:
+    try:
+        inst.accept()[0].close()
+        touched = True
+    except (socket.timeout, OSError):
+        pass
+    code2 = p2.poll()
+    if code2 is not None:
+        break
+if code2 is None:
+    p2.kill()
+check("with the vA app open the engine steps aside (code 3)", code2 == 3)
+check("...without bringing the vA app to the front", not touched)
+fake_alpha.kill()
+inst.close()
+try:
+    os.unlink(inst_path)
+except OSError:
+    pass
 if fails:
     print(out[-3000:])
 print(f"\n{len(ok)} passed, {len(fails)} failed")

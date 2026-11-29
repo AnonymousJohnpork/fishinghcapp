@@ -61,6 +61,8 @@ final class Model: ObservableObject {
     @Published var startKey = "F10"
     @Published var stopKey = "F12"
     @Published var connected = false
+    @Published var warning = ""                      // shown instead of the status (e.g. a missing permission)
+    var codes: [String: Int] = [:]                   // app hotkeys: action -> macOS key code
     var hidden = false
     var fullOpen = false
     @Published var cfg: [String: Any] = [:]
@@ -81,6 +83,9 @@ final class Model: ObservableObject {
         if let k = m["keys"] as? [String: Any] {
             if let s = k["start"] as? String, s != startKey { startKey = s }
             if let s = k["stop"] as? String, s != stopKey { stopKey = s }
+        }
+        if let c = m["codes"] as? [String: Any] {
+            codes = c.compactMapValues { ($0 as? NSNumber)?.intValue }
         }
         hidden = (m["hidden"] as? Bool) ?? false
         fullOpen = (m["full_open"] as? Bool) ?? false

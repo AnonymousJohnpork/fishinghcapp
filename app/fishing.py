@@ -50,6 +50,14 @@ def _hue(rgb):
 
 
 def read_panel(img, cache=None):
+    """Reads the fishing panel; the reading carries the time it was taken ("at"), so a display can tell how fresh
+    it is and glide between readings instead of jumping."""
+    out = _read_panel_fast(img, cache)
+    out["at"] = time.time()
+    return out
+
+
+def _read_panel_fast(img, cache=None):
     """
     Reads the fishing panel (tension, progress, colour mood).
     Fast path: once the panel has been found, only a small window around the bars is read (the panel doesn't move),

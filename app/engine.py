@@ -6,12 +6,16 @@ keeps secrets in the macOS Keychain. This Python side does the fishing exactly a
 native app over a private local socket (a file only your user can open), one JSON message per line:
 
   engine -> app   {"type": "state", ...}      ~10 times a second: what the panel / statistics show
+                  {"type": "bar", "on", "v", "mood", "at"}   every new tension reading while reeling (up to
+                                                             60x a second), so the native bar moves smoothly
                   {"type": "secret", "key", "value"}   a secret you typed in the full window -> Keychain
                   {"type": "hello", "version", "engine_version"}
   app -> engine   {"cmd": "start" | "stop" | "manual" | "show_full" | "hide_full" | "quit" | "ping" | "keychain_ok"}
                   {"cmd": "set_cfg", "key", "value"}     panel / statistics settings from the native app
                   {"cmd": "secret", "key", "value"}      secrets from the Keychain (kept in memory only)
                   {"cmd": "own_rects", "rects": [[x, y, w, h], ...]}   the native windows (never read as game text)
+                  {"cmd": "hotkeys", "actions": [...]}   app hotkeys the native app registered with macOS
+                  {"cmd": "hotkey", "action"}            one of them was pressed
 
 Nothing here goes over the network.
 """
@@ -20,13 +24,30 @@ import os
 import stat
 import time
 
-from PySide6.QtCore import QObject, QTimer
+from PySide6.QtCore import QObject, QTimer, Qt
 from PySide6.QtNetwork import QLocalServer
 
 SECRET_KEYS = ("telegram_token",)                 # kept in the macOS Keychain by the native app, never in config
 SETTABLE = {"mini_on_roblox", "mini_pos", "mini_size", "overlay_on", "overlay_pos", "overlay_size",
             "overlay_backdrop", "over_fullscreen"}
 MAX_LINE = 64 * 1024
+HOTKEY_ACTIONS = ("start", "stop", "hide", "record")
+_activity = None
+
+
+def keep_awake():
+    """Opt out of App Nap. The engine has no windows or Dock icon of its own, so macOS would otherwise slow its
+    timers down while Roblox is in front: tension readings and key checks would come late and in bursts."""
+    global _activity
+    if _activity is not None:
+        return
+    try:
+        from Foundation import NSProcessInfo
+        user_initiated, latency_critical = 0x00FFFFFF, 0xFF00000000
+        _activity = NSProcessInfo.processInfo().beginActivityWithOptions_reason_(
+            user_initiated | latency_critical, "Reading the fishing panel and your keys")
+    except Exception:  # noqa: BLE001
+        _activity = False
 
 
 def enabled():
@@ -61,6 +82,11 @@ class Bridge(QObject):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.publish)
         self.timer.start(100)
+        self.bar_timer = QTimer(self)              # the tension bar: every new reading, as it comes
+        self.bar_timer.setTimerType(Qt.PreciseTimer)
+        self.bar_timer.timeout.connect(self.publish_bar)
+        self.bar_timer.start(8)
+        self._bar_at, self._bar_on = None, False
         self.last_seen = time.time()
         self.watch = QTimer(self)                  # the native app went away without saying quit: close too
         self.watch.timeout.connect(self._orphan_check)
@@ -151,10 +177,34 @@ class Bridge(QObject):
             self.has_keychain = True
             w._secrets = {k: w.cfg.get(k, "") for k in SECRET_KEYS}
             w.save_config()
+        elif cmd == "hotkeys":                      # these keys now come from the native app, not from polling
+            acts = m.get("actions") or []
+            w.native_hotkeys = {a for a in acts if a in HOTKEY_ACTIONS}
+        elif cmd == "hotkey" and m.get("action") in HOTKEY_ACTIONS:
+            d = getattr(w, "driver", None)
+            if d is not None and w.cfg.get("mode") == "Fishing":
+                d.hotkey_action(m["action"])
         elif cmd == "ping":
             self.send({"type": "pong", "t": time.time()})
 
     # ------------------------------------------------------------------ state for the native windows
+    def publish_bar(self):
+        """Every new tension reading while a fish is on (the fisher reads up to a few hundred times a second;
+        this sends at most one per timer tick). One "off" when the fight ends."""
+        if not self.clients:
+            return
+        f = getattr(self.win, "fisher", None)
+        on = bool(f and self.win.cfg.get("mode") == "Fishing" and f.state in ("REELING", "MANUAL_REEL"))
+        pn = (f.panel or {}) if f else {}
+        at = pn.get("at")
+        if on and at is not None and at != self._bar_at:
+            self._bar_at, self._bar_on = at, True
+            self.send({"type": "bar", "on": True, "v": round(min(1.0, float(pn.get("tension", 0.0) or 0.0)), 4),
+                       "mood": pn.get("mood"), "at": round(float(at), 4)})
+        elif not on and self._bar_on:
+            self._bar_on = False
+            self.send({"type": "bar", "on": False, "v": 0.0, "mood": None, "at": round(time.time(), 4)})
+
     def publish(self):
         if not self.clients:
             return

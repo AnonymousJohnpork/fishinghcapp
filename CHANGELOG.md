@@ -4,6 +4,16 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app Beta (native, vB)
 
+### vB1.0.00.1 (2026-11-28): Smooth tension bar, reliable keys, no more Alpha pop-ups
+- The tension bar moves smoothly: every reading as it's taken (up to 60 a second) instead of 10 a second, gliding like the Alpha's bar
+- Smarter tension reading: the bar leads by how fast the tension is moving, so it shows where it is now instead of trailing behind
+- Hotkeys (F10 start/pause, F12 stop, F9 hide, F8 stop recording) are registered with macOS: every press works, even a quick tap with Roblox in front
+- F9 now always shows the small panel again, also after hiding it with the Hide button
+- The fishing engine no longer gets slowed down by App Nap while Roblox is in front
+- The panel says when Accessibility isn't allowed for CH Fishing Beta (needed for keys and reeling)
+- With the Alpha open, the Beta waits for you to quit it instead of popping the Alpha window up
+- The full window shows the Beta's version
+
 ### vB1.0.00 (2026-11-28): First native Mac app (Beta)
 - A native Mac app (Swift) instead of Python + Qt for the windows: lighter, starts quicker, and the small panel is a real macOS floating panel that's allowed on top of a full-screen Roblox - clicking it doesn't take you out of the game
 - On-screen statistics drawn natively, click-through, on top of the game

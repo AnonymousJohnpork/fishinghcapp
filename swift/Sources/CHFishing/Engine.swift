@@ -40,6 +40,7 @@ final class Engine {
         var e = env
         e["HC_ENGINE"] = "1"
         e["HC_ENGINE_SOCK"] = sockPath
+        e["CH_NATIVE_VERSION"] = AppInfo.version                   // the full window shows this app's version
         if let py = env["CH_ENGINE_PYTHON"], !py.isEmpty {         // automatic build check: use the CI's Python
             p.executableURL = URL(fileURLWithPath: py)
             p.arguments = ["-I", AppInfo.engineDir.appendingPathComponent("hc_driver.py").path]
@@ -67,8 +68,14 @@ final class Engine {
         onExit?(code)
         if quitting { return }
         if code == 3 {           // the older CH Fishing (vA) is running - it owns the data until it's closed
-            onStatus?("Close the older CH Fishing app first - then this one starts by itself.")
+            // (the engine only looks at the process list, so waiting here never pops the vA window up)
+            onStatus?("Quit CH Fishing (Alpha) first - then the Beta starts by itself.")
             DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.restart() }
+            return
+        }
+        if code == 5 {           // its Qt package is missing from the shared Python setup
+            onStatus?("The fishing engine is missing a package. Delete ~/Library/Application Support/CH Trucking/venv "
+                      + "and open the Beta again (it sets it up again).")
             return
         }
         restarts = restarts.filter { Date().timeIntervalSince($0) < 300 } + [Date()]

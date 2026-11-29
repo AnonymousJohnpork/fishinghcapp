@@ -256,6 +256,16 @@ class SmoothBar(QWidget):
 
 
 ENGINE = os.environ.get("HC_ENGINE") == "1"
+NATIVE_VERSION = os.environ.get("CH_NATIVE_VERSION", "") if ENGINE else ""   # the native app's own vB version
+
+
+def shown_version():
+    """The version you see: the native app's (vB) inside it, this app's (vA) otherwise."""
+    return core.version_label(NATIVE_VERSION) if NATIVE_VERSION else core.version_label(core.APP_VERSION)
+
+
+def shown_label():
+    return f"{core.version_label(NATIVE_VERSION)} Beta" if NATIVE_VERSION else core.APP_LABEL
 
 
 class _OverlayData:
@@ -480,7 +490,7 @@ class Window(QMainWindow):
         self.sliders = {}
         self.cfg["mode"] = "Fishing"                       # the app is fishing-only now
 
-        self.setWindowTitle(f"CH Fishing {core.APP_LABEL}")
+        self.setWindowTitle(f"CH Fishing {shown_label()}")
         icon = os.path.join(core.HERE, "AppIcon.png")
         if os.path.isfile(icon):
             self.setWindowIcon(QIcon(icon))
@@ -613,13 +623,14 @@ class Window(QMainWindow):
         self.refresh_mini()
         f = self.fisher
         t, mood = self.bar_reading("tension") if self.cfg.get("mode") == "Fishing" else (0.0, None)
-        keys = self.cfg.get("keys", {}) if isinstance(self.cfg.get("keys"), dict) else {}
+        acts = ("start", "stop", "hide", "record")
         return {"type": "state", "t": round(time.time(), 2), "mode": self.cfg.get("mode"),
                 "running": bool(f.running), "manual": bool(getattr(f, "manual", False)), "state": f.state,
                 "title": self.mini_title.text(), "big": self.mini_big.text(), "status": self.mini_status.text(),
                 "code": self.mini_code.text(), "tension": round(float(t or 0.0), 3), "mood": mood,
                 "hidden": bool(getattr(self, "hidden_mode", False)), "full_open": bool(self.isVisible()),
-                "keys": {"start": keys.get("start", "F10"), "stop": keys.get("stop", "F12")},
+                "keys": {a: core.key_name(self.cfg, a) for a in acts},
+                "codes": {a: core.key_code(self.cfg, a) for a in acts},     # macOS key codes (native hotkeys)
                 "cfg": {k: self.cfg.get(k) for k in ("mini_on_roblox", "mini_pos", "mini_size", "over_fullscreen",
                                                      "overlay_on", "overlay_pos", "overlay_size", "overlay_backdrop")},
                 "overlay": getattr(self, "_engine_overlay", None), "alert": getattr(self, "_engine_alert", None)}
@@ -669,7 +680,7 @@ class Window(QMainWindow):
         names_ = QVBoxLayout()
         names_.setSpacing(0)
         names_.addWidget(label("CH Fishing", "brandname"))
-        names_.addWidget(label(core.version_label(core.APP_VERSION), "dim"))
+        names_.addWidget(label(shown_version(), "dim"))
         head.addLayout(names_, 1)
         sl_.addLayout(head)
         self.nav = QListWidget()
@@ -2630,7 +2641,7 @@ class Window(QMainWindow):
 
         v, vl = card("App")
         r = QHBoxLayout()
-        r.addWidget(label(f"Version {core.version_label(core.APP_VERSION)}"))
+        r.addWidget(label(f"Version {shown_version()}" + (f" · fishing engine {core.version_label(core.APP_VERSION)}" if NATIVE_VERSION else "")))
         r.addWidget(label(core.RELEASE_STAGE.upper(), "tag"))
         r.addStretch(1)
         cu = QPushButton("Check for updates")
@@ -3620,7 +3631,7 @@ class Window(QMainWindow):
         if not getattr(self, "_sent_on_close", False):
             self._sent_on_close = True
             self.hide()
-            ld = Loading(os.path.join(core.HERE, "AppIcon.png"), core.APP_LABEL)
+            ld = Loading(os.path.join(core.HERE, "AppIcon.png"), shown_label())
             ld.show()
             ld.set(20, "Saving on this Mac…")
             try:
@@ -3732,14 +3743,53 @@ def single_instance():
     return server
 
 
+def running_vA():
+    """pid of a running CH Fishing vA app (its hc_driver.py, not this engine's), else None.
+    Found in the process list on purpose: the vA app comes to the front on ANY connection to its instance socket,
+    so asking it there would pop its window up every time the native app retries."""
+    try:
+        out = subprocess.run(["/bin/ps", "-axww", "-o", "pid=,command="], capture_output=True, text=True,
+                             timeout=3).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    mine = os.path.realpath(core.HERE)
+    for line in out.splitlines():
+        pid, _, cmd = line.strip().partition(" ")
+        if not pid.isdigit() or int(pid) == os.getpid() or "hc_driver.py" not in cmd:
+            continue
+        if "CH Fishing Beta.app" in cmd or mine in cmd:   # another copy of this engine, not the vA app
+            continue
+        return int(pid)
+    return None
+
+
+def engine_instance():
+    """Like single_instance(), but never sends 'show': a copy already listening is left alone."""
+    from PySide6.QtNetwork import QLocalServer, QLocalSocket
+    sock = QLocalSocket()
+    sock.connectToServer(INSTANCE_NAME)
+    if sock.waitForConnected(300):
+        sock.disconnectFromServer()
+        return None
+    QLocalServer.removeServer(INSTANCE_NAME)          # left over from a crash
+    server = QLocalServer()
+    server.listen(INSTANCE_NAME)
+    return server
+
+
 def engine_main(app):
     """Inside the native Mac app (vB): no windows of its own until asked, no Dock icon, talks over a local socket."""
     import engine
     core.set_in_dock(False)                          # the native app has the Dock icon
-    server = single_instance()
-    if server is None:                               # the older CH Fishing (vA) is already running
+    pid = running_vA()
+    if pid:                                          # the older CH Fishing (vA) is open: it owns the data
+        sys.stderr.write(f"engine: CH Fishing (vA) is running (pid {pid}) - not starting\n")
+        return 3
+    server = engine_instance()
+    if server is None:                               # another fishing engine is already running
         sys.stderr.write("engine: another CH Fishing is running\n")
         return 3
+    engine.keep_awake()                              # no App Nap: reading the bars and the keys must stay on time
     try:
         core.load_modules()
     except ImportError as e:
@@ -3953,7 +4003,7 @@ def main(core_module):
             win.refloat(); win.update_dock("roblox")
             assert callable(core.keep_in_front)
             win.grab().save(f"{out}-mini.png")
-            ld = Loading(os.path.join(core.HERE, "AppIcon.png"), core.APP_LABEL)
+            ld = Loading(os.path.join(core.HERE, "AppIcon.png"), shown_label())
             ld.set(60, "Syncing your memory from the website…")
             ld.grab().save(f"{out}-loading.png")
             # on-screen statistics: paints, places itself on the game window, and reads on a bright and a dark picture
