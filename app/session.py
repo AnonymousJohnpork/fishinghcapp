@@ -901,8 +901,14 @@ class Session:
 
             do_POST = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = do_HEAD
 
+        class Srv(ThreadingHTTPServer):
+            def server_bind(self):                   # skip the reverse-DNS name lookup (can hang for a minute)
+                import socketserver
+                socketserver.TCPServer.server_bind(self)
+                self.server_name, self.server_port = "localhost", self.server_address[1]
+
         try:
-            self.server = ThreadingHTTPServer(("0.0.0.0", PORT), H)
+            self.server = Srv(("0.0.0.0", PORT), H)
         except OSError:
             return None
         threading.Thread(target=self.server.serve_forever, daemon=True).start()

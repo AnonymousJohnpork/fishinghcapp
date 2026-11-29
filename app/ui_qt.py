@@ -255,6 +255,37 @@ class SmoothBar(QWidget):
         p.end()
 
 
+ENGINE = os.environ.get("HC_ENGINE") == "1"
+
+
+class _OverlayData:
+    """Engine mode: the on-screen statistics as data for the native app to draw (same placement rules)."""
+    SIZES = {"Small": 12, "Medium": 14, "Large": 17}
+
+    def __init__(self):
+        self.lines, self.tension, self.mood, self.px, self.backdrop, self.rect = [], None, None, 14, False, None
+
+    def set_content(self, lines, tension, mood, size, backdrop):
+        self.lines, self.tension, self.mood = lines, tension, mood
+        self.px, self.backdrop = self.SIZES.get(size, 14), backdrop
+
+    def place(self, win, where):
+        x, y, w, h = win
+        ww = max(220, int(self.px * 21))
+        hh = int(self.px * 1.55 * (len(self.lines) + 1.6)) + 16
+        if where == "Right":
+            gx, gy = x + w - ww - int(w * 0.015), y + int(h * 0.38)
+        elif where == "Top":
+            gx, gy = x + int(w * 0.5 - ww / 2), y + int(h * 0.11)
+        else:
+            gx, gy = x + int(w * 0.012), y + int(h * 0.36)
+        self.rect = [gx, gy, ww, hh]
+
+    def as_dict(self):
+        return {"lines": [[t, c] for t, c in self.lines], "tension": self.tension, "mood": self.mood, "px": self.px,
+                "backdrop": bool(self.backdrop), "rect": self.rect}
+
+
 class StatsOverlay(QWidget):
     """
     Statistics on top of the game while fishing: clear background, white text with a dark outline so it reads on
@@ -463,7 +494,8 @@ class Window(QMainWindow):
         self._key_labels = []                             # (widget, text with {key}, action) - updated on rebind
         self.build()
         self.update_key_labels()
-        self.build_tray()
+        if not ENGINE:                               # (the native app has its own menu-bar fish)
+            self.build_tray()
 
         self.driver = core.Driver(self)
         self.driver.start()
@@ -501,7 +533,8 @@ class Window(QMainWindow):
         self.timer.start(250)
         QTimer.singleShot(2500, self.site_loop)
         if self.cfg["check_updates"]:
-            QTimer.singleShot(4000, self.check_updates)
+            if not ENGINE:                           # (the native app checks for its own updates)
+                QTimer.singleShot(4000, self.check_updates)
         if self.fish_mem.health:                       # the memory check on start found and fixed something
             QTimer.singleShot(2500, lambda: self.show_toast("Memory checked", "; ".join(self.fish_mem.health)[:220]))
 
@@ -534,7 +567,62 @@ class Window(QMainWindow):
         return p
 
     def save_config(self):
+        if ENGINE and getattr(self, "bridge", None) and getattr(self.bridge, "has_keychain", False):
+            # inside the native app: secrets live in the Keychain (only once it has confirmed it holds them)
+            import engine
+            self._secrets = getattr(self, "_secrets", {})
+            out = dict(self.cfg)
+            for k in engine.SECRET_KEYS:
+                v = out.pop(k, "")
+                if v != getattr(self, "_secrets", {}).get(k, "") and getattr(self, "bridge", None):
+                    self._secrets[k] = v
+                    self.bridge.send({"type": "secret", "key": k, "value": v})      # you typed a new one
+            core.save_json(core.CONFIG_PATH, out)
+            return
         core.save_json(core.CONFIG_PATH, self.cfg)
+
+    # ---------------------------------------------------------------- engine mode (inside the native app, vB)
+    def engine_secret(self, key, value):
+        """A secret from the macOS Keychain (memory only)."""
+        self._secrets = getattr(self, "_secrets", {})
+        self._secrets[key] = value
+        self.cfg[key] = value
+        if key == "telegram_token":
+            self.session.tg.configure(value, self.cfg.get("telegram_chat", ""))
+            if hasattr(self, "tg_token"):
+                self.tg_token.setText(value)
+
+    def engine_show_full(self):
+        """The full window (all settings) - shown from the native app's Full button / Dock icon."""
+        self.hidden_mode = False
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        try:
+            from AppKit import NSApplication
+            NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def engine_quit(self):
+        self._engine_quitting = True
+        self.close()
+
+    def engine_state(self):
+        """What the native panel and on-screen statistics show (sent ~10x a second)."""
+        self.refresh_mini()
+        f = self.fisher
+        t, mood = self.bar_reading("tension") if self.cfg.get("mode") == "Fishing" else (0.0, None)
+        keys = self.cfg.get("keys", {}) if isinstance(self.cfg.get("keys"), dict) else {}
+        return {"type": "state", "t": round(time.time(), 2), "mode": self.cfg.get("mode"),
+                "running": bool(f.running), "manual": bool(getattr(f, "manual", False)), "state": f.state,
+                "title": self.mini_title.text(), "big": self.mini_big.text(), "status": self.mini_status.text(),
+                "code": self.mini_code.text(), "tension": round(float(t or 0.0), 3), "mood": mood,
+                "hidden": bool(getattr(self, "hidden_mode", False)), "full_open": bool(self.isVisible()),
+                "keys": {"start": keys.get("start", "F10"), "stop": keys.get("stop", "F12")},
+                "cfg": {k: self.cfg.get(k) for k in ("mini_on_roblox", "mini_pos", "mini_size", "over_fullscreen",
+                                                     "overlay_on", "overlay_pos", "overlay_size", "overlay_backdrop")},
+                "overlay": getattr(self, "_engine_overlay", None), "alert": getattr(self, "_engine_alert", None)}
 
     def save_routes(self):
         core.save_json(core.ROUTES_PATH, self.routes)
@@ -771,6 +859,11 @@ class Window(QMainWindow):
         QTimer.singleShot(80, self.apply_fullscreen_overlay)
 
     def toggle_hidden(self):
+        if ENGINE:                                   # F9: the native app hides / shows its panel
+            self.hidden_mode = not getattr(self, "hidden_mode", False)
+            if self.hidden_mode:
+                self.hide()
+            return
         if getattr(self, "hidden_mode", False):
             self.show_window()
         else:
@@ -823,6 +916,8 @@ class Window(QMainWindow):
     def check_front(self):
         """Shrink to the top-right corner while Roblox is the app in front; full size again when you click here."""
         self.note_own_rects()
+        if ENGINE:                                   # the native app shows the panel and handles the Dock
+            return
         if not self.cfg.get("mini_on_roblox", True) or getattr(self, "hidden_mode", False):
             if self.compact and not getattr(self, "hidden_mode", False):
                 self.set_compact(False)
@@ -850,7 +945,7 @@ class Window(QMainWindow):
     def note_own_rects(self):
         """Where the app's own windows are on screen (small panel / full window, on-screen statistics): the
         fishing side never reads their text as the game's (it once read 'Stop' and 'Session code' as fish names)."""
-        rects = []
+        rects = list(getattr(self, "native_rects", []) or [])
         try:
             for w in (self, getattr(self, "overlay", None)):
                 if w is not None and w.isVisible() and not w.isMinimized():
@@ -2178,10 +2273,13 @@ class Window(QMainWindow):
         want = want and getattr(self, "_front_ok", True) and core.hud.roblox_found()
         ov = getattr(self, "overlay", None)
         if not want:
+            self._engine_overlay = None
             if ov and ov.isVisible():
                 ov.hide()
             return
-        if ov is None:
+        if ENGINE:
+            ov = _OverlayData()
+        elif ov is None:
             ov = self.overlay = StatsOverlay()
         sm = f.summary()
         pn = f.panel if f.state in ("REELING", "MANUAL_REEL") else {}
@@ -2226,6 +2324,9 @@ class Window(QMainWindow):
         ov.set_content(lines, t, pn.get("mood") if pn else None, cfg.get("overlay_size", "Medium"),
                        cfg.get("overlay_backdrop", False))
         ov.place(core.hud.window_bounds(), cfg.get("overlay_pos", "Left"))
+        if ENGINE:
+            self._engine_overlay = ov.as_dict()
+            return
         if not ov.isVisible():
             ov.show()
         elif now - getattr(self, "_ov_front_t", 0) > 5:      # make sure macOS keeps it in front of the game
@@ -3512,6 +3613,10 @@ class Window(QMainWindow):
             self.qr.setPixmap(pil_to_pixmap(img))
 
     def closeEvent(self, ev):
+        if ENGINE and not getattr(self, "_engine_quitting", False):
+            ev.ignore()                              # closing the full window just hides it - the app keeps going
+            self.hide()
+            return
         if not getattr(self, "_sent_on_close", False):
             self._sent_on_close = True
             self.hide()
@@ -3627,6 +3732,37 @@ def single_instance():
     return server
 
 
+def engine_main(app):
+    """Inside the native Mac app (vB): no windows of its own until asked, no Dock icon, talks over a local socket."""
+    import engine
+    core.set_in_dock(False)                          # the native app has the Dock icon
+    server = single_instance()
+    if server is None:                               # the older CH Fishing (vA) is already running
+        sys.stderr.write("engine: another CH Fishing is running\n")
+        return 3
+    try:
+        core.load_modules()
+    except ImportError as e:
+        sys.stderr.write(f"engine: missing package {e.name}\n")
+        return 4
+    win = Window()
+    win._instance_server = server
+    server.newConnection.connect(lambda: (server.nextPendingConnection(), None))
+    win.bridge = engine.Bridge(win, core)
+    win._secrets = {}
+    import signal
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        try:
+            signal.signal(sig, lambda *_: QTimer.singleShot(0, win.engine_quit))
+        except (ValueError, OSError):
+            pass
+    keep_alive = QTimer()
+    keep_alive.timeout.connect(lambda: None)
+    keep_alive.start(500)
+    QTimer.singleShot(0, lambda: sync_down(win))     # memory from the website, as the vA app does at start
+    return app.exec()
+
+
 def main(core_module):
     global core
     core = core_module
@@ -3634,6 +3770,8 @@ def main(core_module):
     app.setApplicationName("CH Fishing")
     app.setQuitOnLastWindowClosed(False)             # the window can be hidden while fishing keeps going
     smoke = os.environ.get("CH_SMOKE") == "1"
+    if ENGINE and not smoke:
+        return engine_main(app)
     # one copy only: if CH Fishing is already running (e.g. you clicked it in the Dock while it was tucked away -
     # it leaves the Dock to float over fullscreen Roblox), bring that one to the front and close this one
     server = None

@@ -61,6 +61,8 @@ const LOGIN_LOCK_MS = num(process.env.LOGIN_LOCK_MINUTES, 15, 1, 1440) * 60 * 10
 const PUBLIC_URL = String(process.env.PUBLIC_URL || "https://<your-domain>").replace(/\/+$/, "");
 const RELAY_HOST = (() => { try { return new URL(process.env.RELAY_URL || "https://ntfy.sh").origin; } catch (e) { return "https://ntfy.sh"; } })();
 const VERSION_RE = /^vA\d{1,3}\.\d{1,3}\.\d{2}(\.\d{1,2})?$/;                 // vA1.6.18, or vA1.6.18.1 = its Patch Note 1
+const BETA_RE = /^vB\d{1,3}\.\d{1,3}\.\d{2}(\.\d{1,2})?$/;                    // the native Beta app: vB1.0.00 (stable apps never see it)
+const isBeta = v => BETA_RE.test(String(v || ""));
 
 fs.mkdirSync(path.join(DATA, "downloads"), {recursive: true, mode: 0o700});
 
@@ -134,6 +136,7 @@ const F = {
   stats: path.join(DATA, "stats.json"),
   changelog: path.join(DATA, "changelog.json"),
   downloads: path.join(DATA, "downloads.json"),
+  downloadsBeta: path.join(DATA, "downloads_beta.json"),             // the Beta channel (vB): never offered to vA apps
   codes: path.join(DATA, "codes.json"),
   sessionCodes: path.join(DATA, "session_codes.json"),
   secrets: path.join(DATA, "secrets.json"),
@@ -435,6 +438,10 @@ function validChangelog(c) {
     changes: (Array.isArray(r.changes) ? r.changes : []).slice(0, 60).map(x => str(x, 300)).filter(Boolean)} : null;
   const out = {app: c.app.slice(0, 100).map(rel).filter(Boolean), web: c.web.slice(0, 100).map(rel).filter(Boolean)};
   if (out.app.some(r => !VERSION_RE.test(r.version))) return null;
+  if (Array.isArray(c.beta)) {
+    out.beta = c.beta.slice(0, 100).map(rel).filter(Boolean);
+    if (out.beta.some(r => !BETA_RE.test(r.version))) return null;
+  }
   return out;
 }
 
@@ -561,7 +568,8 @@ async function handleAdmin(req, res, route) {
 async function handleRelease(req, res) {
   const version = str(req.headers["x-hc-version"], 20);
   const kind = req.headers["x-hc-kind"] === "dmg" ? "dmg" : "zip";
-  if (!VERSION_RE.test(version)) return sendErr(res, 400, "version must look like vA1.0.02 (or vA1.0.02.1 for a patch note)");
+  const beta = isBeta(version);
+  if (!VERSION_RE.test(version) && !beta) return sendErr(res, 400, "version must look like vA1.0.02 (or vA1.0.02.1 for a patch note, vB1.0.00 for the Beta)");
   const tmp = path.join(DATA, "downloads", "upload-" + crypto.randomBytes(6).toString("hex") + ".part");
   let hash = crypto.createHash("sha256"); let size = 0; let head = Buffer.alloc(0);
   try {
@@ -579,8 +587,8 @@ async function handleRelease(req, res) {
       if (head.subarray(0, 4).toString("hex") !== "504b0304")
         throw Object.assign(new Error("not a zip file. If Safari unzipped the download, right-click CH Fishing.app -> Compress, and upload that zip"), {status: 400});
       const raw = await fsp.readFile(tmp);
-      const clean = normalizeZip(raw);                        // drops Finder's extra files / unwraps GitHub's zip
-      const inside = zipAppVersion(clean);                     // opens the zip and reads APP_VERSION
+      const clean = normalizeZip(raw, beta);                  // drops Finder's extra files / unwraps GitHub's zip
+      const inside = beta ? zipBetaVersion(clean) : zipAppVersion(clean);   // opens the zip and reads its version
       if (inside !== version) throw Object.assign(new Error(`zip contains ${inside}, not ${version}`), {status: 400});
       if (clean !== raw) {
         await fsp.writeFile(tmp, clean, {mode: 0o600});
@@ -588,28 +596,32 @@ async function handleRelease(req, res) {
         hash = crypto.createHash("sha256").update(clean);
       }
     }
-    const name = kind === "zip" ? "CH_Fishing_mac.zip" : "CH_Fishing.dmg";
+    const name = beta ? (kind === "zip" ? "CH_Fishing_Beta_mac.zip" : "CH_Fishing_Beta.dmg")
+                      : (kind === "zip" ? "CH_Fishing_mac.zip" : "CH_Fishing.dmg");
     await fsp.rename(tmp, path.join(DATA, "downloads", name));
-    const dl = readJSON(F.downloads, null) || effective("downloads").obj || {};
+    const dlFile = beta ? F.downloadsBeta : F.downloads;
+    const dl = readJSON(dlFile, null) || (beta ? null : effective("downloads").obj) || {};
     const digest = hash.digest("hex");
     const info = {...dl, version, date: today()};
+    const zipName = beta ? "CH_Fishing_Beta_mac.zip" : "CH_Fishing_mac.zip", dmgName = beta ? "CH_Fishing_Beta.dmg" : "CH_Fishing.dmg";
     if (kind === "zip") {
-      Object.assign(info, {update_file: "downloads/CH_Fishing_mac.zip", update_size: size, update_sha256: digest});
+      Object.assign(info, {update_file: "downloads/" + zipName, update_size: size, update_sha256: digest});
       const sig = str(req.headers["x-hc-signature"], 200);
       if (sig) info.signature = sig; else delete info.signature;
-      if (!info.file || !fs.existsSync(path.join(DATA, "downloads", "CH_Fishing.dmg")) || dl.version !== version) Object.assign(info, {file: "downloads/CH_Fishing_mac.zip", size, sha256: digest});
+      if (!info.file || !fs.existsSync(path.join(DATA, "downloads", dmgName)) || dl.version !== version) Object.assign(info, {file: "downloads/" + zipName, size, sha256: digest});
     } else {
-      Object.assign(info, {file: "downloads/CH_Fishing.dmg", size, sha256: digest});
+      Object.assign(info, {file: "downloads/" + dmgName, size, sha256: digest});
     }
-    await writeJSON(F.downloads, info);
+    await writeJSON(dlFile, info);
     // changelog entry for the new version (zip upload carries the notes)
     const title = str(Buffer.from(String(req.headers["x-hc-title"] || ""), "base64").toString("utf8"), 80);
     let notes = [];
     try { notes = JSON.parse(Buffer.from(String(req.headers["x-hc-notes"] || ""), "base64").toString("utf8")); } catch (e) {}
     if (kind === "zip" && Array.isArray(notes) && notes.length) {
       const cl = validChangelog(effective("changelog").obj) || {app: [], web: []};
-      cl.app = cl.app.filter(r => r.version !== version);
-      cl.app.unshift({version, date: today(), title: title || "Update", changes: notes.slice(0, 60).map(x => str(x, 300))});
+      const part = beta ? "beta" : "app";
+      cl[part] = (cl[part] || []).filter(r => r.version !== version);
+      cl[part].unshift({version, date: today(), title: title || "Update", changes: notes.slice(0, 60).map(x => str(x, 300))});
       await writeJSON(F.changelog, cl);
     }
     return send(res, 200, {ok: true, downloads: info});
@@ -647,11 +659,13 @@ function zipRead(buf, entry, max = 4 * 1024 * 1024) {
 // Zips made by Finder (right-click -> Compress) add __MACOSX/ and .DS_Store files; GitHub build downloads wrap
 // CH_Fishing_mac.zip inside another zip. Both are accepted: this returns a clean zip of just the app.
 const APP_ROOT = /^CH (Trucking|Fishing)\.app\//;          // the app's folder in the zip (old name accepted)
+const BETA_ROOT = /^CH Fishing Beta\.app\//;                // the native Beta app
 const JUNK = n => n.startsWith("__MACOSX/") || n.split("/").pop() === ".DS_Store";
-function normalizeZip(buf) {
+function normalizeZip(buf, beta = false) {
   let entries = zipEntries(buf);
-  if (!entries.some(en => APP_ROOT.test(en.name))) {
-    const inner = entries.find(en => !JUNK(en.name) && /(^|\/)CH_(Trucking|Fishing)_mac[^/]*\.zip$/.test(en.name));
+  const root = beta ? BETA_ROOT : APP_ROOT;
+  if (!entries.some(en => root.test(en.name))) {
+    const inner = entries.find(en => !JUNK(en.name) && (beta ? /(^|\/)CH_Fishing_Beta_mac[^/]*\.zip$/ : /(^|\/)CH_(Trucking|Fishing)_mac[^/]*\.zip$/).test(en.name));
     if (inner) { buf = Buffer.from(zipRead(buf, inner, MAX_UPLOAD)); entries = zipEntries(buf); }
   }
   if (!entries.some(en => JUNK(en.name))) return buf;
@@ -688,6 +702,19 @@ function zipAppVersion(buf) {
   const m = zipRead(buf, main).toString("utf8").match(/APP_VERSION = "(vA\d{1,3}\.\d{1,3}\.\d{2}(?:\.\d{1,2})?)"/);
   if (!m) throw Object.assign(new Error("couldn't find the app version inside the zip"), {status: 400});
   return m[1];
+}
+
+function zipBetaVersion(buf) {
+  const entries = zipEntries(buf);
+  for (const en of entries) {
+    if (!BETA_ROOT.test(en.name) || en.name.split("/").includes("..") || en.name.includes("\\"))
+      throw Object.assign(new Error("zip contains files outside the app"), {status: 400});
+  }
+  const main = entries.find(en => en.name === "CH Fishing Beta.app/Contents/Resources/VERSION");
+  if (!main) throw Object.assign(new Error("zip doesn't contain CH Fishing Beta.app"), {status: 400});
+  const v = zipRead(buf, main, 1024).toString("utf8").trim();
+  if (!BETA_RE.test(v)) throw Object.assign(new Error("couldn't find the Beta version inside the zip"), {status: 400});
+  return v;
 }
 
 // ------------------------------------------------------------------ router
@@ -741,7 +768,9 @@ const server = http.createServer(async (req, res) => {
       if (!dlAccess(req)) return sendErr(res, 401, "access code required");
       const dl = effective("downloads").obj;
       if (!dl) return sendErr(res, 404, "no release published yet");
-      return send(res, 200, {version: dl.version, date: dl.date, file: dl.file, size: dl.size, sha256: dl.sha256});
+      const b = readJSON(F.downloadsBeta, null);
+      return send(res, 200, {version: dl.version, date: dl.date, file: dl.file, size: dl.size, sha256: dl.sha256,
+                             beta: b && isBeta(b.version) ? {version: b.version, date: b.date, file: b.file, size: b.size, sha256: b.sha256} : null});
     }
     // Session code registry: every app's session code is registered (as a fingerprint - the code itself never
     // reaches this server, it's the key to the encrypted dashboard). A code someone else is using can't be
@@ -824,7 +853,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (route === "/api/ping" && req.method === "POST") {
       const b = await readJsonBody(req).catch(() => ({}));
-      const v = VERSION_RE.test(b.v) ? b.v : "other";
+      const v = VERSION_RE.test(b.v) || BETA_RE.test(b.v) ? b.v : "other";
       const sid = /^[a-f0-9]{16,64}$/.test(b.s || "") ? b.s : null;
       const d = day();
       if (b.e === "start") { d.starts += 1; stats.versions[v] = (stats.versions[v] || 0) + 1; }
@@ -844,15 +873,22 @@ const server = http.createServer(async (req, res) => {
       if (String(req.headers["user-agent"] || "").startsWith("hc-driver-updater")) { day().checks += 1; statsDirty = true; }
       return send(res, 200, site.maintenance.on ? {...dl, paused: true} : dl, undefined, NO_STORE);
     }
+    if (route === "/downloads_beta.json") {                   // the Beta channel (vB apps only ask here)
+      const dl = readJSON(F.downloadsBeta, null);
+      if (!dl) return sendErr(res, 404, "no beta published");
+      if (String(req.headers["user-agent"] || "").startsWith("ch-fishing-beta-updater")) { day().checks += 1; statsDirty = true; }
+      return send(res, 200, site.maintenance.on ? {...dl, paused: true} : dl, undefined, NO_STORE);
+    }
     if (route === "/changelog.json") { const c = effective("changelog").obj; return c ? send(res, 200, c, undefined, NO_STORE) : sendErr(res, 404, "not found"); }
 
-    const dm = route.match(/^\/downloads\/(CH_Fishing_mac\.zip|CH_Fishing\.dmg|CH_Trucking_mac\.zip|CH_Trucking\.dmg)$/);
+    const dm = route.match(/^\/downloads\/(CH_Fishing_mac\.zip|CH_Fishing\.dmg|CH_Trucking_mac\.zip|CH_Trucking\.dmg|CH_Fishing_Beta_mac\.zip|CH_Fishing_Beta\.dmg)$/);
     if (dm) {
       // gated: a browser needs an unlocked access code; the installed app sends its update key
       if (!dlAccess(req) && !updateKeyOk(req)) return sendErr(res, 403, "access code required");
       const fromData = path.join(DATA, "downloads", dm[1]);
       const eff = effective("downloads");
-      const file = eff.from === "data" && fs.existsSync(fromData) ? fromData : path.join(SITE, "downloads", dm[1]);
+      const file = dm[1].includes("_Beta") ? fromData
+        : eff.from === "data" && fs.existsSync(fromData) ? fromData : path.join(SITE, "downloads", dm[1]);
       if (req.method === "GET") { day().downloads += 1; stats.totals.downloads += 1; statsDirty = true; }
       return serveFile(req, res, file, {"Content-Disposition": `attachment; filename="${dm[1]}"`});
     }

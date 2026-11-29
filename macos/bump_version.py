@@ -6,10 +6,13 @@ Bump ONE part's version and add its changelog entry. Only the part you changed g
   python3 macos/bump_version.py app "Short title" "Change one" ...
   python3 macos/bump_version.py web --minor "Title" "..."     # 1.0.03 -> 1.1.00   (--major: -> 2.0.00)
   python3 macos/bump_version.py app --patch-note "Title" "..." # vA1.6.18 -> vA1.6.18.1 (Patch Note 1), .1 -> .2
+  python3 macos/bump_version.py beta "Title" "..."             # the native Beta app: vB1.0.00 -> vB1.0.01
+  python3 macos/bump_version.py beta --set vB1.0.00 "Title" "..."   # (first Beta / a chosen number)
                                                                # the next normal bump goes vA1.6.18.x -> vA1.6.19
 
   web  = website pages, scripts, styles, the Node.js server, setup files     -> Web.X.Y.ZZ
   app  = the Mac app (anything in app/ or macos/ that ships in the app)      -> vA X.Y.ZZ
+  beta = the native Mac app (swift/) with the engine inside                  -> vB X.Y.ZZ
 
 Updates every place the version lives:
   app: app/hc_driver.py APP_VERSION, web/changelog.json "app", CHANGELOG.md, README tables
@@ -49,6 +52,9 @@ def bump(nums, kind):
 
 
 def current(part):
+    if part == "beta":
+        m = re.fullmatch(r"vB(\d+)\.(\d+)\.(\d{2})(?:\.(\d+))?", read(P("swift", "VERSION")).strip())
+        return m.groups()[:3] + ((m.group(4),) if m.group(4) else ())
     if part == "app":
         m = re.search(r'APP_VERSION = "vA(\d+)\.(\d+)\.(\d{2})(?:\.(\d+))?"', read(P("app", "hc_driver.py")))
         return m.groups()[:3] + ((m.group(4),) if m.group(4) else ())
@@ -57,7 +63,9 @@ def current(part):
 
 def regen_changelog_md(cl):
     md = "# Changelog\n\nThe website shows this from `changelog.json`, which is the source of truth.\n"
-    for part, label in (("app", "Mac app"), ("web", "Website")):
+    for part, label in (("beta", "Mac app Beta (native, vB)"), ("app", "Mac app"), ("web", "Website")):
+        if part not in cl:
+            continue
         md += f"\n## {label}\n"
         for r in cl[part]:
             md += f"\n### {r['version']} ({r['date']}): {r['title']}\n" + "".join(f"- {c}\n" for c in r["changes"])
@@ -66,13 +74,19 @@ def regen_changelog_md(cl):
 
 def main():
     args = sys.argv[1:]
-    if not args or args[0] not in ("app", "web"):
+    if not args or args[0] not in ("app", "web", "beta"):
         sys.exit(__doc__)
     part = args.pop(0)
     kind = "patch"
+    forced = None
+    if args and args[0] == "--set" and part == "beta":
+        args.pop(0)
+        forced = args.pop(0)
+        if not re.fullmatch(r"vB\d{1,3}\.\d{1,3}\.\d{2}(\.\d{1,2})?", forced):
+            sys.exit("--set needs a version like vB1.0.00")
     if args and args[0] in ("--minor", "--major", "--patch-note"):
         kind = args.pop(0)[2:]
-        if kind == "patch-note" and part != "app":
+        if kind == "patch-note" and part not in ("app", "beta"):
             sys.exit("--patch-note is for the Mac app")
     if len(args) < 2:
         sys.exit("Give a title and at least one change, e.g.:\n  python3 macos/bump_version.py web \"Admin fixes\" \"Fixed login on Safari\"")
@@ -80,10 +94,15 @@ def main():
 
     old = tuple(int(x) for x in current(part))
     new = bump(old, kind)
-    fmt = (lambda t: f"vA{t[0]}.{t[1]}.{t[2]:02d}" + (f".{t[3]}" if len(t) > 3 else "")) if part == "app" else (lambda t: f"Web.{t[0]}.{t[1]}.{t[2]:02d}")
+    pre = {"app": "vA", "beta": "vB"}.get(part)
+    fmt = (lambda t: f"{pre}{t[0]}.{t[1]}.{t[2]:02d}" + (f".{t[3]}" if len(t) > 3 else "")) if pre else (lambda t: f"Web.{t[0]}.{t[1]}.{t[2]:02d}")
     old_v, new_v = fmt(old), fmt(new)
+    if forced:
+        new_v = forced
 
-    if part == "app":
+    if part == "beta":
+        write(P("swift", "VERSION"), new_v + "\n")
+    elif part == "app":
         p = P("app", "hc_driver.py")
         write(p, read(p).replace(f'APP_VERSION = "{old_v}"', f'APP_VERSION = "{new_v}"', 1))
     else:
@@ -94,10 +113,16 @@ def main():
         write(P("package.json"), json.dumps(pkg, indent=2) + "\n")
 
     cl = json.loads(read(P("web", "changelog.json")))
+    cl.setdefault(part, [])
+    cl[part] = [r for r in cl[part] if r["version"] != new_v]
     cl[part].insert(0, {"version": new_v, "date": datetime.date.today().isoformat(), "title": title, "changes": changes})
     write(P("web", "changelog.json"), json.dumps(cl, indent=2) + "\n")
     regen_changelog_md(cl)
 
+    if part == "beta":
+        print(f"Mac app Beta: {old_v} -> {new_v}  (the other parts' versions are unchanged)")
+        print("Next: ./macos/build_beta.sh (on a Mac), or push with [beta] in the commit message")
+        return
     # README tables / version lines
     p = P("README.md")
     label = "Mac app" if part == "app" else "Website"

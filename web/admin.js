@@ -169,7 +169,7 @@ function upload(file, kind, meta) {
 $("relForm").addEventListener("submit", async e => {
   e.preventDefault();
   const version = $("rVer").value.trim();
-  if (!/^vA\d{1,3}\.\d{1,3}\.\d{2}(\.\d{1,2})?$/.test(version)) return msg("relMsg", "Version must look like vA1.0.03 (patch note: vA1.0.03.1).");
+  if (!/^v[AB]\d{1,3}\.\d{1,3}\.\d{2}(\.\d{1,2})?$/.test(version)) return msg("relMsg", "Version must look like vA1.0.03 (patch note: vA1.0.03.1; the Beta: vB1.0.00).");
   const notes = $("rNotes").value.split("\n").map(s => s.trim()).filter(Boolean);
   const meta = {version, title: $("rTitle").value.trim(), notes, sig: $("rSig").value.trim()};
   $("rBarWrap").classList.remove("hide");

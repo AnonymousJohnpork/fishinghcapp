@@ -2,6 +2,17 @@
 
 The website shows this from `changelog.json`, which is the source of truth.
 
+## Mac app Beta (native, vB)
+
+### vB1.0.00 (2026-11-28): First native Mac app (Beta)
+- A native Mac app (Swift) instead of Python + Qt for the windows: lighter, starts quicker, and the small panel is a real macOS floating panel that's allowed on top of a full-screen Roblox - clicking it doesn't take you out of the game
+- On-screen statistics drawn natively, click-through, on top of the game
+- Dock icon with its 'open' dot, Dock click opens the full window; a fish in the menu bar (show/hide the panel, start, stop, settings, updates, quit)
+- Your Telegram bot token is kept in the macOS Keychain instead of a settings file (moved there automatically)
+- Native settings for the small panel and the statistics; everything else in the full window (All settings…)
+- Fishing, inventory, boat storage, alerts and statistics run on the same tested engine as vA1.6.18.7, bundled inside - same data, nothing to set up again
+- Its own updates from the website's Beta channel (checked: size, SHA-256, signature, version) - runs next to the stable app, not at the same time
+
 ## Mac app
 
 ### vA1.6.18.7 (2026-11-27): Patch Note #7: storage opens, no wrong drops, sharper statistics
@@ -377,6 +388,11 @@ The website shows this from `changelog.json`, which is the source of truth.
 - Finds the HUD in fullscreen or windowed mode; route profiles with per-route tuning
 
 ## Website
+
+### Web.1.3.06 (2026-11-28): Beta channel for the native Mac app
+- The download page offers the new native CH Fishing Beta (vB) next to the stable app, with its own version, size, fingerprint and what's new
+- Server: a separate Beta release channel (downloads_beta.json and its own download files) - stable apps are never offered the Beta
+- Admin: releases can be published as vB (Beta) as well as vA
 
 ### Web.1.3.05 (2026-11-27): Patch-note versions
 - The download page, home page, admin release form and server accept patch-note versions like vA1.6.18.1 (Patch Note 1 for vA1.6.18)
