@@ -3,6 +3,10 @@ import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = Model()
+    let bar = TensionSmoother()                      // the smooth tension bar (panel + statistics)
+    let hotKeys = HotKeys()
+    var activity: NSObjectProtocol?
+    var lastAXCheck = Date.distantPast
     var engine: Engine!
     var updater = Updater()
     var panel: FloatingPanel!
@@ -26,6 +30,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         if Installer.offerMove() { NSApp.terminate(nil); return }
+        // no App Nap while open: the bar animation and the hotkeys must stay on time with Roblox in front
+        activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical],
+                                                         reason: "Showing the fishing panel and handling your keys")
+        hotKeys.onPress = { [weak self] a in self?.hotkey(a) }
+        checkAccessibility(prompt: true)
         buildMenu()
         buildStatusItem()
         buildPanels()
@@ -70,7 +79,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         switch m["type"] as? String {
         case "hello":
             secretsSynced = false
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.syncSecrets() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                self?.syncSecrets()
+                self?.sendHotkeys()                      // a fresh engine: tell it which keys come from here
+            }
+        case "bar":
+            bar.feed(on: (m["on"] as? Bool) ?? false, value: (m["v"] as? NSNumber)?.doubleValue ?? 0,
+                     mood: m["mood"] as? String, at: (m["at"] as? NSNumber)?.doubleValue ?? Date().timeIntervalSince1970)
         case "secret":
             guard let k = m["key"] as? String, let v = m["value"] as? String else { return }
             if !secretsSynced {
@@ -81,6 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         case "state":
             model.apply(m)
+            if hotKeys.set(model.codes) { sendHotkeys() }
             if firstConnect {
                 firstConnect = false
                 if !Front.robloxInFront() { showFull() }     // like the vA app: its window on first start
@@ -101,6 +117,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if works { engine.send(["cmd": "keychain_ok"]) }   // the engine then drops it from the settings file
         secretsSynced = true
+    }
+
+    func sendHotkeys() {
+        engine?.send(["cmd": "hotkeys", "actions": Array(hotKeys.registered.keys).sorted()])
+    }
+
+    /// An app hotkey pressed (registered with macOS: every press arrives, even a quick tap).
+    func hotkey(_ a: String) {
+        if a == "hide" {                                 // the small panel is this app's: hide / show it here
+            if userHidden || model.hidden {
+                togglePanel()
+            } else {
+                userHidden = true
+                panel.orderOut(nil)
+                engine.send(["cmd": "hide_full"])
+            }
+            return
+        }
+        engine.send(["cmd": "hotkey", "action": a])
+    }
+
+    /// The engine presses keys and the reel button as this app: macOS needs Accessibility allowed for it
+    /// (for CH Fishing Beta - allowing the older CH Fishing app doesn't count).
+    func checkAccessibility(prompt: Bool = false) {
+        lastAXCheck = Date()
+        let ok: Bool
+        if prompt {
+            let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+            ok = AXIsProcessTrustedWithOptions(opts)
+        } else {
+            ok = AXIsProcessTrusted()
+        }
+        let w = ok ? "" : "Keys and reeling need Accessibility: System Settings → Privacy & Security → "
+            + "Accessibility → turn on CH Fishing Beta."
+        if model.warning != w { model.warning = w }
     }
 
     func act(_ what: String) {
@@ -132,6 +183,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel = FloatingPanel(clickThrough: false)
         overlay = FloatingPanel(clickThrough: true)
         overlay.contentView = overlayView
+        overlayView.bar = bar
+        bar.onFrame = { [weak self] in                    // the statistics' bar moves with the panel's, 60x a second
+            guard let s = self, s.overlay.isVisible, s.overlayView.tension != nil else { return }
+            s.overlayView.needsDisplay = true
+        }
         rebuildPanelContent()
     }
 
@@ -139,7 +195,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let size = model.cfgString("mini_size", "Medium")
         panelSize = size
         let scale: CGFloat = size == "Small" ? 0.92 : size == "Large" ? 1.15 : 1.0
-        panel.contentView = NSHostingView(rootView: MiniView(model: model, act: { [weak self] in self?.act($0) },
+        panel.contentView = NSHostingView(rootView: MiniView(model: model, bar: bar, act: { [weak self] in self?.act($0) },
                                                              size: scale))
     }
 
@@ -207,6 +263,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             engine?.send(["cmd": "own_rects", "rects": rects])
         }
         updateStatusMenu()
+        if Date().timeIntervalSince(lastAXCheck) > 2 { checkAccessibility() }
     }
 
     // ------------------------------------------------------------------ menus

@@ -2262,19 +2262,31 @@ class Driver(threading.Thread):
 
     def fishing_hotkeys(self, cfg):
         """Fishing mode: the keys set in Settings > Keybinds (default F10 start/pause, F12 stop, F9 hide,
-        F8 stop recording a boat path)."""
+        F8 stop recording a boat path). Keys the native app (vB) has registered with macOS come from there instead
+        (every press, even a quick tap) - they're skipped here so one press never counts twice."""
+        native = getattr(self.app, "native_hotkeys", None) or ()
+        for action in ("stop", "start", "hide", "record"):
+            if action in native:
+                self._hot_prev.pop("act_" + action, None)
+                continue
+            if self.pressed("act_" + action, key_code(cfg, action)):
+                self.hotkey_action(action)
+
+    def hotkey_action(self, action):
+        """What an app hotkey does (Settings > Keybinds), from polling or from the native app."""
+        cfg = self.app.cfg
         fisher = getattr(self.app, "fisher", None)
-        if self.pressed("act_stop", key_code(cfg, "stop")) and fisher:
+        if action == "stop" and fisher:
             self.app._boat_test_stop = True               # also stops a boat-storage test walk
             fisher.stop_fishing(f"Emergency stop ({key_name(cfg, 'stop')})")
             rec = getattr(self.app, "recorder", None)
             if rec and rec.active:
                 rec.cancel()
-        if self.pressed("act_start", key_code(cfg, "start")) and fisher:
+        elif action == "start" and fisher:
             fisher.toggle()
-        if self.pressed("act_hide", key_code(cfg, "hide")):
+        elif action == "hide":
             self.app._toggle_hide_req = True          # hide / show the window (fishing keeps going)
-        if self.pressed("act_record", key_code(cfg, "record")):
+        elif action == "record":
             rec = getattr(self.app, "recorder", None)
             if rec and rec.active:
                 rec.finish()
@@ -2361,7 +2373,8 @@ class Driver(threading.Thread):
                 try:
                     self.handle_hotkeys(sct)
                     if self.app.cfg.get("mode") == "Fishing" and not self.running:
-                        time.sleep(0.08)               # fishing mode: only hotkeys here (fishing has its own loop)
+                        time.sleep(0.03)               # fishing mode: only hotkeys here (fishing has its own loop);
+                                                       # often enough that a quick tap isn't missed
                         continue
                     self.tick(sct)
                 except Exception as e:  # keep the thread alive, never leave keys held
@@ -3806,6 +3819,9 @@ def main():
                 if os.environ.get("HC_ENGINE") == "1":      # inside the native app: no classic window
                     return 5
                 print("New interface failed to start - opening the classic window instead")
+    if os.environ.get("HC_ENGINE") == "1":          # inside the native app: never the classic (vA) window
+        sys.stderr.write("engine: the Qt package (PySide6) is missing\n")
+        return 5
     root = tk.Tk()
     root.title(f"CH Trucking {APP_LABEL}")
     if tk.TkVersion < 8.6:
