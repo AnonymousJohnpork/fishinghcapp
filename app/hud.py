@@ -269,7 +269,7 @@ def ocr_lines(img, upscale=2, fast=False):
     if upscale != 1:
         im = im.resize((im.width * upscale, im.height * upscale), Image.LANCZOS)
     buf = io.BytesIO()
-    im.save(buf, "PNG")
+    im.save(buf, "PNG", compress_level=1)       # light compression: several times quicker to make, same pixels
     raw = buf.getvalue()
     data = NSData.dataWithBytes_length_(raw, len(raw))
     handler = Vision.VNImageRequestHandler.alloc().initWithData_options_(data, None)

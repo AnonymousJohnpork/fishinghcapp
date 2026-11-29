@@ -867,6 +867,19 @@
   ],
   "beta": [
     {
+      "version": "vB1.0.01.1",
+      "date": "2026-11-28",
+      "title": "Drops the right fish, faster sorting, smooth reeling",
+      "changes": [
+        "Fish not on your keep list are dropped again: keep words match whole words ('tuna' no longer keeps Little Tunny)",
+        "inventory.log shows which keep word kept a fish",
+        "Faster sorting: small spots are read instead of the whole inventory",
+        "Tension: a thin bar near 0% is read right (no more false 'running')",
+        "Reels firmly back up after a fish runs - no more stuttering at 0%",
+        "Fish that run a lot are no longer treated like sharks"
+      ]
+    },
+    {
       "version": "vB1.0.01",
       "date": "2026-11-28",
       "title": "Fixes from your logs, logs folder, loading screen",

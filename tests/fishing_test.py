@@ -735,20 +735,27 @@ if core is not None:
              "0.71b": [(720, 220), "Medium Common Atlantic Menhaden"], "4.5lb": [(540, 220), "Small Common Bluegill"]}
     state = {"mouse": (0, 0), "sel": set(), "hovers": 0, "hot_clicks": 0, "presses": 0}
 
+    def _screen():                                  # everything on screen (the window also reaches over the hotbar)
+        return [("41 units used", (300, 400, 360, 410)), ("/ 100 units", (300, 412, 340, 420)),
+                (f"{len(state['sel'])} selected", (500, 405, 540, 413))] + \
+            [(k, (x, y, x + 30, y + 9)) for k, ((x, y), _) in ITEMS.items()] + \
+            [(k, (300 + 60 * i, 640, 330 + 60 * i, 649)) for i, k in enumerate(ITEMS)] + \
+            [("Master Fishing Rod", (200, 640, 280, 650))]
+
     def fake_ocr(self, frac, scale=2.0, fast=False):
-        if frac == self.INV_AREA:                   # the window also reaches over the hotbar (its copies of the fish)
-            return [("41 units used", (300, 400, 360, 410)), ("/ 100 units", (300, 412, 340, 420)),
-                    (f"{len(state['sel'])} selected", (500, 405, 540, 413))] + \
-                [(k, (x, y, x + 30, y + 9)) for k, ((x, y), _) in ITEMS.items()] + \
-                [(k, (300 + 60 * i, 640, 330 + 60 * i, 649)) for i, k in enumerate(ITEMS)]
+        """Like a real screen: whatever lies inside the region read (a small spot shows what's in that spot)."""
+        state["reads"] = state.get("reads", 0) + 1
+        x0, y0, x1, y1 = frac[0] * 1000, frac[1] * 700, frac[2] * 1000, frac[3] * 700
+        out = [(t, b) for t, b in _screen() if x0 <= (b[0] + b[2]) / 2 <= x1 and y0 <= (b[1] + b[3]) / 2 <= y1]
+        if frac == self.INV_AREA:                   # reaches over the hotbar too: its copies must never be clicked
+            return _screen()
         if frac == self.HOTBAR_AREA:
-            return [("Master Fishing Rod", (200, 640, 280, 650))] + \
-                [(k, (300 + 60 * i, 640, 330 + 60 * i, 649)) for i, k in enumerate(ITEMS)]
+            return out
         mx, my = state["mouse"]                     # pop-up next to the mouse
         for k, ((x, y), nm) in ITEMS.items():
             if abs(mx - (x + 15 - 9 * 0.6)) < 3 and abs(my - (y + 9 + 9 * 1.2)) < 3:
-                return [(nm, (mx + 10, my - 30, mx + 120, my - 20)), (k, (mx + 10, my - 18, mx + 40, my - 10))]
-        return [("Master Fishing Rod", (200, 640, 280, 650))]
+                return [(nm, (mx + 10, my - 30, mx + 120, my - 20)), (k, (mx + 10, my - 18, mx + 40, my - 10))] + out
+        return out
 
     def fake_move(x, y):
         state["mouse"] = (x, y)
@@ -1820,6 +1827,37 @@ _fm = fish_memory.FishMemory(os.path.join(tempfile.mkdtemp(), "m.json")) if hasa
 if _fm is not None:
     _les = _fm.fight_done("Test Rod", False, 3.0, 0.0, {"peak": 0.0, "low": None, "slack": 0})
     checks.append(("a fight with no tension readings teaches nothing (%s)" % _les, "nothing learned" in (_les or "")))
+# 2026-11-28 clip: a thin sliver near 0% after a run - calm (yellow-green) must read "reel", a red one "run"
+for _f, _want in [("calm_sliver", "reel"), ("calm_sliver2", "reel"), ("run_sliver", "run"), ("warn_36", "warn")]:
+    _p = np.array(Image.open(os.path.join(os.path.dirname(__file__), "fixtures", f"panel_clip1128_{_f}.png")).convert("RGB"))
+    _o = fishing._read_panel_fast(_p, {})
+    checks.append((f"clip 11-28 {_f}: reads {_want} (got {_o['mood']}, {_o['tension']:.2f})", _o["mood"] == _want))
+# after a run, the bar near 0 and slow to climb: it must hold and bring the tension back up quickly (it used to
+# tap lightly and back off at 1% - a stuttering bar that sat near 0% between runs)
+_rr = fishing.Reeler(0.70, 0.40)
+_rr.reset()
+_tt, _now, _lag, _reach = 0.0, 0.0, [], None
+while _now < 6:
+    _lag.append(_tt)
+    _md = "run" if _now < 1.0 else "reel"
+    _rr.step({"tension": _lag[-4] if len(_lag) >= 4 else _tt, "mood": _md, "progress": 0.5, "orange": 0.0}, now=_now)
+    _dn = _rr.press(_now)
+    if _md == "run":
+        _tt = min(0.5, 0.05 + _now * 0.9) if _now < 0.5 else max(0.0, 0.5 - (_now - 0.5) * 1.2)
+    else:
+        _tt = max(0.0, _tt + ((0.55 * (0.4 + _tt)) if _dn else -0.30) / 60)
+    if _now >= 1.0 and _reach is None and _tt >= 0.25:
+        _reach = _now - 1.0
+    _now += 1 / 60
+checks.append((f"after a run: tension back up to 25% quickly ({_reach})", _reach is not None and _reach < 1.5))
+# keep list: whole words (the 2026-11-28 clip: 'tuna' on the list kept every Little Tunny, so none were dropped)
+_km = fish_memory.FishMemory(os.path.join(tempfile.mkdtemp(), "k.json"))
+for _n, _k, _e in [("Large Common Little Tunny (9.6lb)", ["tuna"], False), ("Large Rare Bluefin Tuna", ["tuna"], True),
+                   ("Medium Rare Bullshark (220lb)", ["shark"], True), ("Large Rare White Shark", ["white shark"], True),
+                   ("Medium Rare Jeliyfish (3.7lb)", ["jellyfish"], True), ("Medium Rare Jellyfish", ["Rare"], True),
+                   ("Large Common Little Tunny", ["Rare", "Legendary"], False), ("Large Epic Sawfish", ["shark"], False),
+                   ("Huge Rare Anglerfish (28lb)", ["angler"], True), ("Small Uncommon Cunner", ["orca", "shark"], False)]:
+    checks.append((f"keep list {_k} -> {_n}: {'keep' if _e else 'drop'}", _km.keep(_n, _k, record=False) is _e))
 # logs folder: old logs move in, crashes in threads go to crash.log
 import logs as _logs  # noqa: E402
 _d = tempfile.mkdtemp()

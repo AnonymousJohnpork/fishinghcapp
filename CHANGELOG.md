@@ -4,6 +4,14 @@ The website shows this from `changelog.json`, which is the source of truth.
 
 ## Mac app Beta (native, vB)
 
+### vB1.0.01.1 (2026-11-28): Drops the right fish, faster sorting, smooth reeling
+- Fish not on your keep list are dropped again: keep words match whole words ('tuna' no longer keeps Little Tunny)
+- inventory.log shows which keep word kept a fish
+- Faster sorting: small spots are read instead of the whole inventory
+- Tension: a thin bar near 0% is read right (no more false 'running')
+- Reels firmly back up after a fish runs - no more stuttering at 0%
+- Fish that run a lot are no longer treated like sharks
+
 ### vB1.0.01 (2026-11-28): Fixes from your logs, logs folder, loading screen
 - Boat storage always closes: it no longer opens again and stays open
 - The inventory no longer gets left open, so unwanted fish drop again
