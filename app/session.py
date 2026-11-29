@@ -266,17 +266,18 @@ class Publisher(threading.Thread):
 
 
 def push_log(service, ok, reason=None):
-    """One line per phone alert in logs/push.log: time, service, result. Never the message,
+    """One line per phone alert in push.log (in the app's data folder): time, service, result. Never the message,
     topic or bot token - just enough to see why alerts aren't arriving."""
     try:
         folder = os.environ.get("HC_DATA_DIR") or _LOG_DIR[0]
         if not folder:
             return
+        path = os.path.join(folder, "push.log")
         line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {service}: {'sent' if ok else 'FAILED - ' + str(reason)[:120]}\n"
-        if not os.environ.get("HC_DATA_DIR"):
-            os.environ["HC_DATA_DIR"] = folder            # (the logs folder lives in the data folder)
-        import logs
-        logs.write("push.log", line)
+        if os.path.exists(path) and os.path.getsize(path) > 200_000:
+            os.replace(path, path + ".old")
+        with open(path, "a") as f:
+            f.write(line)
     except OSError:
         pass
 
@@ -900,14 +901,8 @@ class Session:
 
             do_POST = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = do_HEAD
 
-        class Srv(ThreadingHTTPServer):
-            def server_bind(self):                   # skip the reverse-DNS name lookup (can hang for a minute)
-                import socketserver
-                socketserver.TCPServer.server_bind(self)
-                self.server_name, self.server_port = "localhost", self.server_address[1]
-
         try:
-            self.server = Srv(("0.0.0.0", PORT), H)
+            self.server = ThreadingHTTPServer(("0.0.0.0", PORT), H)
         except OSError:
             return None
         threading.Thread(target=self.server.serve_forever, daemon=True).start()

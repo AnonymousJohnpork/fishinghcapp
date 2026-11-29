@@ -255,47 +255,6 @@ class SmoothBar(QWidget):
         p.end()
 
 
-ENGINE = os.environ.get("HC_ENGINE") == "1"
-NATIVE_VERSION = os.environ.get("CH_NATIVE_VERSION", "") if ENGINE else ""   # the native app's own vB version
-
-
-def shown_version():
-    """The version you see: the native app's (vB) inside it, this app's (vA) otherwise."""
-    return core.version_label(NATIVE_VERSION) if NATIVE_VERSION else core.version_label(core.APP_VERSION)
-
-
-def shown_label():
-    return f"{core.version_label(NATIVE_VERSION)} Beta" if NATIVE_VERSION else core.APP_LABEL
-
-
-class _OverlayData:
-    """Engine mode: the on-screen statistics as data for the native app to draw (same placement rules)."""
-    SIZES = {"Small": 12, "Medium": 14, "Large": 17}
-
-    def __init__(self):
-        self.lines, self.tension, self.mood, self.px, self.backdrop, self.rect = [], None, None, 14, False, None
-
-    def set_content(self, lines, tension, mood, size, backdrop):
-        self.lines, self.tension, self.mood = lines, tension, mood
-        self.px, self.backdrop = self.SIZES.get(size, 14), backdrop
-
-    def place(self, win, where):
-        x, y, w, h = win
-        ww = max(220, int(self.px * 21))
-        hh = int(self.px * 1.55 * (len(self.lines) + 1.6)) + 16
-        if where == "Right":
-            gx, gy = x + w - ww - int(w * 0.015), y + int(h * 0.38)
-        elif where == "Top":
-            gx, gy = x + int(w * 0.5 - ww / 2), y + int(h * 0.11)
-        else:
-            gx, gy = x + int(w * 0.012), y + int(h * 0.36)
-        self.rect = [gx, gy, ww, hh]
-
-    def as_dict(self):
-        return {"lines": [[t, c] for t, c in self.lines], "tension": self.tension, "mood": self.mood, "px": self.px,
-                "backdrop": bool(self.backdrop), "rect": self.rect}
-
-
 class StatsOverlay(QWidget):
     """
     Statistics on top of the game while fishing: clear background, white text with a dark outline so it reads on
@@ -490,7 +449,7 @@ class Window(QMainWindow):
         self.sliders = {}
         self.cfg["mode"] = "Fishing"                       # the app is fishing-only now
 
-        self.setWindowTitle(f"CH Fishing {shown_label()}")
+        self.setWindowTitle(f"CH Fishing {core.APP_LABEL}")
         icon = os.path.join(core.HERE, "AppIcon.png")
         if os.path.isfile(icon):
             self.setWindowIcon(QIcon(icon))
@@ -504,8 +463,7 @@ class Window(QMainWindow):
         self._key_labels = []                             # (widget, text with {key}, action) - updated on rebind
         self.build()
         self.update_key_labels()
-        if not ENGINE:                               # (the native app has its own menu-bar fish)
-            self.build_tray()
+        self.build_tray()
 
         self.driver = core.Driver(self)
         self.driver.start()
@@ -543,16 +501,14 @@ class Window(QMainWindow):
         self.timer.start(250)
         QTimer.singleShot(2500, self.site_loop)
         if self.cfg["check_updates"]:
-            if not ENGINE:                           # (the native app checks for its own updates)
-                QTimer.singleShot(4000, self.check_updates)
+            QTimer.singleShot(4000, self.check_updates)
         if self.fish_mem.health:                       # the memory check on start found and fixed something
             QTimer.singleShot(2500, lambda: self.show_toast("Memory checked", "; ".join(self.fish_mem.health)[:220]))
 
     def update_failed_notice(self):
         """The last update didn't install: say why (end of update.log) and offer the website download."""
         try:
-            import logs
-            with open(logs.path("update.log")) as fh:
+            with open(os.path.join(core.DATA_DIR, "update.log")) as fh:
                 tail = "".join(fh.readlines()[-8:]).strip()
         except OSError:
             tail = "(no update.log)"
@@ -578,63 +534,7 @@ class Window(QMainWindow):
         return p
 
     def save_config(self):
-        if ENGINE and getattr(self, "bridge", None) and getattr(self.bridge, "has_keychain", False):
-            # inside the native app: secrets live in the Keychain (only once it has confirmed it holds them)
-            import engine
-            self._secrets = getattr(self, "_secrets", {})
-            out = dict(self.cfg)
-            for k in engine.SECRET_KEYS:
-                v = out.pop(k, "")
-                if v != getattr(self, "_secrets", {}).get(k, "") and getattr(self, "bridge", None):
-                    self._secrets[k] = v
-                    self.bridge.send({"type": "secret", "key": k, "value": v})      # you typed a new one
-            core.save_json(core.CONFIG_PATH, out)
-            return
         core.save_json(core.CONFIG_PATH, self.cfg)
-
-    # ---------------------------------------------------------------- engine mode (inside the native app, vB)
-    def engine_secret(self, key, value):
-        """A secret from the macOS Keychain (memory only)."""
-        self._secrets = getattr(self, "_secrets", {})
-        self._secrets[key] = value
-        self.cfg[key] = value
-        if key == "telegram_token":
-            self.session.tg.configure(value, self.cfg.get("telegram_chat", ""))
-            if hasattr(self, "tg_token"):
-                self.tg_token.setText(value)
-
-    def engine_show_full(self):
-        """The full window (all settings) - shown from the native app's Full button / Dock icon."""
-        self.hidden_mode = False
-        self.showNormal()
-        self.raise_()
-        self.activateWindow()
-        try:
-            from AppKit import NSApplication
-            NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
-        except Exception:  # noqa: BLE001
-            pass
-
-    def engine_quit(self):
-        self._engine_quitting = True
-        self.close()
-
-    def engine_state(self):
-        """What the native panel and on-screen statistics show (sent ~10x a second)."""
-        self.refresh_mini()
-        f = self.fisher
-        t, mood = self.bar_reading("tension") if self.cfg.get("mode") == "Fishing" else (0.0, None)
-        acts = ("start", "stop", "hide", "record")
-        return {"type": "state", "t": round(time.time(), 2), "mode": self.cfg.get("mode"),
-                "running": bool(f.running), "manual": bool(getattr(f, "manual", False)), "state": f.state,
-                "title": self.mini_title.text(), "big": self.mini_big.text(), "status": self.mini_status.text(),
-                "code": self.mini_code.text(), "tension": round(float(t or 0.0), 3), "mood": mood,
-                "hidden": bool(getattr(self, "hidden_mode", False)), "full_open": bool(self.isVisible()),
-                "keys": {a: core.key_name(self.cfg, a) for a in acts},
-                "codes": {a: core.key_code(self.cfg, a) for a in acts},     # macOS key codes (native hotkeys)
-                "cfg": {k: self.cfg.get(k) for k in ("mini_on_roblox", "mini_pos", "mini_size", "over_fullscreen",
-                                                     "overlay_on", "overlay_pos", "overlay_size", "overlay_backdrop")},
-                "overlay": getattr(self, "_engine_overlay", None), "alert": getattr(self, "_engine_alert", None)}
 
     def save_routes(self):
         core.save_json(core.ROUTES_PATH, self.routes)
@@ -681,7 +581,7 @@ class Window(QMainWindow):
         names_ = QVBoxLayout()
         names_.setSpacing(0)
         names_.addWidget(label("CH Fishing", "brandname"))
-        names_.addWidget(label(shown_version(), "dim"))
+        names_.addWidget(label(core.version_label(core.APP_VERSION), "dim"))
         head.addLayout(names_, 1)
         sl_.addLayout(head)
         self.nav = QListWidget()
@@ -871,11 +771,6 @@ class Window(QMainWindow):
         QTimer.singleShot(80, self.apply_fullscreen_overlay)
 
     def toggle_hidden(self):
-        if ENGINE:                                   # F9: the native app hides / shows its panel
-            self.hidden_mode = not getattr(self, "hidden_mode", False)
-            if self.hidden_mode:
-                self.hide()
-            return
         if getattr(self, "hidden_mode", False):
             self.show_window()
         else:
@@ -928,8 +823,6 @@ class Window(QMainWindow):
     def check_front(self):
         """Shrink to the top-right corner while Roblox is the app in front; full size again when you click here."""
         self.note_own_rects()
-        if ENGINE:                                   # the native app shows the panel and handles the Dock
-            return
         if not self.cfg.get("mini_on_roblox", True) or getattr(self, "hidden_mode", False):
             if self.compact and not getattr(self, "hidden_mode", False):
                 self.set_compact(False)
@@ -957,7 +850,7 @@ class Window(QMainWindow):
     def note_own_rects(self):
         """Where the app's own windows are on screen (small panel / full window, on-screen statistics): the
         fishing side never reads their text as the game's (it once read 'Stop' and 'Session code' as fish names)."""
-        rects = list(getattr(self, "native_rects", []) or [])
+        rects = []
         try:
             for w in (self, getattr(self, "overlay", None)):
                 if w is not None and w.isVisible() and not w.isMinimized():
@@ -1487,7 +1380,9 @@ class Window(QMainWindow):
     # ---------------------------------------------------------------- Boats page
     def page_boats(self, lay):
         c, cl = card("Your boats")
-        cl.addWidget(label("Add your boats, pick the one you fish from and record the walk to its storage. The app then takes your keepers there.",
+        cl.addWidget(label("Each boat has its own storage in its own spot. Add your boats, choose the one you're "
+                           "fishing from, and teach the app the walk from where you fish to its storage (where "
+                           "“View Inventory [F]” shows). It then takes your keepers there by itself.",
                            "dim", wrap=True))
         r = QHBoxLayout()
         self.boat_list = QListWidget()
@@ -1515,7 +1410,12 @@ class Window(QMainWindow):
         self.boat_reach = QCheckBox("The storage is in reach from where I fish (no walking)")
         self.boat_reach.toggled.connect(lambda v: self.boat_set(reach=bool(v)))
         tl.addWidget(self.boat_reach)
-        tl.addWidget(label(f"Press Record, walk from your spot to the storage until “View Inventory [F]” shows, then press {self.kn('record')} (hold fn if needed). Don't turn the camera while recording.", "dim", wrap=True))
+        tl.addWidget(label("Record the walk: press Record, click into Roblox, walk from your fishing spot to the "
+                           "storage until “View Inventory [F]” shows, then press the record key "
+                           f"({self.kn('record')} - hold fn if your F-keys are media keys) or Stop recording. Don't "
+                           "turn the camera while recording, and keep dropped fish off the path (their “Pick Up [F]” "
+                           "prompt gets in the way). The walk back is the same steps in reverse, unless you record "
+                           "it too.", "dim", wrap=True))
         g = QHBoxLayout()
         rt = QPushButton("Record walk to storage")
         rt.setObjectName("primary")
@@ -1562,7 +1462,8 @@ class Window(QMainWindow):
                     lambda: self.cfg.get("boat_warn_pct", 85), lambda v: self.set_cfg("boat_warn_pct", int(v)))
         gg.setColumnStretch(1, 1)
         ol.addLayout(gg)
-        ol.addWidget(label("Inventory full? It tries the boat first. Boat full: you get an alert.", "dim", wrap=True))
+        ol.addWidget(label("If your inventory fills up, it always tries the boat first before stopping. When the "
+                           "boat is full you get an alert and fish stay in your inventory.", "dim", wrap=True))
         lay.addWidget(o)
         self.refresh_boats(0, force=True)
 
@@ -1716,7 +1617,9 @@ class Window(QMainWindow):
     # ---------------------------------------------------------------- Stats page
     def page_stats(self, lay):
         c, cl = card("Rare fish and big catches")
-        cl.addWidget(label("How often you catch the special fish: rare or better, sharks, orcas, anglerfish, jellyfish and your keep list.", "dim", wrap=True))
+        cl.addWidget(label("How often and when you catch the special ones: rare-or-better fish, sharks, orcas, "
+                           "anglerfish, jellyfish and everything on your keep list. Counts every catch the app has "
+                           "read since this was added (saved with your memory and in the database).", "dim", wrap=True))
         self.stats_head = label("", "h2", wrap=True)
         cl.addWidget(self.stats_head)
         cols = ["Group", "Caught", "Chance / catch", "Likely by (50%)", "Almost sure by (90%)", "Last one",
@@ -1727,7 +1630,8 @@ class Window(QMainWindow):
         cl.addWidget(self.stats_note)
         lay.addWidget(c)
         ch, chl = card("Chance of each fish")
-        chl.addWidget(label("The chance your next catch is each fish, and its share of all your catches.", "dim", wrap=True))
+        chl.addWidget(label("How likely each fish is: the chance your next catch is that fish (recent catches count "
+                            "most), and its share of everything you've ever caught.", "dim", wrap=True))
         self.chance_table = self.stat_table(["Fish", "Caught", "Chance next catch", "About 1 in", "All-time share",
                                              "Next likely", "Biggest"])
         chl.addWidget(self.chance_table)
@@ -1876,14 +1780,16 @@ class Window(QMainWindow):
         lay.addWidget(k)
 
         wt, wl = card("Overboard watch")
-        wl.addWidget(label("Stops fishing if you fall in the water.", "dim",
+        wl.addWidget(label("Notices if you fall in the water while fishing - with any boat: it compares the area around "
+                           "your character with the sea, and learns what standing on a boat looks like.", "dim",
                            wrap=True))
         wl.addWidget(self.flag("Watch for falling in the water (stops fishing and alerts you)", "water_watch"))
         wl.addWidget(self.flag("Start fishing again by itself once I'm back on a boat", "water_resume"))
         lay.addWidget(wt)
 
         pt, pl = card("Nearby players")
-        pl.addWidget(label("Alerts you when another player is near. Your name and the names below are ignored.", "dim",
+        pl.addWidget(label("Reads the name tags floating above other players. When someone shows up near you, your "
+                           "phone and Mac get an alert. Your own name and the names below are ignored.", "dim",
                            wrap=True))
         pl.addWidget(self.flag("Alert me when another player is nearby", "player_watch"))
         pl.addWidget(self.flag("Pause fishing while someone is nearby", "player_pause"))
@@ -1895,7 +1801,9 @@ class Window(QMainWindow):
         lay.addWidget(pt)
 
         oc, ol2 = card("On-screen statistics")
-        ol2.addWidget(label("Shows your fishing stats on top of the game. Clicks go through to the game.", "dim", wrap=True))
+        ol2.addWidget(label("While fishing, your stats show on top of the game: catches, per hour, tension, kept / dropped, "
+                            "when the next keeper and shark are likely, rod and inventory. Clear background, readable "
+                            "text; clicks go straight through to the game.", "dim", wrap=True))
         ol2.addWidget(self.flag("Show statistics on screen while fishing", "overlay_on"))
         ol2.addWidget(self.flag("Faint dark backdrop behind the text", "overlay_backdrop"))
         og = QGridLayout()
@@ -1910,7 +1818,9 @@ class Window(QMainWindow):
         lay.addWidget(oc)
 
         rc, rl = card("Fishing rod")
-        rl.addWidget(label("Won't cast until the rod is in your hands, and alerts you if it's put away. The buttons below teach it faster.", "dim", wrap=True))
+        rl.addWidget(label("The app won't cast until your fishing rod is in your hands, and alerts you if it gets "
+                           "unequipped while fishing. It learns what 'in hand' looks like every time you catch a fish; "
+                           "the buttons below teach it faster (have Roblox showing your hotbar).", "dim", wrap=True))
         rl.addWidget(self.flag("Wait for the rod to be equipped, alert if it's unequipped", "rod_wait"))
         rl.addWidget(self.flag("Put the rod back in my hands if it's unequipped (presses only the rod's own hotbar "
                                "number, once)", "rod_equip"))
@@ -1929,7 +1839,9 @@ class Window(QMainWindow):
         lay.addWidget(rc)
 
         it, il = card("Items: keep one of each")
-        il.addWidget(label("Keeps one of each item below and drops the extra copies.", "dim",
+        il.addWidget(label("When the app sorts the inventory it also keeps ONE of each item below and drops the extra "
+                           "copies, one at a time, always keeping one. Items only show a picture, so it groups tiles "
+                           "with the same picture and learns each picture's name once by pointing at it.", "dim",
                            wrap=True))
         il.addWidget(self.flag("Keep one of each, drop duplicates", "keep_one_items"))
         il.addWidget(label("Items (comma separated):", "dim"))
@@ -1959,7 +1871,11 @@ class Window(QMainWindow):
         self.tg_box = QFrame()
         tl = QVBoxLayout(self.tg_box)
         tl.setContentsMargins(0, 4, 0, 4)
-        tl.addWidget(label("Telegram (free, no limit):\n1. In Telegram, open @BotFather and send /newbot.\n2. Paste the token below.\n3. Press Connect, then press Start in your bot.", "dim",
+        tl.addWidget(label("Telegram setup (free, no daily limit):\n"
+                           "1. In Telegram, open @BotFather, send /newbot and follow the steps.\n"
+                           "2. Copy the token it gives you (looks like 123456789:AAF...) and paste it below.\n"
+                           "3. Press Connect - Telegram opens your bot: press Start and the app picks it up.\n"
+                           "The token stays on this Mac - alerts go straight from the app to Telegram.", "dim",
                            wrap=True))
         trow = QHBoxLayout()
         self.tg_token = QLineEdit(self.cfg.get("telegram_token", ""))
@@ -2262,13 +2178,10 @@ class Window(QMainWindow):
         want = want and getattr(self, "_front_ok", True) and core.hud.roblox_found()
         ov = getattr(self, "overlay", None)
         if not want:
-            self._engine_overlay = None
             if ov and ov.isVisible():
                 ov.hide()
             return
-        if ENGINE:
-            ov = _OverlayData()
-        elif ov is None:
+        if ov is None:
             ov = self.overlay = StatsOverlay()
         sm = f.summary()
         pn = f.panel if f.state in ("REELING", "MANUAL_REEL") else {}
@@ -2313,9 +2226,6 @@ class Window(QMainWindow):
         ov.set_content(lines, t, pn.get("mood") if pn else None, cfg.get("overlay_size", "Medium"),
                        cfg.get("overlay_backdrop", False))
         ov.place(core.hud.window_bounds(), cfg.get("overlay_pos", "Left"))
-        if ENGINE:
-            self._engine_overlay = ov.as_dict()
-            return
         if not ov.isVisible():
             ov.show()
         elif now - getattr(self, "_ov_front_t", 0) > 5:      # make sure macOS keeps it in front of the game
@@ -2619,7 +2529,7 @@ class Window(QMainWindow):
 
         v, vl = card("App")
         r = QHBoxLayout()
-        r.addWidget(label(f"Version {shown_version()}" + (f" · fishing engine {core.version_label(core.APP_VERSION)}" if NATIVE_VERSION else "")))
+        r.addWidget(label(f"Version {core.version_label(core.APP_VERSION)}"))
         r.addWidget(label(core.RELEASE_STAGE.upper(), "tag"))
         r.addStretch(1)
         cu = QPushButton("Check for updates")
@@ -2662,7 +2572,9 @@ class Window(QMainWindow):
         old_lay = QVBoxLayout(old)
         old.hide()
         r, rl = card("Teach with references")
-        rl.addWidget(label("Add gameplay clips or screenshots and the app learns from them. Drag files here or use the buttons. Nothing is uploaded.", "dim", wrap=True))
+        rl.addWidget(label("Add gameplay clips, screenshots or links to clips. The app watches them with its own "
+                           "screen reading and learns bend speeds, braking, your game's road colours and lane width. "
+                           "Drag files onto this window, or use the buttons. Nothing is uploaded.", "dim", wrap=True))
         b = QHBoxLayout()
         af = QPushButton("Add videos / photos…")
         af.setObjectName("primary")
@@ -2683,12 +2595,15 @@ class Window(QMainWindow):
         rl.addWidget(self.ref_list)
         self.ref_status = label("", "dim", wrap=True)
         rl.addWidget(self.ref_status)
-        rl.addWidget(label("Works with .mp4 / .mov, screenshots and video links. Save YouTube or TikTok clips first.",
+        rl.addWidget(label("Works with .mp4 / .mov clips, screenshots and photos, and links to pages with a video "
+                           "(like ClipMac). YouTube and TikTok don't allow direct downloads: save the clip first.",
                            "dim", wrap=True))
         old_lay.addWidget(r)
 
         fm, fl = card("Fishing memory")
-        fl.addWidget(label("Learns from every cast and fight, and from you when you reel by hand.", "dim", wrap=True))
+        fl.addWidget(label("Learns from every cast and fight (and from you when you reel by hand with the app open): "
+                           "how much tension overshoots after letting go, how high it can safely go per rod, which "
+                           "cast strength and aim get bites fastest, and how long bites usually take.", "dim", wrap=True))
         self.fish_mem_lbl = label("", "", wrap=True)
         fl.addWidget(self.fish_mem_lbl)
         self.fish_species = label("", "dim", wrap=True)
@@ -2696,7 +2611,10 @@ class Window(QMainWindow):
         lay.addWidget(fm)
 
         db, dl = card("Memory on this Mac + database")
-        dl.addWidget(label("Saved on this Mac and sent to the database every 5 minutes and when you quit.", "dim", wrap=True))
+        dl.addWidget(label("Everything learned and adapted is saved on this Mac as it happens, and sent to the "
+                           "database (MySQL through your website, encrypted with your session code) every 5 minutes "
+                           "and when you quit. When the app opens it downloads the database copy and uses it if "
+                           "it's newer.", "dim", wrap=True))
         self.db_status = label("", "", wrap=True)
         dl.addWidget(self.db_status)
         row = QHBoxLayout()
@@ -2717,9 +2635,6 @@ class Window(QMainWindow):
         sf = QPushButton("Show files")
         sf.clicked.connect(lambda: subprocess.Popen(["open", core.DATA_DIR]))
         row2.addWidget(sf)
-        lg = QPushButton("Show logs")
-        lg.clicked.connect(lambda: (__import__("logs").log_dir(), subprocess.Popen(["open", __import__("logs").log_dir()])))
-        row2.addWidget(lg)
         row2.addStretch(1)
         dl.addLayout(row2)
         self.db_msg = label("", "dim", wrap=True)
@@ -2728,7 +2643,9 @@ class Window(QMainWindow):
         lay.addWidget(db)
 
         m, ml = card("Route memory")
-        ml.addWidget(label("Every contract is remembered, so later runs slow down before known bends and stops.", "dim", wrap=True))
+        ml.addWidget(label("Every contract you run is remembered (contract price + distance + minimap patterns). "
+                           "Later runs slow down before known bends, stops and tricky spots. Stored in a small "
+                           "database on this Mac, about 5-10 KB per km.", "dim", wrap=True))
         self.mem_list = QListWidget()
         self.mem_list.setMinimumHeight(140)
         self.mem_list.setStyleSheet(self.ref_list.styleSheet())
@@ -3595,14 +3512,10 @@ class Window(QMainWindow):
             self.qr.setPixmap(pil_to_pixmap(img))
 
     def closeEvent(self, ev):
-        if ENGINE and not getattr(self, "_engine_quitting", False):
-            ev.ignore()                              # closing the full window just hides it - the app keeps going
-            self.hide()
-            return
         if not getattr(self, "_sent_on_close", False):
             self._sent_on_close = True
             self.hide()
-            ld = Loading(os.path.join(core.HERE, "AppIcon.png"), shown_label())
+            ld = Loading(os.path.join(core.HERE, "AppIcon.png"), core.APP_LABEL)
             ld.show()
             ld.set(20, "Saving on this Mac…")
             try:
@@ -3714,76 +3627,6 @@ def single_instance():
     return server
 
 
-def running_vA():
-    """pid of a running CH Fishing vA app (its hc_driver.py, not this engine's), else None.
-    Found in the process list on purpose: the vA app comes to the front on ANY connection to its instance socket,
-    so asking it there would pop its window up every time the native app retries."""
-    try:
-        out = subprocess.run(["/bin/ps", "-axww", "-o", "pid=,command="], capture_output=True, text=True,
-                             timeout=3).stdout
-    except (OSError, subprocess.SubprocessError):
-        return None
-    mine = os.path.realpath(core.HERE)
-    for line in out.splitlines():
-        pid, _, cmd = line.strip().partition(" ")
-        if not pid.isdigit() or int(pid) == os.getpid() or "hc_driver.py" not in cmd:
-            continue
-        if "CH Fishing Beta.app" in cmd or mine in cmd:   # another copy of this engine, not the vA app
-            continue
-        return int(pid)
-    return None
-
-
-def engine_instance():
-    """Like single_instance(), but never sends 'show': a copy already listening is left alone."""
-    from PySide6.QtNetwork import QLocalServer, QLocalSocket
-    sock = QLocalSocket()
-    sock.connectToServer(INSTANCE_NAME)
-    if sock.waitForConnected(300):
-        sock.disconnectFromServer()
-        return None
-    QLocalServer.removeServer(INSTANCE_NAME)          # left over from a crash
-    server = QLocalServer()
-    server.listen(INSTANCE_NAME)
-    return server
-
-
-def engine_main(app):
-    """Inside the native Mac app (vB): no windows of its own until asked, no Dock icon, talks over a local socket."""
-    import engine
-    core.set_in_dock(False)                          # the native app has the Dock icon
-    pid = running_vA()
-    if pid:                                          # the older CH Fishing (vA) is open: it owns the data
-        sys.stderr.write(f"engine: CH Fishing (vA) is running (pid {pid}) - not starting\n")
-        return 3
-    server = engine_instance()
-    if server is None:                               # another fishing engine (an older one) is still running
-        sys.stderr.write("engine: another fishing engine is running\n")
-        return 6                                     # (the native app stops it and starts again)
-    engine.keep_awake()                              # no App Nap: reading the bars and the keys must stay on time
-    try:
-        core.load_modules()
-    except ImportError as e:
-        sys.stderr.write(f"engine: missing package {e.name}\n")
-        return 4
-    win = Window()
-    win._instance_server = server
-    server.newConnection.connect(lambda: (server.nextPendingConnection(), None))
-    win.bridge = engine.Bridge(win, core)
-    win._secrets = {}
-    import signal
-    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-        try:
-            signal.signal(sig, lambda *_: QTimer.singleShot(0, win.engine_quit))
-        except (ValueError, OSError):
-            pass
-    keep_alive = QTimer()
-    keep_alive.timeout.connect(lambda: None)
-    keep_alive.start(500)
-    QTimer.singleShot(0, lambda: sync_down(win))     # memory from the website, as the vA app does at start
-    return app.exec()
-
-
 def main(core_module):
     global core
     core = core_module
@@ -3791,8 +3634,6 @@ def main(core_module):
     app.setApplicationName("CH Fishing")
     app.setQuitOnLastWindowClosed(False)             # the window can be hidden while fishing keeps going
     smoke = os.environ.get("CH_SMOKE") == "1"
-    if ENGINE and not smoke:
-        return engine_main(app)
     # one copy only: if CH Fishing is already running (e.g. you clicked it in the Dock while it was tucked away -
     # it leaves the Dock to float over fullscreen Roblox), bring that one to the front and close this one
     server = None
@@ -3974,7 +3815,7 @@ def main(core_module):
             win.refloat(); win.update_dock("roblox")
             assert callable(core.keep_in_front)
             win.grab().save(f"{out}-mini.png")
-            ld = Loading(os.path.join(core.HERE, "AppIcon.png"), shown_label())
+            ld = Loading(os.path.join(core.HERE, "AppIcon.png"), core.APP_LABEL)
             ld.set(60, "Syncing your memory from the website…")
             ld.grab().save(f"{out}-loading.png")
             # on-screen statistics: paints, places itself on the game window, and reads on a bright and a dark picture

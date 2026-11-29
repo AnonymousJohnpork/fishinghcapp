@@ -665,16 +665,6 @@
   ],
   "web": [
     {
-      "version": "Web.1.3.06",
-      "date": "2026-11-28",
-      "title": "Beta channel for the native Mac app",
-      "changes": [
-        "The download page offers the new native CH Fishing Beta (vB) next to the stable app, with its own version, size, fingerprint and what's new",
-        "Server: a separate Beta release channel (downloads_beta.json and its own download files) - stable apps are never offered the Beta",
-        "Admin: releases can be published as vB (Beta) as well as vA"
-      ]
-    },
-    {
       "version": "Web.1.3.05",
       "date": "2026-11-27",
       "title": "Patch-note versions",
@@ -862,66 +852,6 @@
         "Download page for the Mac app, with version, size, install steps, release notes and a SHA-256 fingerprint",
         "Works on computer, phone and tablet; add it to your Home Screen to use it like an app",
         "End-to-end encrypted with your session code; no tracking, no IP logging, no third-party requests"
-      ]
-    }
-  ],
-  "beta": [
-    {
-      "version": "vB1.0.01.1",
-      "date": "2026-11-28",
-      "title": "Drops the right fish, faster sorting, smooth reeling",
-      "changes": [
-        "Fish not on your keep list are dropped again: keep words match whole words ('tuna' no longer keeps Little Tunny)",
-        "inventory.log shows which keep word kept a fish",
-        "Faster sorting: small spots are read instead of the whole inventory",
-        "Tension: a thin bar near 0% is read right (no more false 'running')",
-        "Reels firmly back up after a fish runs - no more stuttering at 0%",
-        "Fish that run a lot are no longer treated like sharks"
-      ]
-    },
-    {
-      "version": "vB1.0.01",
-      "date": "2026-11-28",
-      "title": "Fixes from your logs, logs folder, loading screen",
-      "changes": [
-        "Boat storage always closes: it no longer opens again and stays open",
-        "The inventory no longer gets left open, so unwanted fish drop again",
-        "Game keys always go to Roblox",
-        "Fights: the bar dropping while a fish runs no longer counts as slack line",
-        "New logs folder: fights, inventory, alerts, updates, crashes and the engine",
-        "Crash log: crashes are written to logs/crash.log",
-        "Loading screen while the app starts, saves and updates, with a Quit button that always works",
-        "Updates no longer get stuck: an old engine is closed before the new app starts",
-        "Shorter, simpler texts"
-      ]
-    },
-    {
-      "version": "vB1.0.00.1",
-      "date": "2026-11-28",
-      "title": "Smooth tension bar, reliable keys, no more Alpha pop-ups",
-      "changes": [
-        "The tension bar moves smoothly: every reading as it's taken (up to 60 a second) instead of 10 a second, gliding like the Alpha's bar",
-        "Smarter tension reading: the bar leads by how fast the tension is moving, so it shows where it is now instead of trailing behind",
-        "Hotkeys (F10 start/pause, F12 stop, F9 hide, F8 stop recording) are registered with macOS: every press works, even a quick tap with Roblox in front",
-        "F9 now always shows the small panel again, also after hiding it with the Hide button",
-        "The fishing engine no longer gets slowed down by App Nap while Roblox is in front",
-        "The panel says when Accessibility isn't allowed for CH Fishing Beta (needed for keys and reeling)",
-        "With the Alpha open, the Beta waits for you to quit it instead of popping the Alpha window up",
-        "The full window shows the Beta's version"
-      ]
-    },
-    {
-      "version": "vB1.0.00",
-      "date": "2026-11-28",
-      "title": "First native Mac app (Beta)",
-      "changes": [
-        "A native Mac app (Swift) instead of Python + Qt for the windows: lighter, starts quicker, and the small panel is a real macOS floating panel that's allowed on top of a full-screen Roblox - clicking it doesn't take you out of the game",
-        "On-screen statistics drawn natively, click-through, on top of the game",
-        "Dock icon with its 'open' dot, Dock click opens the full window; a fish in the menu bar (show/hide the panel, start, stop, settings, updates, quit)",
-        "Your Telegram bot token is kept in the macOS Keychain instead of a settings file (moved there automatically)",
-        "Native settings for the small panel and the statistics; everything else in the full window (All settings\u2026)",
-        "Fishing, inventory, boat storage, alerts and statistics run on the same tested engine as vA1.6.18.7, bundled inside - same data, nothing to set up again",
-        "Its own updates from the website's Beta channel (checked: size, SHA-256, signature, version) - runs next to the stable app, not at the same time"
       ]
     }
   ]

@@ -288,8 +288,6 @@ class FishMemory:
         Returns the lesson (shown in the app).
         """
         st = stats or {}
-        if not landed and peak <= 0.02 and st.get("low") is None:
-            return "got away before the tension showed - nothing learned"   # no readings: nothing to learn from
         r = self.rod(rod)
         strong = bool(st.get("strong"))
         if st.get("push") is not None:
@@ -951,12 +949,17 @@ class FishMemory:
         raw = re.sub(r"\(.*?\)", "", name or "")
         unsnapped = re.sub(r"^(an?\s+)?((Tiny|Small|Medium|Large|Huge|Giant|Massive)\s+)?"
                            r"((Common|Uncommon|Rare|Epic|Legendary|Mythic|Exotic)\s+)?", "", raw.strip(), flags=re.I)
+        texts = {self._norm(x) for x in (raw, sp, unsnapped) if x}
+        words = {self._norm(w) for x in (raw, sp, unsnapped) for w in (x or "").split()}
+        import difflib
         verdict = False
-        self.last_keep_match = None
         for k in keywords:
-            if any(self._kw_match(k, t) for t in (raw, sp, unsnapped) if t):
+            kn = self._norm(k)
+            if not kn:
+                continue
+            if any(self._fuzzy_in(kn, t) for t in texts) or \
+                    any(len(w) >= 3 and difflib.SequenceMatcher(None, kn, w).ratio() >= 0.78 for w in words):
                 verdict = True
-                self.last_keep_match = k                     # (logged: which keep word kept this fish)
                 break
         if not record:
             return verdict
@@ -966,36 +969,6 @@ class FishMemory:
             e["n"] += 1
             e["kept" if verdict else "dropped"] += 1
         return verdict
-
-    @classmethod
-    def _kw_match(cls, keyword, text):
-        """
-        Does a keep-list word match this name? Whole words, so 'tuna' keeps a Bluefin Tuna but NOT a Little Tunny
-        (the old letter-dropping match kept every 'Tunny' for 'tuna'). A word may also sit at the start or end of a
-        longer word ('shark' keeps a Bullshark), and a misread letter is allowed only in longer words of about the
-        same length ('jeliyfish'). Misread species are already snapped to the right name before this.
-        """
-        import difflib
-        kw = [cls._norm(w) for w in re.split(r"[\s\-]+", keyword or "") if cls._norm(w)]
-        ws = [cls._norm(w) for w in re.split(r"[\s\-]+", text or "") if cls._norm(w)]
-        if not kw or not ws:
-            return False
-        n = len(kw)
-        for i in range(len(ws) - n + 1):
-            ok = True
-            for a, b in zip(kw, ws[i:i + n]):
-                if a == b:
-                    continue
-                if n == 1 and len(a) >= 4 and (b.endswith(a) or b.startswith(a)):
-                    continue
-                if len(a) >= 5 and abs(len(a) - len(b)) <= 1 and difflib.SequenceMatcher(None, a, b).ratio() >= 0.8:
-                    continue
-                ok = False
-                break
-            if ok:
-                return True
-        k, joined = "".join(kw), "".join(ws)                 # 'whiteshark' / 'hammerheadshark' written as one word
-        return len(k) >= 6 and k in joined
 
     def seen(self):
         """Species the app has looked at in the inventory, most common first."""
