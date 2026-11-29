@@ -513,6 +513,14 @@ def mouse_drag(x0, y0, x1, y1, steps=18, hold=0.12):
     mouse_button(False, x1, y1)
 
 
+def roblox_in_front():
+    try:
+        from AppKit import NSWorkspace
+        return "roblox" in str(NSWorkspace.sharedWorkspace().frontmostApplication().localizedName() or "").lower()
+    except Exception:
+        return True                                # can't tell: don't steal focus
+
+
 def focus_roblox():
     """Bring Roblox to the front so the keys the app presses go to the game (not to this window)."""
     try:
@@ -600,12 +608,10 @@ class FishIO:
         return self.mouse_down()
 
     def log_fight(self, landed, stats, lesson):
-        """One line per fight in fights.log (app folder): what happened and what it learned."""
+        """One line per fight in logs/fights.log: what happened and what it learned."""
         try:
-            path = os.path.join(DATA_DIR, "fights.log")
-            if os.path.isfile(path) and os.path.getsize(path) > 300_000:
-                os.replace(path, path + ".old")
-            with open(path, "a") as fh:
+            import logs
+            with open(logs.path("fights.log"), "a") as fh:
                 fh.write(time.strftime("%Y-%m-%d %H:%M:%S ") + ("CAUGHT " if landed else "ESCAPED ")
                          + json.dumps(stats, default=lambda o: o.item() if hasattr(o, "item") else str(o))
                          + (f" -> {lesson}" if lesson else "") + "\n")
@@ -782,6 +788,8 @@ class FishIO:
         return key_code(self.app.cfg, action)
 
     def _key(self, code):
+        if not roblox_in_front():                  # a game key pressed while another app is in front goes nowhere
+            focus_roblox()                         # (the inventory "didn't open" in inventory.log)
         self.keys.set(code, True)
         time.sleep(0.05)
         self.keys.set(code, False)
@@ -801,12 +809,10 @@ class FishIO:
         return out
 
     def _inv_log(self, *parts):
-        """Step-by-step log of the inventory sorting (inventory.log in the app's folder, kept small)."""
+        """Step-by-step log of the inventory sorting (logs/inventory.log, kept small)."""
         try:
-            path = os.path.join(DATA_DIR, "inventory.log")
-            if os.path.isfile(path) and os.path.getsize(path) > 200_000:
-                os.replace(path, path + ".old")
-            with open(path, "a") as fh:
+            import logs
+            with open(logs.path("inventory.log"), "a") as fh:
                 fh.write(time.strftime("%H:%M:%S ") + " ".join(str(p) for p in parts) + "\n")
         except OSError:
             pass
@@ -880,8 +886,12 @@ class FishIO:
             mem.set_inv_name(fishing.weight_of(weight), name, source="catch")   # the fish just caught
         t_start = time.time()
         self._ui_cooldown()                    # the game ignores G for a moment after another window closed
-        self._key(self.code("inventory"))                                   # G = open inventory
+        if self._inv_open_now():               # left open by an earlier pass: use it, don't press G (that closes it)
+            self._inv_log("inventory: already open")
+        else:
+            self._key(self.code("inventory"))                               # G = open inventory
         t0 = time.time()
+        used = []
         try:
             lines = []
             first_wait = mem.timing("inv_open") if mem else 0.4
@@ -892,7 +902,8 @@ class FishIO:
                 if any(re.search(r"units?\s*used", t, re.I) for t, _ in lines):
                     break
                 if not pressed_again and time.time() - t0 > 1.5 and \
-                        (self._prompt_on() if self._storage_in_reach() else time.time() - t0 > 2.5):
+                        (self._prompt_on() if self._storage_in_reach() else time.time() - t0 > 2.5) and \
+                        not self._inv_open_now():                           # (slow to open is not swallowed)
                     # G was swallowed ('View Inventory' showing again = no window open): one more press
                     pressed_again = True
                     self._key(self.code("inventory"))
@@ -988,8 +999,29 @@ class FishIO:
             return out
         finally:
             time.sleep(0.05)
+            self._close_inventory(seen_open=bool(used))
+
+    def _inv_open_now(self):
+        """Is the inventory window open right now ('NN units used' showing)?"""
+        import re
+        return any(re.search(r"units?\s*used", t, re.I) for t, _ in self._ocr_region(self.INV_AREA, 1.5))
+
+    def _close_inventory(self, seen_open=False):
+        """G opens AND closes the inventory, so G is pressed only while it's really open - then checked. (It used to
+        press G at the end no matter what: when the window never opened, that press opened it and left it open.)"""
+        for attempt in range(2):
+            if not (seen_open and attempt == 0) and not self._inv_open_now():
+                if attempt:
+                    self._inv_log("inventory: closed")
+                break
             self._key(self.code("inventory"))                              # G = close inventory
-            self._ui_closed_t = time.time()
+            t0 = time.time()
+            while time.time() - t0 < 1.0 and self._inv_open_now():
+                time.sleep(0.12)
+        else:
+            if self._inv_open_now():
+                self._inv_log("inventory: still open after closing twice")
+        self._ui_closed_t = time.time()
 
     PROMPT_AREA = (0.1, 0.3, 0.9, 0.95)
 
@@ -1261,6 +1293,7 @@ class FishIO:
         mem = getattr(self.app, "fish_mem", None)
         self._inv_log(f"boat: storing on {boat['name']}")
         walked = False
+        f_pressed = False
         try:
             if not boat.get("reach"):
                 walked = True
@@ -1305,6 +1338,7 @@ class FishIO:
                                + " - re-record the walk so it ends right at the storage")
                 return out
             self._key(self.code("interact"))                                       # F = View Inventory
+            f_pressed = True
             st, t0 = None, time.time()
             f_again = False
             while time.time() - t0 < 4.0:
@@ -1316,6 +1350,11 @@ class FishIO:
                     f_again = True                         # F was swallowed (prompt still up, nothing open): again
                     self._key(self.code("interact"))
                     self._inv_log("boat: storage didn't open - pressed F once more (prompt still showing)")
+            if f_again and (not st or not st["open"]):         # the 2nd press may open it late: give it a moment
+                t1 = time.time()
+                while time.time() - t1 < 1.5 and not st["open"]:
+                    time.sleep(0.15)
+                    st = self._storage()
             if not st or not st["open"]:
                 out["note"] = f"The {boat['name']} storage didn't open after pressing {key_name(self.app.cfg, 'interact')}"
                 self._inv_log("boat:", out["note"])
@@ -1459,6 +1498,9 @@ class FishIO:
                     break
             if st and st["open"]:
                 out.update(yours=st["yours"] or out["yours"], boat=st["boat"] or out["boat"])
+            if not out["moved"] and not out["failed"] and not out["note"] and not st.get("your_fish") \
+                    and out["yours"] is None:
+                out["note"] = "Couldn't read your fish in the storage window - nothing moved"
             b_used, b_tot = out["boat"] or (None, None)
             book.update(boat["id"], move=method or boat.get("move"), used=b_used,
                         capacity=b_tot or boat.get("capacity"), last_t=time.time(), trips=boat.get("trips", 0) + 1)
@@ -1466,6 +1508,12 @@ class FishIO:
             out["ok"] = not out["note"]
             return out
         finally:
+            if f_pressed:                                  # never walk away from an open storage window
+                try:
+                    if not self._close_storage():
+                        self._inv_log("boat: storage still open - couldn't close it")
+                except Exception as e:  # noqa: BLE001
+                    self._inv_log(f"boat: closing failed ({e})")
             if walked:
                 back = boat.get("path_back") or boats.reverse_path(there)
                 boats.walk(back, self.keys, KEYCODES, lambda: True)
@@ -1490,9 +1538,16 @@ class FishIO:
                 mouse_click(*spot)
                 self._inv_log("boat: closing with the X at", [round(v) for v in spot])
             else:
+                # F opens the storage as well: a window that just closed (screen a moment behind) would open
+                # again and stay open. Press it only if it's still open after a second look and no prompt shows.
+                time.sleep(0.6)
+                if not self._storage()["open"] or self._prompt_on():
+                    self._ui_closed_t = time.time()
+                    return True
                 self._key(self.code("interact"))
+                self._inv_log("boat: closing with", key_name(self.app.cfg, "interact"))
             t0 = time.time()
-            while time.time() - t0 < 0.8:
+            while time.time() - t0 < 1.2:
                 time.sleep(0.1)
                 if not self._storage()["open"]:
                     self._ui_closed_t = time.time()
@@ -1529,8 +1584,7 @@ class FishIO:
             return None
         finally:
             time.sleep(0.1)
-            self._key(self.code("inventory"))                                      # G = close it
-            self._ui_closed_t = time.time()
+            self._close_inventory()
 
 
 class ModWatch(threading.Thread):
@@ -3797,6 +3851,13 @@ class App:
 
 
 def main():
+    try:
+        import logs                                 # everything in one logs folder; crashes go to logs/crash.log
+        logs.move_old_logs()
+        native = os.environ.get("CH_NATIVE_VERSION") if os.environ.get("HC_ENGINE") == "1" else None
+        logs.install_crash_log(f"{native} Beta (engine {APP_VERSION})" if native else APP_LABEL)
+    except Exception:  # noqa: BLE001
+        pass
     try:
         os.nice(5)          # run below the game's priority: Roblox always gets the CPU first
     except OSError:

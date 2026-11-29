@@ -222,7 +222,12 @@ class Updater:
         folder, bundle = self.install_target()
         target = os.path.join(folder, "CH Fishing.app")
         old = target if os.path.isdir(target) else bundle      # what gets replaced
-        log = os.path.join(os.environ.get("HC_DATA_DIR", tempfile.gettempdir()), "update.log")
+        try:
+            import logs
+            log = logs.path("update.log") if os.environ.get("HC_DATA_DIR") else \
+                os.path.join(tempfile.gettempdir(), "update.log")
+        except Exception:  # noqa: BLE001
+            log = os.path.join(os.environ.get("HC_DATA_DIR", tempfile.gettempdir()), "update.log")
         want = self.current_offer_version or ""
         script = os.path.join(os.path.dirname(new_app), "swap.sh")
         write_swap_scripts(os.path.dirname(new_app))

@@ -551,7 +551,8 @@ class Window(QMainWindow):
     def update_failed_notice(self):
         """The last update didn't install: say why (end of update.log) and offer the website download."""
         try:
-            with open(os.path.join(core.DATA_DIR, "update.log")) as fh:
+            import logs
+            with open(logs.path("update.log")) as fh:
                 tail = "".join(fh.readlines()[-8:]).strip()
         except OSError:
             tail = "(no update.log)"
@@ -3786,9 +3787,9 @@ def engine_main(app):
         sys.stderr.write(f"engine: CH Fishing (vA) is running (pid {pid}) - not starting\n")
         return 3
     server = engine_instance()
-    if server is None:                               # another fishing engine is already running
-        sys.stderr.write("engine: another CH Fishing is running\n")
-        return 3
+    if server is None:                               # another fishing engine (an older one) is still running
+        sys.stderr.write("engine: another fishing engine is running\n")
+        return 6                                     # (the native app stops it and starts again)
     engine.keep_awake()                              # no App Nap: reading the bars and the keys must stay on time
     try:
         core.load_modules()

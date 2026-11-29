@@ -266,18 +266,17 @@ class Publisher(threading.Thread):
 
 
 def push_log(service, ok, reason=None):
-    """One line per phone alert in push.log (in the app's data folder): time, service, result. Never the message,
+    """One line per phone alert in logs/push.log: time, service, result. Never the message,
     topic or bot token - just enough to see why alerts aren't arriving."""
     try:
         folder = os.environ.get("HC_DATA_DIR") or _LOG_DIR[0]
         if not folder:
             return
-        path = os.path.join(folder, "push.log")
         line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {service}: {'sent' if ok else 'FAILED - ' + str(reason)[:120]}\n"
-        if os.path.exists(path) and os.path.getsize(path) > 200_000:
-            os.replace(path, path + ".old")
-        with open(path, "a") as f:
-            f.write(line)
+        if not os.environ.get("HC_DATA_DIR"):
+            os.environ["HC_DATA_DIR"] = folder            # (the logs folder lives in the data folder)
+        import logs
+        logs.write("push.log", line)
     except OSError:
         pass
 

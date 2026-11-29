@@ -227,7 +227,7 @@ jobs:
           export CH_ENGINE_PYTHON="$(which python)"
           set +e
           perl -e 'alarm 200; exec { $ARGV[0] } @ARGV or die "exec: $!"' "dist-beta/CH Fishing Beta.app/Contents/MacOS/CHFishing"; code=$?
-          echo "exit code $code"; ls -la "$CH_SMOKE_OUT" 2>&1; tail -40 ~/Library/Logs/CH\ Trucking.log 2>/dev/null
+          echo "exit code $code"; ls -la "$CH_SMOKE_OUT" 2>&1; tail -40 "$HOME/Library/Application Support/CH Trucking/logs/engine.log" 2>/dev/null; cat "$HOME/Library/Application Support/CH Trucking/logs/crash.log" 2>/dev/null | tail -40
           [ $code -eq 0 ]
 
       - name: Save Beta screenshots to the ci-preview-beta branch

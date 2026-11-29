@@ -14,8 +14,7 @@ enum AppInfo {
         Bundle.main.resourceURL!.appendingPathComponent("engine", isDirectory: true)
     }
     static var logFile: URL {
-        FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
-            .appendingPathComponent("Logs/CH Fishing Beta.log")
+        dataDir.appendingPathComponent("logs/app.log")
     }
 }
 

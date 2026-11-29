@@ -1798,6 +1798,50 @@ try:                                       # real text recognition on the screen
         print("OCR fish:", [t for t, _ in got])
 except Exception as e:  # noqa: BLE001
     print("skip OCR check:", e)
+# slack line: the bar at 0 while the fish runs ("Ease off!") is the game, not slack (fights.log: "slack" every catch)
+_r = fishing.Reeler(); _r.reset()
+_t = 1000.0
+for _i in range(60):                                  # a fight: calm, a run where the bar falls to 0, calm again
+    _mood = "run" if 20 <= _i < 40 else "reel"
+    _v = 0.0 if 25 <= _i < 42 else 0.45
+    _r.step({"tension": _v, "mood": _mood, "progress": 0.5}, now=_t + _i * 0.05)
+for _i in range(60, 120):
+    _r.step({"tension": 0.4, "mood": "reel", "progress": 0.6}, now=_t + _i * 0.05)
+_st = _r.stats()
+checks.append(("slack: the bar falling to 0 while the fish runs isn't counted as slack line (%s)" % _st["slack"],
+               _st["slack"] == 0))
+_r2 = fishing.Reeler(); _r2.reset()
+for _i in range(40):
+    _r2.step({"tension": 0.45 if _i < 10 or _i > 30 else 0.0, "mood": "reel", "progress": 0.5}, now=_t + _i * 0.05)
+for _i in range(40, 80):
+    _r2.step({"tension": 0.4, "mood": "reel", "progress": 0.6}, now=_t + _i * 0.05)
+checks.append(("slack: a real slack line (calm, bar at 0) still counts", _r2.stats()["slack"] >= 3))
+_fm = fish_memory.FishMemory(os.path.join(tempfile.mkdtemp(), "m.json")) if hasattr(fish_memory, "FishMemory") else None
+if _fm is not None:
+    _les = _fm.fight_done("Test Rod", False, 3.0, 0.0, {"peak": 0.0, "low": None, "slack": 0})
+    checks.append(("a fight with no tension readings teaches nothing (%s)" % _les, "nothing learned" in (_les or "")))
+# logs folder: old logs move in, crashes in threads go to crash.log
+import logs as _logs  # noqa: E402
+_d = tempfile.mkdtemp()
+_prev = os.environ.get("HC_DATA_DIR")
+os.environ["HC_DATA_DIR"] = _d
+open(os.path.join(_d, "fights.log"), "w").write("old fight\n")
+_logs.move_old_logs()
+checks.append(("logs: old fights.log moved into the logs folder",
+               open(os.path.join(_d, "logs", "fights.log")).read() == "old fight\n"
+               and not os.path.exists(os.path.join(_d, "fights.log"))))
+_logs.install_crash_log("vTEST")
+import threading as _th  # noqa: E402
+_t = _th.Thread(target=lambda: 1 / 0, name="crashy")
+_t.start()
+_t.join()
+_cl = open(os.path.join(_d, "logs", "crash.log")).read()
+checks.append(("logs: a crash in a thread is written to crash.log", "crashy" in _cl and "ZeroDivisionError" in _cl
+               and "vTEST" in _cl))
+if _prev is None:
+    os.environ.pop("HC_DATA_DIR", None)
+else:
+    os.environ["HC_DATA_DIR"] = _prev
 for name, ok in checks:
     print(("PASS " if ok else "FAIL ") + name)
 sys.exit(0 if all(ok for _, ok in checks) else 1)

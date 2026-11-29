@@ -5,6 +5,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = Model()
     let bar = TensionSmoother()                      // the smooth tension bar (panel + statistics)
     let hotKeys = HotKeys()
+    let loading = LoadingWindow()
+    var quitAsked = false
     var activity: NSObjectProtocol?
     var lastAXCheck = Date.distantPast
     var engine: Engine!
@@ -30,6 +32,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         if Installer.offerMove() { NSApp.terminate(nil); return }
+        Logs.installCrashLog()
+        noteInstalledVersion()
+        loading.onQuit = { [weak self] in self?.forceQuit() }
+        loading.show("Starting the fishing engine…")
         // no App Nap while open: the bar animation and the hotkeys must stay on time with Roblox in front
         activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical],
                                                          reason: "Showing the fishing panel and handling your keys")
@@ -41,6 +47,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         startEngine()
         timer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in self?.tick() }
         updater.onStatus = { [weak self] s in self?.model.status = s }
+        updater.onBusy = { [weak self] s in
+            guard let self = self else { return }
+            if let s = s { self.loading.show(s) } else if self.model.connected { self.loading.hide() }
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in self?.updater.check(manual: false) }
         Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in
             self?.updater.check(manual: false)
@@ -53,6 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         engine.onStatus = { [weak self] s in
             self?.model.status = s
             self?.model.title = "CH Fishing Beta"
+            if self?.model.connected != true { self?.loading.set(detail: s) }
         }
         engine.onExit = { [weak self] _ in
             self?.model.connected = false
@@ -63,9 +74,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let e = engine else { return .terminateNow }
+        if quitAsked { forceQuit(); return .terminateNow }   // asked again while saving: quit now
+        quitAsked = true
         model.status = "Saving and sending your data…"
+        if loading.isVisible && loading.model.title.hasPrefix("Installing") {
+            loading.set(detail: "Saving your data first…")
+        } else {
+            loading.show("Saving your data…", detail: "Takes a few seconds. Press Quit to close right away.")
+        }
         e.quit { NSApp.reply(toApplicationShouldTerminate: true) }
         return .terminateLater
+    }
+
+    func applicationWillTerminate(_ n: Notification) {
+        Logs.quitCleanly()
+    }
+
+    /// Quit right away, whatever state the engine is in (the loading window's Quit, or Quit pressed twice).
+    func forceQuit() {
+        engine?.forceStop()
+        Logs.quitCleanly()
+        exit(0)
+    }
+
+    /// After an update: one line in update.log with the version now running.
+    func noteInstalledVersion() {
+        let key = "lastRunVersion"
+        let last = UserDefaults.standard.string(forKey: key)
+        if last != AppInfo.version {
+            Logs.write("update.log", last == nil ? "installed \(AppInfo.version)"
+                                                 : "updated \(last!) -> \(AppInfo.version)")
+            UserDefaults.standard.set(AppInfo.version, forKey: key)
+        }
     }
 
     /// Dock icon clicked while open: the full window (all settings).
@@ -96,6 +136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         case "state":
             model.apply(m)
+            if loading.isVisible && !quitAsked { loading.hide() }
             if hotKeys.set(model.codes) { sendHotkeys() }
             if firstConnect {
                 firstConnect = false
@@ -274,6 +315,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let m = NSMenu()
         m.addItem(withTitle: "About CH Fishing Beta", action: #selector(about), keyEquivalent: "").target = self
         m.addItem(withTitle: "Check for Updates…", action: #selector(checkUpdates), keyEquivalent: "").target = self
+        m.addItem(withTitle: "Open Logs Folder", action: #selector(openLogs), keyEquivalent: "").target = self
         m.addItem(.separator())
         m.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",").target = self
         m.addItem(withTitle: "All Settings (Full Window)", action: #selector(menuFull), keyEquivalent: "").target = self
@@ -314,6 +356,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         m.addItem(.separator())
         m.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: "").target = self
         m.addItem(withTitle: "Check for Updates…", action: #selector(checkUpdates), keyEquivalent: "").target = self
+        m.addItem(withTitle: "Open Logs Folder", action: #selector(openLogs), keyEquivalent: "").target = self
         m.addItem(.separator())
         m.addItem(withTitle: "Quit CH Fishing Beta", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
         si.menu = m
@@ -339,6 +382,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func menuStart() { engine.send(["cmd": "start"]) }
     @objc func menuStop() { engine.send(["cmd": "stop"]) }
     @objc func checkUpdates() { updater.check(manual: true) }
+    @objc func openLogs() { Logs.openFolder() }
 
     @objc func about() {
         NSApp.activate(ignoringOtherApps: true)

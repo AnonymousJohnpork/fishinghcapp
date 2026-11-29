@@ -321,7 +321,7 @@ class Reeler:
         smp = getattr(self, "samples", [])
         if smp:
             end = smp[-1][0] - 1.0
-            mid = [t for ts, t in smp if ts <= end]
+            mid = [x[1] for x in smp if x[0] <= end and not (len(x) > 2 and x[2])]
             low = min(mid) if mid else None
             slack = sum(1 for t in mid if t <= 0.03)
         else:
@@ -359,9 +359,14 @@ class Reeler:
             self.engaged = True
         if self.engaged:
             self.low = t if self.low is None else min(self.low, t)
-            if t <= 0.03:
+            # while the fish runs ("Ease off!") you must let go, so the bar falling to 0 then (and for a moment
+            # after) is the game, not a slack line - fights.log showed "slack" on almost every catch because of it
+            if mood == "run":
+                self._run_t = now
+            running = now - getattr(self, "_run_t", -9.0) < 1.0
+            if t <= 0.03 and not running:
                 self.slack += 1
-            self.samples = (getattr(self, "samples", []) + [(now, t)])[-3000:]
+            self.samples = (getattr(self, "samples", []) + [(now, t, running)])[-3000:]
         if t >= 0.95:
             self.hit_red += 1
         # how hard the fish pulls: how fast the tension climbs while the button is down (big fish - sharks,
@@ -1516,7 +1521,7 @@ class Fisher(threading.Thread):
             self.items = res.get("items") or getattr(self, "items", {})
             for n in res.get("failed", []):
                 self.io.event("Couldn't drop", f"Tried to drop {self.memory.species_of(n) or n} but it's still "
-                              "there. Details: inventory.log in the app's folder.", priority=3)
+                              "there. Details: logs/inventory.log.", priority=3)
             if drop and res.get("note"):
                 self.drop_note = res["note"]
                 self.io.event("Drop check", res["note"], quiet=True)
@@ -1610,7 +1615,7 @@ class Fisher(threading.Thread):
                           + (f" ({boat[0]}/{boat[1]} units)." if boat and boat[1] else "."), quiet=True)
         if res.get("failed"):
             self.io.event("Boat storage problem", f"Couldn't move {len(res['failed'])} fish into the {name} storage. "
-                          "Details: inventory.log in the app's folder.")
+                          "Details: logs/inventory.log.")
         if res.get("note"):
             self.boat_note = res["note"]
             self.io.event("Boat storage problem", res["note"])

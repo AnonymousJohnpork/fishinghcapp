@@ -9,9 +9,10 @@ RES="$(cd "$(dirname "$0")" && pwd)"            # the engine's own folder inside
 SUPPORT="$HOME/Library/Application Support/CH Trucking"
 VENV="$SUPPORT/venv"
 READY="$VENV/.hc-ready"
-LOG="$HOME/Library/Logs/CH Trucking.log"
+LOG="$SUPPORT/logs/engine.log"            # everything in the logs folder (CH Fishing Beta)
 OLD_SUPPORT="$HOME/Library/Application Support/HC Driver"   # before the rename to CH Trucking
-mkdir -p "$SUPPORT" "$(dirname "$LOG")"
+mkdir -p "$SUPPORT/logs"
+[ -f "$LOG" ] && [ "$(stat -f%z "$LOG" 2>/dev/null || echo 0)" -gt 2000000 ] && mv -f "$LOG" "$LOG.old"   # kept small
 if [ -d "$OLD_SUPPORT" ] && [ ! -f "$SUPPORT/config.json" ]; then
   for f in config.json routes.json stats.json trips.csv; do
     [ -f "$OLD_SUPPORT/$f" ] && cp -p "$OLD_SUPPORT/$f" "$SUPPORT/$f"
@@ -93,7 +94,7 @@ JXA
   [ -f "$RES/requirements-ui.txt" ] && \
     "$VENV/bin/python3" -m pip install -q --only-binary=:all: -r "$RES/requirements-ui.txt" || true
   if ! "$VENV/bin/python3" -c "import tkinter, mss, numpy, PIL, Quartz, Vision, qrcode, cryptography" 2>/dev/null; then
-    alert "Setup failed (it needs internet the first time).\n\nDetails are in ~/Library/Logs/CH Trucking.log"
+    alert "Setup failed (it needs internet the first time).\n\nDetails are in the logs folder (engine.log)"
     exit 1
   fi
   echo "$STAMP" > "$READY"
